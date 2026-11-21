@@ -40,8 +40,10 @@
 //!   contract, the executor-resolution and credential seams, the classified
 //!   [`provider::ExecutorError`], and the bounded retry policy. Lifted out of
 //!   the desktop adapter so `application` and `infrastructure` stop importing
-//!   each other's provider types; concrete executors, HTTP transport, the
-//!   keyring, model catalogs, and pricing stay with their adapters.
+//!   each other's provider types. The adapters own concrete executors,
+//!   HTTP transport, and the keyring.
+//! - [`catalog`] — shared static provider and model metadata, including
+//!   curated capability baselines, estimated rates, and context windows.
 //!
 //! **Not** contained: business logic. Concrete provider registries (which
 //! executor backs which name), routing-profile and MCP-server parsing, agent
@@ -67,6 +69,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod catalog;
 pub mod config;
 pub mod error;
 pub mod provider;
