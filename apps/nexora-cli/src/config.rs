@@ -8,7 +8,9 @@
 //! are unreachable here — credential-shaped keys are rejected before any
 //! store access (brief §14, §18; issue #162).
 
-use nexora_core::config::{classify_key, is_secret_adjacent_key, validate_setting, ConfigKey};
+use nexora_core::config::{
+    classify_key, is_secret_adjacent_key, validate_setting, ConfigKey, SELECTED_PROVIDER_KEY,
+};
 
 use crate::error::{from_rejection, redact_value, unknown_key, CliError};
 use crate::store;
@@ -40,6 +42,12 @@ fn check_known(key: &str) -> Result<(), CliError> {
 pub(crate) fn get(key: &str) -> Result<String, CliError> {
     check_known(key)?;
     match store::read(key)? {
+        Some(value)
+            if key == SELECTED_PROVIDER_KEY
+                && !nexora_core::catalog::is_cli_supported_provider(&value) =>
+        {
+            Ok("<unset>".to_string())
+        }
         Some(value) => Ok(redact_value(&value)),
         None => Ok("<unset>".to_string()),
     }

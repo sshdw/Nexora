@@ -133,6 +133,11 @@ pub(crate) fn from_rejection(rejection: &nexora_core::config::Rejection) -> CliE
             "value for '{}' is not a valid MCP server list",
             safe_key_label(key)
         )),
+        RejectionReason::InvalidWebSearxngUrl { key }
+        | RejectionReason::InvalidLocalEndpointUrl { key } => CliError::validation(format!(
+            "value for '{}' is not a valid endpoint URL",
+            safe_key_label(key)
+        )),
     }
 }
 

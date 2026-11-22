@@ -227,7 +227,7 @@ fn validate_provider(provider: &str) -> Result<(), CliError> {
     if is_secret_shaped(provider) {
         return Err(invalid("provider '[redacted]'", "the shared catalog"));
     }
-    if !catalog::is_supported_provider(provider) {
+    if !catalog::is_cli_supported_provider(provider) {
         return Err(invalid(
             &format!("provider '{}'", safe_key_label(provider)),
             "the shared catalog",

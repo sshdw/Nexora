@@ -160,7 +160,7 @@ fn providers_list_rows_match_shared_catalog_counts() {
     let output = run(&["providers", "list"], &base, false);
     assert_eq!(output.status.code(), Some(0));
     let text = stdout_text(&output);
-    let facts = nexora_core::catalog::supported_providers();
+    let facts = nexora_core::catalog::cli_supported_providers();
 
     let rows: Vec<&str> = text
         .lines()
@@ -214,7 +214,7 @@ fn models_list_lists_all_catalog_models_without_ansi() {
     );
     let text = stdout_text(&output);
     assert!(text.contains("CONTEXT"), "missing table header:\n{text}");
-    for provider in nexora_core::catalog::supported_providers() {
+    for provider in nexora_core::catalog::cli_supported_providers() {
         for model in provider.models {
             assert!(
                 text.contains(&model),
@@ -265,6 +265,39 @@ fn models_list_unknown_provider_is_loud_and_never_echoes_hostile_arg() {
         stderr_text(&output)
     );
     assert_no_leak(&output);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn desktop_only_providers_are_unavailable_to_cli_selection() {
+    let (base, _dir) = sandbox("desktop-only-providers");
+    let listing = run(&["providers", "list"], &base, false);
+    assert_eq!(listing.status.code(), Some(0));
+    let text = stdout_text(&listing);
+    for provider in [
+        "chatgpt_subscription",
+        "ollama",
+        "lmstudio",
+        "llama_cpp",
+        "local_openai_compatible",
+    ] {
+        assert!(!text
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some(provider)));
+        for args in [
+            vec!["models", "list", "--provider", provider],
+            vec!["auth", "set", provider],
+            vec![
+                "config",
+                "set",
+                nexora_core::config::SELECTED_PROVIDER_KEY,
+                provider,
+            ],
+        ] {
+            let output = run(&args, &base, false);
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+        }
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 

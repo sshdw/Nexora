@@ -12,7 +12,7 @@ use crate::error::{safe_key_label, CliError};
 pub(crate) fn list(provider: Option<&str>) -> Result<String, CliError> {
     let providers = match provider {
         Some(name) => {
-            if !nexora_core::catalog::is_supported_provider(name) {
+            if !nexora_core::catalog::is_cli_supported_provider(name) {
                 return Err(CliError::validation(format!(
                     "provider '{}' is not supported by this build",
                     safe_key_label(name)
@@ -20,7 +20,7 @@ pub(crate) fn list(provider: Option<&str>) -> Result<String, CliError> {
             }
             vec![name.to_string()]
         }
-        None => nexora_core::catalog::supported_providers()
+        None => nexora_core::catalog::cli_supported_providers()
             .into_iter()
             .map(|entry| entry.name)
             .collect(),
@@ -60,13 +60,13 @@ pub(crate) fn list(provider: Option<&str>) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexora_core::catalog::{model_info_for, supported_providers};
+    use nexora_core::catalog::{cli_supported_providers, model_info_for};
 
     #[test]
     fn all_providers_list_matches_the_shared_catalog() {
         let text = list(None).expect("list");
         assert!(!text.contains('\u{1b}'), "no ANSI escapes");
-        for provider in supported_providers() {
+        for provider in cli_supported_providers() {
             assert!(
                 text.contains(&provider.name),
                 "missing provider {}",

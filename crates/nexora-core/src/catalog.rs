@@ -1094,6 +1094,21 @@ pub fn is_supported_provider(name: &str) -> bool {
     schemas().iter().any(|(candidate, _, _)| *candidate == name)
 }
 
+/// Return the providers available to the CLI host.
+#[must_use]
+pub fn cli_supported_providers() -> Vec<SupportedProvider> {
+    supported_providers()
+        .into_iter()
+        .filter(|provider| !local::is_local_provider(&provider.name))
+        .collect()
+}
+
+/// Whether the CLI host can configure and execute a provider.
+#[must_use]
+pub fn is_cli_supported_provider(name: &str) -> bool {
+    !local::is_local_provider(name) && is_supported_provider(name)
+}
+
 /// Whether `model` is listed by any supported provider.
 #[must_use]
 pub fn is_listed_model(model: &str) -> bool {
@@ -1331,7 +1346,7 @@ fn is_routing_profile(raw: &str) -> bool {
         let Some(model) = object.get("model").and_then(serde_json::Value::as_str) else {
             return false;
         };
-        is_supported_provider(provider)
+        is_cli_supported_provider(provider)
             && (is_listed_model(model) || crate::config::is_valid_custom_model_id(model))
     })
 }
@@ -1375,7 +1390,7 @@ fn is_mcp_server_list(raw: &str) -> bool {
 #[must_use]
 pub fn cli_config_registry() -> crate::config::ConfigRegistry<'static> {
     crate::config::ConfigRegistry {
-        is_provider: &is_supported_provider,
+        is_provider: &is_cli_supported_provider,
         is_listed_model: &is_listed_model,
         is_custom_model_id: &crate::config::is_valid_custom_model_id,
         is_routing_profile: &is_routing_profile,
@@ -1419,6 +1434,14 @@ mod tests {
         assert!(!is_supported_provider("chatgpt_subscription"));
         assert!(!is_supported_provider(openai::XKIRO_NAME));
         assert!(openai::find_preset(openai::XKIRO_NAME).is_some());
+        let cli_providers = cli_supported_providers();
+        assert_eq!(
+            cli_providers.len() + local::LOCAL_PROVIDERS.len(),
+            providers.len()
+        );
+        for provider in local::LOCAL_PROVIDERS {
+            assert!(!is_cli_supported_provider(provider.name));
+        }
         for provider in &providers {
             let expected = match provider.name.as_str() {
                 "openrouter" => 8,

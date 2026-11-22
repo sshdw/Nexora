@@ -1,8 +1,7 @@
 //! `nexora providers list` — a read-only projection of the shared catalog.
 //!
-//! Provider identities and model lists come from [`nexora_core::catalog`], the
-//! same value Desktop's `supported_providers` IPC command returns. The only
-//! extra fact is credential *presence*: a `get_password` probe under the
+//! Provider identities and model lists come from [`nexora_core::catalog`]
+//! for the CLI host. Credential presence comes from a `get_password` probe under the
 //! shared `"nexora"` keyring service, whose returned value is dropped
 //! immediately and never printed, logged, or serialized (brief §3.3, §9.1).
 
@@ -75,7 +74,7 @@ pub(crate) fn collect(
     selected: Option<&str>,
     probe: &dyn Fn(&str) -> CredentialState,
 ) -> Vec<ProviderRow> {
-    nexora_core::catalog::supported_providers()
+    nexora_core::catalog::cli_supported_providers()
         .into_iter()
         .map(|provider| ProviderRow {
             name: provider.name.clone(),
@@ -132,12 +131,12 @@ pub(crate) fn list() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexora_core::catalog::supported_providers;
+    use nexora_core::catalog::cli_supported_providers;
 
     #[test]
     fn rows_are_the_shared_catalog_facts_1_to_1() {
         let rows = collect(None, &|_| CredentialState::Missing);
-        let facts = supported_providers();
+        let facts = cli_supported_providers();
         assert_eq!(rows.len(), facts.len());
         for (row, fact) in rows.iter().zip(&facts) {
             assert_eq!(row.name, fact.name);
@@ -169,7 +168,7 @@ mod tests {
             .skip(1)
             .filter(|line| !line.trim().is_empty())
             .count();
-        assert_eq!(row_count, supported_providers().len());
+        assert_eq!(row_count, cli_supported_providers().len());
         assert!(text.contains("openai"));
         assert!(
             !text.lines().any(|line| line.contains("yes")),

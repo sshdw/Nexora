@@ -24,7 +24,7 @@ const PROMPT: &str = "Credential: ";
 /// are rejected loudly and reduced to `[redacted]` before they can reach a
 /// diagnostic (never echoed verbatim).
 fn validate_provider(provider: &str) -> Result<(), CliError> {
-    if !nexora_core::catalog::is_supported_provider(provider) {
+    if !nexora_core::catalog::is_cli_supported_provider(provider) {
         return Err(CliError::validation(format!(
             "provider '{}' is not supported by this build",
             safe_key_label(provider)
