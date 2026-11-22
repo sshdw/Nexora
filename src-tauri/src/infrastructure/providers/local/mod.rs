@@ -32,6 +32,7 @@ use crate::application::mcp::url_safety::{
     is_explicit_localhost, validate_mcp_url, verify_resolved_host,
 };
 
+use super::async_spawner::AsyncSpawner;
 use super::catalog::local::find_local_provider;
 use super::metadata::ApiModelMetadata;
 use super::openai::OpenAiExecutor;
@@ -278,6 +279,7 @@ pub(crate) fn build_local_executor(
     endpoint: &ValidatedLocalEndpoint,
     timeout: Option<Duration>,
     local_tools_overrides: BTreeMap<String, bool>,
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Option<SharedExecutor> {
     let descriptor = find_local_provider(provider)?;
     let chat_url = chat_completions_url(&endpoint.base_url);
@@ -288,5 +290,6 @@ pub(crate) fn build_local_executor(
         endpoint.is_loopback,
         endpoint.pinned_host.clone(),
         local_tools_overrides,
+        spawner,
     )))
 }

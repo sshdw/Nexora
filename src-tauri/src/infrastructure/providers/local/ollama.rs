@@ -4,9 +4,12 @@
 
 use std::collections::HashMap;
 
+use std::sync::Arc;
+
 use nexora_core::provider::CancellationToken;
 use serde::{Deserialize, Serialize};
 
+use crate::infrastructure::providers::async_spawner::AsyncSpawner;
 use crate::infrastructure::providers::metadata::ApiModelMetadata;
 use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOutcome};
 
@@ -174,6 +177,7 @@ pub(crate) fn discover_ollama_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
     show_cache: &mut HashMap<String, ApiModelMetadata>,
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let root = root_base_url(&endpoint.base_url);
     let tags_url = format!("{root}/api/tags");
@@ -181,6 +185,7 @@ pub(crate) fn discover_ollama_models(
     let client = HttpClient::with_local_policy(
         LOCAL_DISCOVERY_CONNECT_TIMEOUT,
         endpoint.pinned_host.clone(),
+        spawner,
     );
     let token = CancellationToken::new();
     let cred = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);

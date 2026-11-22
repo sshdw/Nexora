@@ -202,8 +202,12 @@ pub(crate) async fn refresh_provider_model_metadata(
     let handle = app.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let db = handle.state::<Database>();
-        refresh_connection_metadata(db.inner(), connection_id.trim())
-            .map_err(|err| CommandError::new(ErrorKind::Request, err.to_string()))
+        refresh_connection_metadata(
+            db.inner(),
+            connection_id.trim(),
+            std::sync::Arc::new(crate::async_spawner::TauriSpawner),
+        )
+        .map_err(|err| CommandError::new(ErrorKind::Request, err.to_string()))
     })
     .await;
     match outcome {
@@ -235,7 +239,12 @@ pub(crate) async fn test_provider_connection(
     let handle = app.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let db = handle.state::<Database>();
-        test_connection(db.inner(), connection_id.trim(), compat_url.as_deref())
+        test_connection(
+            db.inner(),
+            connection_id.trim(),
+            compat_url.as_deref(),
+            std::sync::Arc::new(crate::async_spawner::TauriSpawner),
+        )
     })
     .await;
     match outcome {
@@ -262,6 +271,7 @@ mod tests {
     use crate::application::settings::SettingsService;
     use crate::infrastructure::database;
     use crate::infrastructure::database::Database;
+    use crate::infrastructure::providers::async_spawner::test_spawner;
     use crate::infrastructure::providers::catalog::local::{
         LLAMACPP_NAME, LMSTUDIO_NAME, LOCAL_OPENAI_COMPAT_NAME, OLLAMA_NAME,
     };
@@ -334,7 +344,7 @@ mod tests {
             .write(&local_base_url_key(OLLAMA_NAME), Some(&ollama_url))
             .expect("save ollama url");
         let refreshed =
-            refresh_connection_metadata(&db, OLLAMA_NAME).expect("ollama refresh without api key");
+            refresh_connection_metadata(&db, OLLAMA_NAME, test_spawner()).expect("ollama refresh without api key");
         assert_eq!(refreshed.len(), 1);
         assert_eq!(refreshed[0].model_id, "gemma4:latest");
         assert_eq!(refreshed[0].context_window, Some(16_384));
@@ -357,7 +367,7 @@ mod tests {
                 Some(&generic_url),
             )
             .expect("save generic url");
-        let thin = refresh_connection_metadata(&db, LOCAL_OPENAI_COMPAT_NAME)
+        let thin = refresh_connection_metadata(&db, LOCAL_OPENAI_COMPAT_NAME, test_spawner())
             .expect("generic local refresh without api key");
         assert_eq!(thin.len(), 1);
         assert_eq!(thin[0].context_window, None);
@@ -419,7 +429,7 @@ mod tests {
                 (404, "{}".to_string())
             }
         });
-        let ok = test_connection(&db, LMSTUDIO_NAME, Some(&lms_url));
+        let ok = test_connection(&db, LMSTUDIO_NAME, Some(&lms_url), test_spawner());
         assert!(ok.ok);
         assert_eq!(ok.category, ConnectionTestCategory::Ok);
         assert_eq!(ok.discovered_count, 1);
@@ -431,13 +441,13 @@ mod tests {
         drop(closed_listener);
         let closed_url = format!("http://127.0.0.1:{closed_port}");
 
-        let ollama_down = test_connection(&db, OLLAMA_NAME, Some(&closed_url));
+        let ollama_down = test_connection(&db, OLLAMA_NAME, Some(&closed_url), test_spawner());
         assert!(!ollama_down.ok);
         assert_eq!(ollama_down.category, ConnectionTestCategory::NotRunning);
         assert_eq!(ollama_down.discovered_count, 0);
         assert!(ollama_down.hint.contains("ollama serve"));
 
-        let llamacpp_down = test_connection(&db, LLAMACPP_NAME, Some(&closed_url));
+        let llamacpp_down = test_connection(&db, LLAMACPP_NAME, Some(&closed_url), test_spawner());
         assert!(!llamacpp_down.ok);
         assert_eq!(llamacpp_down.category, ConnectionTestCategory::NotRunning);
         assert!(llamacpp_down.hint.contains("llama-server"));
@@ -447,6 +457,7 @@ mod tests {
             &db,
             OLLAMA_NAME,
             Some("http://secretuser:topsecret@127.0.0.1:11434"),
+            test_spawner(),
         );
         assert!(!bad.ok);
         assert!(!bad.hint.contains("topsecret"));

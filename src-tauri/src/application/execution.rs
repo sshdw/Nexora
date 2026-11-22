@@ -41,6 +41,7 @@
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use crate::infrastructure::database::{Database, DatabaseError};
+use crate::infrastructure::providers::async_spawner::AsyncSpawner;
 
 use super::local_models;
 use super::providers::{ProviderError, ProviderService};
@@ -83,6 +84,7 @@ pub(crate) type Result<T> = std::result::Result<T, RequestError>;
 pub(crate) struct ExecutionSources {
     executors: Arc<dyn ProviderExecutorResolver>,
     credentials: Arc<dyn CredentialSource>,
+    local_spawner: Option<Arc<dyn AsyncSpawner>>,
 }
 
 #[cfg(test)]
@@ -95,6 +97,7 @@ impl ExecutionSources {
         Self {
             executors,
             credentials,
+            local_spawner: Some(crate::infrastructure::providers::async_spawner::test_spawner()),
         }
     }
 }
@@ -105,6 +108,7 @@ static INSTALLED_SOURCES: OnceLock<ExecutionSources> = OnceLock::new();
 static EMPTY_SOURCES: LazyLock<ExecutionSources> = LazyLock::new(|| ExecutionSources {
     executors: Arc::new(nexora_core::provider::ExecutorRegistry::new()),
     credentials: Arc::new(EmptyCredentialSource),
+    local_spawner: None,
 });
 
 /// A credential source modeling "no credential is stored anywhere", used
@@ -136,11 +140,13 @@ impl CredentialSource for EmptyCredentialSource {
 pub(crate) fn install_execution_sources(
     executors: Arc<dyn ProviderExecutorResolver>,
     credentials: Arc<dyn CredentialSource>,
+    local_spawner: Option<Arc<dyn AsyncSpawner>>,
 ) -> std::result::Result<(), String> {
     INSTALLED_SOURCES
         .set(ExecutionSources {
             executors,
             credentials,
+            local_spawner,
         })
         .map_err(|_| "the execution sources are already installed".to_string())
 }
@@ -338,11 +344,16 @@ impl<'a> RequestExecutionService<'a> {
                     return Ok(registered);
                 }
             }
-            return local_models::build_local_executor_for(self.db, provider).map_err(|err| {
-                RequestError::InvalidCompatEndpoint {
-                    reason: err.to_string(),
+            let spawner = self.sources.local_spawner.clone().ok_or_else(|| {
+                RequestError::ExecutorUnavailable {
+                    provider: provider.to_string(),
                 }
-            });
+            })?;
+            return local_models::build_local_executor_for(self.db, provider, spawner).map_err(
+                |err| RequestError::InvalidCompatEndpoint {
+                    reason: err.to_string(),
+                },
+            );
         }
         self.sources
             .executors
@@ -598,10 +609,7 @@ mod tests {
     }
 
     fn sources_for(executors: ExecutorRegistry, credentials: StubCredentials) -> ExecutionSources {
-        ExecutionSources {
-            executors: Arc::new(executors),
-            credentials: Arc::new(credentials),
-        }
+        ExecutionSources::with_test_sources(Arc::new(executors), Arc::new(credentials))
     }
 
     fn chat_request(provider: &str) -> AiRequest {

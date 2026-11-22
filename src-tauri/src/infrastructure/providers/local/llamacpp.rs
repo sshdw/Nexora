@@ -2,9 +2,12 @@
 
 #![allow(clippy::doc_markdown)]
 
+use std::sync::Arc;
+
 use nexora_core::provider::CancellationToken;
 use serde::Deserialize;
 
+use crate::infrastructure::providers::async_spawner::AsyncSpawner;
 use crate::infrastructure::providers::metadata::parse_openai_models_metadata;
 use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOutcome};
 
@@ -41,6 +44,7 @@ pub(crate) fn parse_llamacpp_props(bytes: &[u8]) -> Option<u32> {
 pub(crate) fn discover_llamacpp_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let root = root_base_url(&endpoint.base_url);
     let models_url = format!("{root}/v1/models");
@@ -48,6 +52,7 @@ pub(crate) fn discover_llamacpp_models(
     let client = HttpClient::with_local_policy(
         LOCAL_DISCOVERY_CONNECT_TIMEOUT,
         endpoint.pinned_host.clone(),
+        spawner,
     );
     let token = CancellationToken::new();
     let cred = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);

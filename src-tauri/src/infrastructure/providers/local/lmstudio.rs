@@ -2,9 +2,12 @@
 
 #![allow(clippy::doc_markdown)]
 
+use std::sync::Arc;
+
 use nexora_core::provider::CancellationToken;
 use serde::Deserialize;
 
+use crate::infrastructure::providers::async_spawner::AsyncSpawner;
 use crate::infrastructure::providers::metadata::{parse_openai_models_metadata, ApiModelMetadata};
 use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOutcome};
 
@@ -125,6 +128,7 @@ pub(crate) fn parse_lmstudio_v1_models(
 pub(crate) fn discover_lmstudio_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let root = root_base_url(&endpoint.base_url);
     let native_url = format!("{root}/api/v1/models");
@@ -132,6 +136,7 @@ pub(crate) fn discover_lmstudio_models(
     let client = HttpClient::with_local_policy(
         LOCAL_DISCOVERY_CONNECT_TIMEOUT,
         endpoint.pinned_host.clone(),
+        spawner,
     );
     let token = CancellationToken::new();
     let cred = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);

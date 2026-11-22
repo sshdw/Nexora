@@ -1,4 +1,5 @@
 mod application;
+mod async_spawner;
 mod commands;
 mod infrastructure;
 
@@ -19,6 +20,8 @@ use tauri::Manager;
 // the line-count lint by construction; the body is declarative registration.
 #[allow(clippy::too_many_lines)]
 pub fn run() {
+    use std::sync::Arc;
+
     // Initialize logging first so database and migration events are captured
     // (ARCHITECTURE.md §11).
     infrastructure::logging::init();
@@ -325,9 +328,11 @@ pub fn run() {
             // resolves them only through the `nexora_core::provider` seam —
             // `application::execution` never names a concrete provider, and
             // the provider executors never import application types.
+            let spawner: Arc<dyn infrastructure::providers::async_spawner::AsyncSpawner> =
+                Arc::new(async_spawner::TauriSpawner);
             let (executors, credentials) =
-                infrastructure::providers::registry::execution_sources();
-            application::execution::install_execution_sources(executors, credentials)
+                infrastructure::providers::registry::execution_sources(Arc::clone(&spawner));
+            application::execution::install_execution_sources(executors, credentials, Some(spawner))
                 .map_err(std::io::Error::other)?;
             // Confirm the shared connection is reachable through managed state
             // and record the applied schema version; startup fails loudly if it

@@ -2,8 +2,11 @@
 
 #![allow(clippy::doc_markdown)]
 
+use std::sync::Arc;
+
 use nexora_core::provider::CancellationToken;
 
+use crate::infrastructure::providers::async_spawner::AsyncSpawner;
 use crate::infrastructure::providers::metadata::{openai_models_url, parse_openai_models_metadata};
 use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOutcome};
 
@@ -31,11 +34,13 @@ pub(crate) fn generic_models_url(base_url: &str) -> String {
 pub(crate) fn discover_generic_local_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let models_url = generic_models_url(&endpoint.base_url);
     let client = HttpClient::with_local_policy(
         LOCAL_DISCOVERY_CONNECT_TIMEOUT,
         endpoint.pinned_host.clone(),
+        spawner,
     );
     let token = CancellationToken::new();
     let cred = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);

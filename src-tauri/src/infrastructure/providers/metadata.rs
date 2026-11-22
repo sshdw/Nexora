@@ -7,11 +7,13 @@
 //! All HTTP errors are mapped to secret-free categories; credentials and raw
 //! URLs/error bodies never leave this module.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use nexora_core::provider::{CancellationToken, ExecutorError};
 use serde::{Deserialize, Serialize};
 
+use super::async_spawner::AsyncSpawner;
 use super::catalog::openai::find_preset;
 use super::transport::{Credential, HttpClient, PostOutcome, TransportProbeError};
 
@@ -95,8 +97,9 @@ pub(crate) fn fetch_connection_metadata(
     credential: &str,
     compat_chat_url: Option<&str>,
     compat_headers: &[(String, String)],
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
-    let client = HttpClient::new();
+    let client = HttpClient::new(spawner);
     let token = CancellationToken::new();
     match connection_id {
         "anthropic" => {
@@ -189,8 +192,9 @@ pub(crate) fn probe_connection_metadata(
     credential: Option<&str>,
     compat_chat_url: Option<&str>,
     compat_headers: &[(String, String)],
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Result<Vec<ApiModelMetadata>, MetadataProbeError> {
-    let client = HttpClient::new();
+    let client = HttpClient::new(spawner);
     let token = CancellationToken::new();
     match connection_id {
         "anthropic" => {

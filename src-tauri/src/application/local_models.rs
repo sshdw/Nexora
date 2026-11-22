@@ -11,12 +11,13 @@
 #![allow(clippy::doc_markdown)]
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nexora_core::provider::{ExecutorError, SharedExecutor};
 
 use crate::infrastructure::database::Database;
+use crate::infrastructure::providers::async_spawner::AsyncSpawner;
 use crate::infrastructure::providers::catalog::local::{
     find_local_provider, is_local_provider, LLAMACPP_NAME, LMSTUDIO_NAME, LOCAL_OPENAI_COMPAT_NAME,
     OLLAMA_NAME,
@@ -122,11 +123,12 @@ pub(crate) fn is_keyless_eligible(db: &Database, provider: &str) -> bool {
 pub(crate) fn build_local_executor_for(
     db: &Database,
     provider: &str,
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Result<SharedExecutor, LocalEndpointError> {
     let endpoint = effective_local_endpoint(db, provider)?;
     let timeout = effective_local_timeout(db, provider);
     let tools_overrides = manual_tools_overrides_for_connection(db, provider);
-    build_local_executor(provider, &endpoint, Some(timeout), tools_overrides)
+    build_local_executor(provider, &endpoint, Some(timeout), tools_overrides, spawner)
         .ok_or(LocalEndpointError::InvalidSyntax)
 }
 
@@ -179,6 +181,7 @@ pub(crate) fn discover_and_cache_local_models(
     connection_id: &str,
     raw_base_url: &str,
     credential: Option<&str>,
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Result<Vec<ApiModelMetadata>, LocalDiscoveryError> {
     let validated =
         validate_local_endpoint(raw_base_url).map_err(LocalDiscoveryError::InvalidEndpoint)?;
@@ -196,8 +199,12 @@ pub(crate) fn discover_and_cache_local_models(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.ollama_show_cache.clone()
             };
-            let result =
-                ollama::discover_ollama_models(&validated, effective_cred, &mut show_cache);
+            let result = ollama::discover_ollama_models(
+                &validated,
+                effective_cred,
+                &mut show_cache,
+                spawner,
+            );
             if result.is_ok() {
                 let mut guard = inventory_state()
                     .lock()
@@ -206,10 +213,10 @@ pub(crate) fn discover_and_cache_local_models(
             }
             result?
         }
-        LMSTUDIO_NAME => lmstudio::discover_lmstudio_models(&validated, effective_cred)?,
-        LLAMACPP_NAME => llamacpp::discover_llamacpp_models(&validated, effective_cred)?,
+        LMSTUDIO_NAME => lmstudio::discover_lmstudio_models(&validated, effective_cred, spawner)?,
+        LLAMACPP_NAME => llamacpp::discover_llamacpp_models(&validated, effective_cred, spawner)?,
         LOCAL_OPENAI_COMPAT_NAME => {
-            generic::discover_generic_local_models(&validated, effective_cred)?
+            generic::discover_generic_local_models(&validated, effective_cred, spawner)?
         }
         _ => {
             return Err(LocalDiscoveryError::InvalidEndpoint(
@@ -241,10 +248,11 @@ pub(crate) fn refresh_local_connection(
     db: &Database,
     connection_id: &str,
     credential: Option<&str>,
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
     let endpoint =
         effective_local_endpoint(db, connection_id).map_err(|_| ExecutorError::InvalidRequest)?;
-    discover_and_cache_local_models(connection_id, &endpoint.base_url, credential)
+    discover_and_cache_local_models(connection_id, &endpoint.base_url, credential, spawner)
         .map_err(map_discovery_error_to_executor)
 }
 
@@ -323,6 +331,7 @@ pub(crate) fn test_local_connection(
     connection_id: &str,
     url_override: Option<&str>,
     credential: Option<&str>,
+    spawner: Arc<dyn AsyncSpawner>,
 ) -> ConnectionTestResult {
     let started = Instant::now();
     let elapsed_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -347,7 +356,7 @@ pub(crate) fn test_local_connection(
         },
     };
 
-    match discover_and_cache_local_models(connection_id, &raw_url, credential) {
+    match discover_and_cache_local_models(connection_id, &raw_url, credential, spawner) {
         Ok(models) => {
             let count = models.len();
             ConnectionTestResult {
@@ -388,6 +397,7 @@ mod tests {
     use crate::application::execution::{ExecutionSources, RequestError, RequestExecutionService};
     use crate::application::providers::ProviderService;
     use crate::infrastructure::database;
+    use crate::infrastructure::providers::async_spawner::test_spawner;
     use crate::infrastructure::providers::local::{
         is_valid_local_model_id, validate_local_endpoint, LocalEndpointError,
     };
@@ -506,7 +516,8 @@ mod tests {
         });
 
         // Round 1: populates cache, filters malicious model ID.
-        let r1 = discover_and_cache_local_models(OLLAMA_NAME, &base_url, None).expect("round 1");
+        let r1 = discover_and_cache_local_models(OLLAMA_NAME, &base_url, None, test_spawner())
+            .expect("round 1");
         assert_eq!(r1.len(), 1);
         assert_eq!(r1[0].model_id, "gemma4:latest");
         assert_eq!(r1[0].context_window, Some(8192));
@@ -517,13 +528,15 @@ mod tests {
 
         // Round 2: same digest -> cache hit (no additional /api/show call).
         digest_phase.store(1, Ordering::SeqCst);
-        let r2 = discover_and_cache_local_models(OLLAMA_NAME, &base_url, None).expect("round 2");
+        let r2 = discover_and_cache_local_models(OLLAMA_NAME, &base_url, None, test_spawner())
+            .expect("round 2");
         assert_eq!(r2[0].context_window, Some(8192));
         assert_eq!(show_calls.load(Ordering::SeqCst), 1);
 
         // Round 3: changed digest -> forces /api/show refresh.
         digest_phase.store(2, Ordering::SeqCst);
-        let r3 = discover_and_cache_local_models(OLLAMA_NAME, &base_url, None).expect("round 3");
+        let r3 = discover_and_cache_local_models(OLLAMA_NAME, &base_url, None, test_spawner())
+            .expect("round 3");
         assert_eq!(r3[0].context_window, Some(32768));
         assert_eq!(show_calls.load(Ordering::SeqCst), 2);
 
@@ -567,7 +580,8 @@ mod tests {
         });
 
         let models =
-            discover_and_cache_local_models(LMSTUDIO_NAME, &base_url, None).expect("lmstudio v1");
+            discover_and_cache_local_models(LMSTUDIO_NAME, &base_url, None, test_spawner())
+                .expect("lmstudio v1");
         assert_eq!(models.len(), 2, "embedding model must be filtered out");
         assert_eq!(models[0].model_id, "qwen2.5-coder-7b-instruct");
         assert_eq!(models[0].context_window, Some(8192));
@@ -596,7 +610,8 @@ mod tests {
             }
         });
         let fb_models =
-            discover_and_cache_local_models(LMSTUDIO_NAME, &fb_url, None).expect("fallback");
+            discover_and_cache_local_models(LMSTUDIO_NAME, &fb_url, None, test_spawner())
+                .expect("fallback");
         assert_eq!(fb_models.len(), 1);
         assert_eq!(fb_models[0].model_id, "fallback-llm");
         fb_handle.join().expect("fallback server");
@@ -629,7 +644,8 @@ mod tests {
         });
 
         let models =
-            discover_and_cache_local_models(LLAMACPP_NAME, &base_url, None).expect("llamacpp");
+            discover_and_cache_local_models(LLAMACPP_NAME, &base_url, None, test_spawner())
+                .expect("llamacpp");
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].model_id, "llama-3.3-8b-q4");
         assert_eq!(models[0].context_window, Some(16384));
@@ -653,15 +669,24 @@ mod tests {
             )
         });
         // First request succeeds and populates in-memory inventory.
-        let ok = discover_and_cache_local_models(LOCAL_OPENAI_COMPAT_NAME, &base_url, None)
-            .expect("generic local discovery");
+        let ok = discover_and_cache_local_models(
+            LOCAL_OPENAI_COMPAT_NAME,
+            &base_url,
+            None,
+            test_spawner(),
+        )
+        .expect("generic local discovery");
         assert_eq!(ok.len(), 1);
         assert_eq!(ok[0].model_id, "vllm-local-7b");
         assert_eq!(cached_local_models(LOCAL_OPENAI_COMPAT_NAME).len(), 1);
 
         // Second request fails against an unreachable port -> last-good inventory is preserved.
-        let err =
-            discover_and_cache_local_models(LOCAL_OPENAI_COMPAT_NAME, "http://127.0.0.1:1", None);
+        let err = discover_and_cache_local_models(
+            LOCAL_OPENAI_COMPAT_NAME,
+            "http://127.0.0.1:1",
+            None,
+            test_spawner(),
+        );
         assert!(err.is_err());
         let kept = cached_local_models(LOCAL_OPENAI_COMPAT_NAME);
         assert_eq!(kept.len(), 1);
@@ -801,6 +826,7 @@ mod tests {
             format!("{base_url}/v1/chat/completions"),
             None,
             true,
+            test_spawner(),
         );
         let req = AiRequest {
             provider: OLLAMA_NAME.to_string(),
@@ -861,7 +887,7 @@ mod tests {
             }
         });
 
-        let client = HttpClient::with_connect_timeout(Duration::from_secs(3));
+        let client = HttpClient::with_connect_timeout(Duration::from_secs(3), test_spawner());
         let token = CancellationToken::new();
         let mut frames = Vec::new();
         let res = client.post_stream_with_idle_timeout::<()>(
@@ -921,8 +947,9 @@ mod tests {
         let redirect_base = format!("http://127.0.0.1:{redirect_port}");
 
         // 1. Discovery probe must NOT follow 302 redirect.
-        let disc_err = discover_and_cache_local_models(OLLAMA_NAME, &redirect_base, None)
-            .expect_err("302 redirect must not succeed");
+        let disc_err =
+            discover_and_cache_local_models(OLLAMA_NAME, &redirect_base, None, test_spawner())
+                .expect_err("302 redirect must not succeed");
         assert_eq!(disc_err, LocalDiscoveryError::HttpStatus(302));
 
         // 2. Inference POST must NOT follow 302 redirect.
@@ -931,6 +958,7 @@ mod tests {
             format!("{redirect_base}/v1/chat/completions"),
             None,
             true,
+            test_spawner(),
         );
         let req = AiRequest {
             provider: OLLAMA_NAME.to_string(),
@@ -1008,6 +1036,7 @@ mod tests {
             format!("{base_url}/v1/chat/completions"),
             None,
             true,
+            test_spawner(),
         );
         let tool = ToolDefinition {
             name: "read_file".to_string(),
@@ -1099,7 +1128,7 @@ mod tests {
         });
 
         // Round 1: discovers alpha + beta.
-        discover_and_cache_local_models(LOCAL_OPENAI_COMPAT_NAME, &base_url, None)
+        discover_and_cache_local_models(LOCAL_OPENAI_COMPAT_NAME, &base_url, None, test_spawner())
             .expect("round 1");
         let all_r1 = crate::application::capabilities::list_all_model_capabilities(&db);
         assert!(all_r1
@@ -1111,7 +1140,7 @@ mod tests {
 
         // Round 2: alpha was deleted from runtime -> must disappear from list_all_model_capabilities.
         phase.store(1, Ordering::SeqCst);
-        discover_and_cache_local_models(LOCAL_OPENAI_COMPAT_NAME, &base_url, None)
+        discover_and_cache_local_models(LOCAL_OPENAI_COMPAT_NAME, &base_url, None, test_spawner())
             .expect("round 2");
         let all_r2 = crate::application::capabilities::list_all_model_capabilities(&db);
         assert!(
