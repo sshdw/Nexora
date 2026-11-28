@@ -5,15 +5,20 @@
 
 import { useEffect, useState } from "react";
 
-import type {
-  ConnectionModelCapabilities,
-  ResolvedSettingEntry,
-  SettingScope,
-  SupportedProvider,
+import {
+  testProviderConnection,
+  type ConnectionModelCapabilities,
+  type ConnectionTestResult,
+  type ResolvedSettingEntry,
+  type SettingScope,
+  type SupportedProvider,
 } from "../../lib/tauri";
 import {
   CHATGPT_PLAN_PROVIDER,
+  LOCAL_PROVIDER_DEFAULT_URLS,
+  isLocalProvider,
   validateCompatBaseUrl,
+  type LocalProviderId,
   type ProvidersStore,
 } from "../../lib/useProviders";
 import { useStrings } from "../../lib/useLocale";
@@ -82,6 +87,22 @@ export default function ProviderSection({
 
   const isCompat = selectedDefinition?.name === "openai_compat";
   const isPlan = selectedDefinition?.name === CHATGPT_PLAN_PROVIDER;
+  const isLocalSelected = isLocalProvider(selectedDefinition?.name);
+  const localProviders = store.providers.filter(
+    (entry): entry is typeof entry & { supported: SupportedProvider & { name: LocalProviderId } } =>
+      isLocalProvider(entry.supported.name)
+  );
+  const [localUrlDrafts, setLocalUrlDrafts] = useState<
+    Partial<Record<LocalProviderId, string>>
+  >({});
+  const [localTestingId, setLocalTestingId] = useState<LocalProviderId | null>(
+    null
+  );
+  const [localRefreshingId, setLocalRefreshingId] =
+    useState<LocalProviderId | null>(null);
+  const [localTestResults, setLocalTestResults] = useState<
+    Partial<Record<LocalProviderId, ConnectionTestResult>>
+  >({});
   const [compatBaseUrl, setCompatBaseUrl] = useState("");
   const [compatModel, setCompatModel] = useState("");
   const [compatOrg, setCompatOrg] = useState("");
@@ -191,6 +212,71 @@ export default function ProviderSection({
       saveScope
     );
     if (updated) onCapabilitySaved?.();
+  };
+
+  const getLocalEndpointValue = (id: LocalProviderId): string => {
+    if (localUrlDrafts[id] !== undefined) return localUrlDrafts[id];
+    return store.localEndpoints?.[id] ?? LOCAL_PROVIDER_DEFAULT_URLS[id];
+  };
+
+  const handleSaveLocalEndpoint = async (
+    id: LocalProviderId
+  ): Promise<boolean> => {
+    const raw = getLocalEndpointValue(id).trim();
+    if (raw !== "" && validateCompatBaseUrl(raw) !== null) return false;
+    if (!store.saveLocalEndpoint) return true;
+    const saved = await store.saveLocalEndpoint(id, raw);
+    if (saved) {
+      setLocalUrlDrafts((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
+    return saved;
+  };
+
+  const handleTestLocal = async (id: LocalProviderId) => {
+    const raw = getLocalEndpointValue(id).trim();
+    if (raw !== "" && validateCompatBaseUrl(raw) !== null) return;
+    setLocalTestingId(id);
+    try {
+      if (localUrlDrafts[id] !== undefined && store.saveLocalEndpoint) {
+        await handleSaveLocalEndpoint(id);
+      }
+      const result = store.testLocalConnection
+        ? await store.testLocalConnection(id, raw || null)
+        : await testProviderConnection(id, raw || null);
+      setLocalTestResults((prev) => ({ ...prev, [id]: result }));
+    } catch {
+      setLocalTestResults((prev) => ({
+        ...prev,
+        [id]: {
+          ok: false,
+          latency_ms: 0,
+          discovered_count: 0,
+          category: "http_error",
+          hint: t("common.backendUnreachable"),
+        },
+      }));
+    } finally {
+      setLocalTestingId((current) => (current === id ? null : current));
+    }
+  };
+
+  const handleRefreshLocal = async (id: LocalProviderId) => {
+    const raw = getLocalEndpointValue(id).trim();
+    if (raw !== "" && validateCompatBaseUrl(raw) !== null) return;
+    setLocalRefreshingId(id);
+    try {
+      if (localUrlDrafts[id] !== undefined && store.saveLocalEndpoint) {
+        const saved = await handleSaveLocalEndpoint(id);
+        if (!saved) return;
+      }
+      await store.refreshModelMetadata(id);
+    } finally {
+      setLocalRefreshingId((current) => (current === id ? null : current));
+    }
   };
 
   const provenanceLabel = (
@@ -384,9 +470,11 @@ export default function ProviderSection({
               ? [
                   {
                     value: "",
-                    label: isCompat
-                      ? t("settings.compatNoModelsYet")
-                      : t("settings.selectProviderFirst"),
+                    label: isLocalSelected
+                      ? t("settings.localNoModelsYet")
+                      : isCompat
+                        ? t("settings.compatNoModelsYet")
+                        : t("settings.selectProviderFirst"),
                   },
                 ]
               : []),
@@ -545,6 +633,159 @@ export default function ProviderSection({
             </div>
           </div>
         </details>
+      )}
+
+      {localProviders.length > 0 && (
+        <section
+          className="nex-optin-card nex-local-runtimes-card"
+          aria-labelledby="local-runtimes-heading"
+        >
+          <div className="nex-optin-header">
+            <h4 id="local-runtimes-heading" className="nex-settings-label">
+              {t("settings.localRuntimesHeading")}
+            </h4>
+            <span className="nex-tag">{t("settings.localKeylessBadge")}</span>
+          </div>
+          <p className="nex-settings-hint">{t("settings.localRuntimesHint")}</p>
+
+          <ul className="nex-local-runtime-list">
+            {localProviders.map(({ supported }) => {
+              const id = supported.name;
+              const draftUrl = getLocalEndpointValue(id);
+              const trimmedUrl = draftUrl.trim();
+              const urlErr =
+                trimmedUrl !== "" ? validateCompatBaseUrl(trimmedUrl) : null;
+              const storedUrl =
+                store.localEndpoints?.[id] ?? LOCAL_PROVIDER_DEFAULT_URLS[id];
+              const isDirty =
+                localUrlDrafts[id] !== undefined &&
+                trimmedUrl !== storedUrl.trim();
+              const testRes = localTestResults[id] ?? null;
+              const discoveredCount = (store.capabilities ?? []).filter(
+                (cap) => cap.connection_id === id
+              ).length;
+              const isTesting = localTestingId === id;
+              const isRefreshing = localRefreshingId === id;
+              const isConnected = Boolean(
+                testRes?.ok || (!testRes && discoveredCount > 0)
+              );
+
+              return (
+                <li
+                  key={id}
+                  className="nex-local-runtime-row"
+                  data-local-provider={id}
+                >
+                  <div className="nex-local-runtime-header">
+                    <span className="nex-provider-name">
+                      {supported.display_name}
+                    </span>
+                    <span
+                      className={
+                        "nex-tag" + (isConnected ? " is-connected" : "")
+                      }
+                    >
+                      <span
+                        className={
+                          "nex-tag-dot" + (isConnected ? " is-ok" : "")
+                        }
+                        aria-hidden="true"
+                      />
+                      {testRes
+                        ? testRes.ok
+                          ? t("settings.localStatusConnected")
+                          : t("settings.localStatusError")
+                        : discoveredCount > 0
+                          ? t("settings.localDiscoveredSummary", {
+                              count: discoveredCount,
+                            })
+                          : t("settings.localStatusIdle")}
+                    </span>
+                  </div>
+
+                  <div className="nex-local-runtime-controls">
+                    <input
+                      id={`local-endpoint-${id}`}
+                      className="nex-input"
+                      type="url"
+                      value={draftUrl}
+                      placeholder={
+                        LOCAL_PROVIDER_DEFAULT_URLS[id] ||
+                        t("settings.localEndpointPh")
+                      }
+                      aria-label={t("settings.localEndpointLabel", {
+                        name: supported.display_name,
+                      })}
+                      onChange={(event) =>
+                        setLocalUrlDrafts((prev) => ({
+                          ...prev,
+                          [id]: event.target.value,
+                        }))
+                      }
+                    />
+                    <div className="nex-local-runtime-actions">
+                      {isDirty && store.saveLocalEndpoint && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={urlErr !== null || isTesting || isRefreshing}
+                          onClick={() => void handleSaveLocalEndpoint(id)}
+                        >
+                          {t("settings.localSaveEndpoint")}
+                        </Button>
+                      )}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={urlErr !== null || isTesting || isRefreshing}
+                        onClick={() => void handleTestLocal(id)}
+                      >
+                        {isTesting
+                          ? t("settings.localTesting")
+                          : t("settings.localTestConnection")}
+                      </Button>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={urlErr !== null || isTesting || isRefreshing}
+                        onClick={() => void handleRefreshLocal(id)}
+                      >
+                        {isRefreshing
+                          ? t("settings.localRefreshing")
+                          : t("settings.localRefreshModels")}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {urlErr && (
+                    <p className="nex-settings-error" role="alert">
+                      {t(urlErr)}
+                    </p>
+                  )}
+
+                  {testRes && (
+                    <p
+                      className={
+                        "nex-local-runtime-result" +
+                        (testRes.ok ? "" : " is-error")
+                      }
+                      role={testRes.ok ? "status" : "alert"}
+                    >
+                      <span>
+                        {t("settings.localLatencyCount", {
+                          latency: testRes.latency_ms,
+                          count: testRes.discovered_count,
+                        })}
+                      </span>
+                      {" — "}
+                      <span>{testRes.hint}</span>
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
     </section>
   );

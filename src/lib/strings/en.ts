@@ -364,6 +364,9 @@ export const en = {
   "conv.provenance.api_metadata": "API",
   "conv.provenance.built_in_catalog": "Catalog",
   "conv.provenance.unknown": "Unknown",
+  "conv.capTools": "Tools",
+  "conv.capVision": "Vision",
+  "conv.capThinking": "Thinking",
   "conv.autonomyExplainSupervised":
     "Supervised: every tool call waits for your approval.",
   "conv.autonomyExplainSemi":
@@ -640,6 +643,25 @@ export const en = {
   "settings.capabilitiesSaveOverride": "Save override",
   "settings.capabilitiesClearOverride": "Reset to detected",
   "settings.capabilitiesRefreshMeta": "Refresh API metadata",
+  "settings.localRuntimesHeading": "Local runtimes",
+  "settings.localRuntimesHint":
+    "Connect local model servers (Ollama, LM Studio, llama.cpp, or custom local OpenAI-compatible) over loopback HTTP or verified HTTPS. No API key required for localhost.",
+  "settings.localKeylessBadge": "No API key required",
+  "settings.localEndpointLabel": "{name} endpoint URL",
+  "settings.localEndpointPh": "http://127.0.0.1:11434",
+  "settings.localSaveEndpoint": "Save URL",
+  "settings.localTestConnection": "Test connection",
+  "settings.localTesting": "Testing…",
+  "settings.localRefreshModels": "Refresh models",
+  "settings.localRefreshing": "Refreshing…",
+  "settings.localNoModelsYet":
+    "No local models discovered yet — refresh in Local runtimes below",
+  "settings.localStatusConnected": "Connected",
+  "settings.localStatusError": "Unreachable",
+  "settings.localStatusIdle": "Not tested",
+  "settings.localLatencyCount": "{latency} ms · {count} models",
+  "settings.localDiscoveredSummary": "{count} discovered",
+  "settings.searchLocalRuntimes": "Local runtimes",
   "settings.agentHint":
     "The default autonomy for new agent runs, and the per-run spend guard. The conversation header can still switch autonomy per run.",
   "settings.autonomyLabel": "Autonomy mode",

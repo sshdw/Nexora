@@ -938,6 +938,13 @@
   white-space: nowrap;
 }
 
+.nex-composer-model-option-meta {
+  flex-shrink: 0;
+  font-size: var(--type-size-label-small);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
 .nex-composer-model-option-check {
   flex-shrink: 0;
   color: var(--tick);

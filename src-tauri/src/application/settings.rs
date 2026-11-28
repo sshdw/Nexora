@@ -349,12 +349,34 @@ pub(crate) fn validate_desktop_setting(
             Some(ConfigKey::WebSearxngUrl) => {
                 crate::application::web::search::searxng::validate_searxng_base_url(raw).is_ok()
             }
+            Some(
+                ConfigKey::LocalOllamaBaseUrl
+                | ConfigKey::LocalLmStudioBaseUrl
+                | ConfigKey::LocalLlamaCppBaseUrl
+                | ConfigKey::LocalOpenAiCompatBaseUrl,
+            ) => crate::infrastructure::providers::local::validate_local_endpoint(raw).is_ok(),
             _ => true,
         };
         if !round_trips {
             if key == WEB_SEARXNG_URL_KEY {
                 return Err(config::Rejection {
                     reason: config::RejectionReason::InvalidWebSearxngUrl {
+                        key: key.to_string(),
+                    },
+                }
+                .message());
+            }
+            if matches!(
+                config::classify_key(key),
+                Some(
+                    ConfigKey::LocalOllamaBaseUrl
+                        | ConfigKey::LocalLmStudioBaseUrl
+                        | ConfigKey::LocalLlamaCppBaseUrl
+                        | ConfigKey::LocalOpenAiCompatBaseUrl
+                )
+            ) {
+                return Err(config::Rejection {
+                    reason: config::RejectionReason::InvalidLocalEndpointUrl {
                         key: key.to_string(),
                     },
                 }

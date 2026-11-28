@@ -409,6 +409,52 @@ describe("App — buildConnectionGroups & mergeConnectionModels", () => {
       },
     ]);
   });
+
+  it("groups discovered local connections cleanly as Local — <Runtime> and omits empty unselected local runtimes", () => {
+    const providers: ProviderStatus[] = [
+      {
+        supported: { name: "ollama", display_name: "Ollama", models: [] },
+        configured: false,
+        credentialed: false,
+        available: false,
+      },
+      {
+        supported: { name: "lmstudio", display_name: "LM Studio", models: [] },
+        configured: false,
+        credentialed: false,
+        available: false,
+      },
+      {
+        supported: {
+          name: "local_openai_compatible",
+          display_name: "Local OpenAI Compatible",
+          models: [],
+        },
+        configured: false,
+        credentialed: false,
+        available: false,
+      },
+    ];
+    const capabilities: ConnectionModelCapabilities[] = [
+      makeCap("ollama", "gemma4:latest", "api_metadata"),
+      makeCap("ollama", "qwen2.5:7b", "api_metadata"),
+      makeCap("local_openai_compatible", "custom-local", "unknown"),
+    ];
+
+    const groups = buildConnectionGroups(providers, capabilities, "openai");
+    expect(groups).toEqual([
+      {
+        connectionId: "ollama",
+        connectionName: "Local — Ollama",
+        models: ["gemma4:latest", "qwen2.5:7b"],
+      },
+      {
+        connectionId: "local_openai_compatible",
+        connectionName: "Local — OpenAI Compatible",
+        models: ["custom-local"],
+      },
+    ]);
+  });
 });
 
 describe("App — ModelPicker connectionGroups & selectConnectionModel integration", () => {

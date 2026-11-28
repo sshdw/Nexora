@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { openExternalUrl, type SupportedProvider } from "../../lib/tauri";
 import {
   CHATGPT_PLAN_PROVIDER,
+  isLocalProvider,
   type ProvidersStore,
 } from "../../lib/useProviders";
 import { useStrings } from "../../lib/useLocale";
@@ -45,7 +46,9 @@ export default function CredentialsSection({
   }, [clearOAuthError]);
 
   const apiProviders = store.providers.filter(
-    ({ supported }) => supported.name !== CHATGPT_PLAN_PROVIDER
+    ({ supported }) =>
+      supported.name !== CHATGPT_PLAN_PROVIDER &&
+      !isLocalProvider(supported.name)
   );
   const oauthConnected = Boolean(store.chatgptOAuth?.connected);
   const oauthCleanupRequired =

@@ -395,4 +395,52 @@ describe("context ring — M16 Unknown limit, category breakdown & manual Compac
     expect(onCompacted).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(mockStats).toHaveBeenCalledTimes(2));
   });
+
+  it("reads local context_window and never displays 0 when context_window is 0", async () => {
+    mockStats.mockResolvedValueOnce(
+      stats({
+        provider: "ollama",
+        provider_display: "Ollama",
+        model: "gemma4:latest",
+        context_limit: 8192,
+        context_window: 8192,
+        context_window_provenance: "api_metadata",
+        total_tokens: 4096,
+        usage_percent: 50,
+        has_token_data: true,
+      })
+    );
+    const { unmount } = renderRing();
+    const trigger = await screen.findByRole("button", {
+      name: "Context window: 50% used",
+    });
+    expect(trigger).toHaveAttribute("data-context", "value");
+    fireEvent.click(trigger);
+    expect(screen.getByText("~4.1K / 8.2K Tokens")).toBeInTheDocument();
+    unmount();
+
+    // A zero context_window must be treated as unknown/n/a — never rendered as `0`.
+    mockStats.mockResolvedValueOnce(
+      stats({
+        provider: "local_openai_compatible",
+        provider_display: "Local OpenAI Compatible",
+        model: "thin-local",
+        context_limit: 0,
+        context_window: 0,
+        context_window_provenance: "unknown",
+        total_tokens: 512,
+        usage_percent: 0,
+        has_token_data: true,
+      })
+    );
+    renderRing();
+    const zeroTrigger = await screen.findByRole("button", {
+      name: "Context window: Unknown",
+    });
+    expect(zeroTrigger).toHaveAttribute("data-context", "unknown");
+    fireEvent.click(zeroTrigger);
+    expect(screen.getByText("512 / Unknown")).toBeInTheDocument();
+    expect(screen.queryByText(/512\s*\/\s*0\b/)).toBeNull();
+    expect(screen.queryByText(/0 Tokens/)).toBeNull();
+  });
 });
