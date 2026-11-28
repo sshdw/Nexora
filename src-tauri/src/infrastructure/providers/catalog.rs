@@ -907,3 +907,82 @@ pub(crate) mod openai {
     /// User-facing label for the configurable endpoint.
     pub(crate) const COMPAT_DISPLAY_NAME: &str = "OpenAI Compatible";
 }
+
+/// Dedicated local model runtime identities (Stage 12).
+///
+/// Each local runtime carries its own internal provider name, display label,
+/// default loopback base URL (when applicable), and `is_local = true` flag.
+/// Models are discovered dynamically at runtime in the application layer —
+/// never hardcoded here and never placed in `crates/nexora-core`.
+pub(crate) mod local {
+    pub(crate) const OLLAMA_NAME: &str = "ollama";
+    pub(crate) const OLLAMA_DISPLAY_NAME: &str = "Ollama";
+    pub(crate) const OLLAMA_DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
+
+    pub(crate) const LMSTUDIO_NAME: &str = "lmstudio";
+    pub(crate) const LMSTUDIO_DISPLAY_NAME: &str = "LM Studio";
+    pub(crate) const LMSTUDIO_DEFAULT_BASE_URL: &str = "http://127.0.0.1:1234";
+
+    pub(crate) const LLAMACPP_NAME: &str = "llama_cpp";
+    pub(crate) const LLAMACPP_DISPLAY_NAME: &str = "llama.cpp";
+    pub(crate) const LLAMACPP_DEFAULT_BASE_URL: &str = "http://127.0.0.1:8080";
+
+    pub(crate) const LOCAL_OPENAI_COMPAT_NAME: &str = "local_openai_compatible";
+    pub(crate) const LOCAL_OPENAI_COMPAT_DISPLAY_NAME: &str = "Local OpenAI Compatible";
+
+    /// Static descriptor for a dedicated local model runtime identity.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct LocalProviderDescriptor {
+        pub name: &'static str,
+        pub display_name: &'static str,
+        pub default_base_url: Option<&'static str>,
+        pub default_port: Option<u16>,
+        pub is_local: bool,
+    }
+
+    /// All dedicated local model runtime identities supported by Nexora.
+    pub(crate) const LOCAL_PROVIDERS: &[LocalProviderDescriptor] = &[
+        LocalProviderDescriptor {
+            name: OLLAMA_NAME,
+            display_name: OLLAMA_DISPLAY_NAME,
+            default_base_url: Some(OLLAMA_DEFAULT_BASE_URL),
+            default_port: Some(11434),
+            is_local: true,
+        },
+        LocalProviderDescriptor {
+            name: LMSTUDIO_NAME,
+            display_name: LMSTUDIO_DISPLAY_NAME,
+            default_base_url: Some(LMSTUDIO_DEFAULT_BASE_URL),
+            default_port: Some(1234),
+            is_local: true,
+        },
+        LocalProviderDescriptor {
+            name: LLAMACPP_NAME,
+            display_name: LLAMACPP_DISPLAY_NAME,
+            default_base_url: Some(LLAMACPP_DEFAULT_BASE_URL),
+            default_port: Some(8080),
+            is_local: true,
+        },
+        LocalProviderDescriptor {
+            name: LOCAL_OPENAI_COMPAT_NAME,
+            display_name: LOCAL_OPENAI_COMPAT_DISPLAY_NAME,
+            default_base_url: None,
+            default_port: None,
+            is_local: true,
+        },
+    ];
+
+    /// Look up a dedicated local provider descriptor by internal name.
+    #[must_use]
+    pub(crate) fn find_local_provider(name: &str) -> Option<&'static LocalProviderDescriptor> {
+        LOCAL_PROVIDERS
+            .iter()
+            .find(|descriptor| descriptor.name == name)
+    }
+
+    /// True when `name` is one of the dedicated local provider identities.
+    #[must_use]
+    pub(crate) fn is_local_provider(name: &str) -> bool {
+        find_local_provider(name).is_some_and(|descriptor| descriptor.is_local)
+    }
+}

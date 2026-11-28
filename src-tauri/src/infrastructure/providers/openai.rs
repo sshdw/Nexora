@@ -43,6 +43,10 @@ use nexora_core::provider::{
 #[cfg(test)]
 use nexora_core::provider::{AiAttachment, AiToolResult, ToolDefinition};
 
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::time::Duration;
+
 use super::transport::{
     Credential, HttpClient, PostOutcome, PostRequest, StreamOutcome, StreamPostError,
 };
@@ -496,6 +500,19 @@ pub(crate) struct OpenAiExecutor {
     /// user-configured endpoint) is honored verbatim so an endpoint without
     /// function-calling support never receives an incompatible `tools` member.
     tools_supported: Option<bool>,
+    /// Permit keyless execution (omitting `Authorization` when `credential` is
+    /// empty) ONLY for dedicated local provider connections targeting a
+    /// validated loopback endpoint.
+    allow_keyless: bool,
+    /// Optional default per-request timeout when `AiRequest.request_timeout` is
+    /// `None` (local runtimes default to 300s, configurable up to 600s).
+    default_timeout: Option<Duration>,
+    /// Optional inter-chunk stream idle timeout applied only after the first
+    /// SSE/stream line (120s for local runtimes).
+    stream_idle_timeout: Option<Duration>,
+    /// Explicit manual `supports_tools` overrides for local models
+    /// (`model_id -> bool`), taking precedence over discovered API metadata.
+    local_tools_overrides: BTreeMap<String, bool>,
 }
 
 impl OpenAiExecutor {
@@ -522,6 +539,10 @@ impl OpenAiExecutor {
             owned_headers: Vec::new(),
             organization: None,
             tools_supported: None,
+            allow_keyless: false,
+            default_timeout: None,
+            stream_idle_timeout: None,
+            local_tools_overrides: BTreeMap::new(),
         }
     }
 
@@ -540,6 +561,10 @@ impl OpenAiExecutor {
             owned_headers: Vec::new(),
             organization: None,
             tools_supported: None,
+            allow_keyless: false,
+            default_timeout: None,
+            stream_idle_timeout: None,
+            local_tools_overrides: BTreeMap::new(),
         }
     }
 
@@ -559,7 +584,101 @@ impl OpenAiExecutor {
             owned_headers: config.headers.clone(),
             organization: config.organization.clone(),
             tools_supported: Some(config.supports_tools),
+            allow_keyless: false,
+            default_timeout: None,
+            stream_idle_timeout: None,
+            local_tools_overrides: BTreeMap::new(),
         }
+    }
+
+    /// Create an executor for a dedicated local model runtime (`ollama`,
+    /// `lmstudio`, `llama_cpp`, `local_openai_compatible`).
+    ///
+    /// Applies local connect timeout (5s) with redirects disabled, configurable
+    /// inference timeout (default 300s, max 600s), and 120s post-first-line
+    /// inter-chunk idle timeout. Keyless execution is enabled ONLY when
+    /// `allow_keyless` is true and re-verified against explicit loopback on
+    /// every call. Tool-calling is gated per model on resolved
+    /// `supports_tools == true` (never hardcoded).
+    pub(crate) fn local(
+        name: &'static str,
+        endpoint: String,
+        timeout: Option<Duration>,
+        allow_keyless: bool,
+    ) -> Self {
+        Self::local_with_policy(
+            name,
+            endpoint,
+            timeout,
+            allow_keyless,
+            None,
+            BTreeMap::new(),
+        )
+    }
+
+    /// Create a local-runtime executor with optional pinned DNS `SocketAddr`s
+    /// (for non-loopback `https://` endpoints) and explicit manual
+    /// `supports_tools` overrides.
+    pub(crate) fn local_with_policy(
+        name: &'static str,
+        endpoint: String,
+        timeout: Option<Duration>,
+        allow_keyless: bool,
+        pinned_host: Option<(String, Vec<SocketAddr>)>,
+        local_tools_overrides: BTreeMap<String, bool>,
+    ) -> Self {
+        Self {
+            client: HttpClient::with_local_policy(
+                super::local::LOCAL_INFERENCE_CONNECT_TIMEOUT,
+                pinned_host,
+            ),
+            endpoint,
+            name,
+            extra_headers: Vec::new(),
+            owned_headers: Vec::new(),
+            organization: None,
+            tools_supported: None,
+            allow_keyless,
+            default_timeout: Some(super::local::clamp_local_inference_timeout(timeout)),
+            stream_idle_timeout: Some(super::local::LOCAL_STREAM_IDLE_TIMEOUT),
+            local_tools_overrides,
+        }
+    }
+
+    /// Resolve whether `tools` should be serialized in `/v1/chat/completions`
+    /// for `model`.
+    ///
+    /// - User-configured `openai_compat` honors its explicit toggle.
+    /// - Dedicated local runtimes (`ollama`, `lmstudio`, `llama_cpp`,
+    ///   `local_openai_compatible`) strictly require `supports_tools == true`
+    ///   (manual override > discovered API metadata; `false` and `Unknown` /
+    ///   `None` omit `tools`).
+    /// - Curated cloud providers derive the verdict from [`is_listed_model`].
+    fn resolve_tools_supported(&self, model: &str) -> bool {
+        if let Some(explicit) = self.tools_supported {
+            return explicit;
+        }
+        if super::catalog::local::is_local_provider(self.name) {
+            if let Some(&manual) = self.local_tools_overrides.get(model) {
+                return manual;
+            }
+            return crate::application::capabilities::cached_api_supports_tools(self.name, model)
+                == Some(true);
+        }
+        is_listed_model(self.name, model)
+    }
+
+    fn resolve_wire_credential<'a>(
+        &self,
+        credential: &'a str,
+    ) -> Result<Credential<'a>, OpenAiError> {
+        if credential.is_empty() {
+            if self.allow_keyless && super::local::is_validated_loopback_endpoint(&self.endpoint) {
+                return Ok(Credential::None);
+            }
+            return Err(OpenAiError::Authentication);
+        }
+        Ok(Credential::Bearer(credential))
     }
 
     /// Translate, send, and normalize one request.
@@ -588,9 +707,7 @@ impl OpenAiExecutor {
         // support never receives the `tools` member (graceful degrade). The
         // user-configured endpoint honors its own toggle; curated providers
         // derive the verdict from the local capability projection.
-        let tools_supported = self
-            .tools_supported
-            .unwrap_or_else(|| is_listed_model(self.name, &request.model));
+        let tools_supported = self.resolve_tools_supported(&request.model);
         let body = chat_completion_request(request, tools_supported);
         let wire = serde_json::to_vec(&body).map_err(|_| OpenAiError::UnexpectedResponse)?;
         // The organization rides its own header value, validated upstream.
@@ -598,17 +715,19 @@ impl OpenAiExecutor {
         if let Some(organization) = self.organization.as_deref() {
             owned_headers.push(("OpenAI-Organization".to_string(), organization.to_string()));
         }
+        let wire_credential = self.resolve_wire_credential(credential)?;
+        let timeout = request.request_timeout.or(self.default_timeout);
         let outcome = self
             .client
             .post(
                 token,
                 &PostRequest {
                     url: self.endpoint.clone(),
-                    credential: Credential::Bearer(credential),
+                    credential: wire_credential,
                     extra_headers: &self.extra_headers,
                     extra_headers_owned: &owned_headers,
                     body: &wire,
-                    timeout: request.request_timeout,
+                    timeout,
                 },
             )
             .map_err(|err| {
@@ -653,9 +772,7 @@ impl OpenAiExecutor {
             );
             return Err(OpenAiError::InvalidRequest);
         }
-        let tools_supported = self
-            .tools_supported
-            .unwrap_or_else(|| is_listed_model(self.name, &request.model));
+        let tools_supported = self.resolve_tools_supported(&request.model);
         let mut body = chat_completion_request(request, tools_supported);
         body.stream = Some(true);
         if self.name == PROVIDER_NAME {
@@ -669,17 +786,20 @@ impl OpenAiExecutor {
             owned_headers.push(("OpenAI-Organization".to_string(), organization.to_string()));
         }
 
+        let wire_credential = self.resolve_wire_credential(credential)?;
+        let timeout = request.request_timeout.or(self.default_timeout);
         let mut acc = OpenAiStreamAccumulator::new(&request.model);
-        let outcome = self.client.post_stream(
+        let outcome = self.client.post_stream_with_idle_timeout(
             token,
             &PostRequest {
                 url: self.endpoint.clone(),
-                credential: Credential::Bearer(credential),
+                credential: wire_credential,
                 extra_headers: &self.extra_headers,
                 extra_headers_owned: &owned_headers,
                 body: &wire,
-                timeout: request.request_timeout,
+                timeout,
             },
+            self.stream_idle_timeout,
             &mut |frame| {
                 let data = frame.data.trim();
                 if data.is_empty() || data == "[DONE]" {
@@ -1630,6 +1750,10 @@ mod tests {
             owned_headers: Vec::new(),
             organization: None,
             tools_supported: None,
+            allow_keyless: false,
+            default_timeout: None,
+            stream_idle_timeout: None,
+            local_tools_overrides: BTreeMap::new(),
         };
         // The boundary surfaces the classified category (here: network), never an
         // OpenAI-specific or secret-bearing type.

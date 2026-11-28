@@ -363,11 +363,12 @@ mod tests {
         for provider in supported_providers() {
             assert_accepted(SELECTED_PROVIDER_KEY, &provider.name);
         }
+        assert_accepted(SELECTED_PROVIDER_KEY, "ollama");
     }
 
     #[test]
     fn invalid_provider_values_are_rejected() {
-        for provider in ["", "open ai", "ollama", "OpenAI", "../openai"] {
+        for provider in ["", "open ai", "unknown_provider", "OpenAI", "../openai"] {
             assert_rejected(SELECTED_PROVIDER_KEY, provider);
         }
     }

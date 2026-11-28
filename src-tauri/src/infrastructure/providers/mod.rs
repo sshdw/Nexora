@@ -17,6 +17,7 @@ pub mod chatgpt_oauth;
 pub mod chatgpt_plan;
 pub mod credentials;
 pub mod gemini;
+pub mod local;
 pub mod metadata;
 pub mod openai;
 pub mod registry;
@@ -136,6 +137,9 @@ fn provider_schemas() -> Vec<(&'static str, &'static str, &'static [&'static str
     // configuration, so the list is empty by design (the UI accepts the
     // configured model identifier for it).
     schemas.push((openai::COMPAT_NAME, openai::COMPAT_DISPLAY_NAME, &[]));
+    for local_provider in catalog::local::LOCAL_PROVIDERS {
+        schemas.push((local_provider.name, local_provider.display_name, &[]));
+    }
     schemas
 }
 
@@ -170,6 +174,10 @@ mod tests {
                 "xai",
                 "mistral",
                 "openai_compat",
+                "ollama",
+                "lmstudio",
+                "llama_cpp",
+                "local_openai_compatible",
             ]
         );
         for provider in &providers {
@@ -178,7 +186,12 @@ mod tests {
                 "openai" | "gemini" | "nvidia" | "opencode_zen" | "groq" => 5,
                 "qwen" | "moonshot" | "mistral" => 4,
                 "deepseek" | "minimax" => 2,
-                "openai_compat" | "chatgpt_subscription" => 0,
+                "openai_compat"
+                | "chatgpt_subscription"
+                | "ollama"
+                | "lmstudio"
+                | "llama_cpp"
+                | "local_openai_compatible" => 0,
                 _ => 3,
             };
             assert_eq!(
