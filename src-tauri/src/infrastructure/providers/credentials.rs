@@ -732,7 +732,7 @@ mod tests {
     fn keyring_namespaces_isolate_all_supported_providers() {
         let backend = InMemoryBackend::new();
         let providers = crate::infrastructure::providers::supported_providers();
-        assert_eq!(providers.len(), 16);
+        assert_eq!(providers.len(), 20);
 
         for (idx, provider) in providers.iter().enumerate() {
             let secret = format!("sk-isolated-{idx}-{}", provider.name);

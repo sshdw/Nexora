@@ -36,6 +36,7 @@ pub mod export;
 pub mod flags;
 pub mod github;
 pub mod import;
+pub mod local_models;
 pub mod managed_attachments;
 pub mod mcp;
 pub mod model_catalog;

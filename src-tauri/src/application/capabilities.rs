@@ -130,17 +130,51 @@ fn metadata_cache() -> &'static Mutex<HashMap<(String, String), ApiModelMetadata
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Store fetched zero-token API metadata in the process cache for `(connection_id, model_id)`.
+/// Replace fetched zero-token API metadata in the process cache for `connection_id`.
+///
+/// Prunes any prior `(connection_id, _)` entries so models removed from a
+/// provider or local runtime disappear immediately after a successful refresh.
 pub(crate) fn cache_api_metadata(connection_id: &str, items: &[ApiModelMetadata]) {
     let mut guard = metadata_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.retain(|(conn, _), _| conn != connection_id);
     for item in items {
         guard.insert(
             (connection_id.to_string(), item.model_id.clone()),
             item.clone(),
         );
     }
+}
+
+/// Read the cached zero-token API `supports_tools` verdict for
+/// `(connection_id, model_id)`, if known.
+#[must_use]
+pub(crate) fn cached_api_supports_tools(connection_id: &str, model_id: &str) -> Option<bool> {
+    let guard = metadata_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .get(&(connection_id.to_string(), model_id.to_string()))
+        .and_then(|meta| meta.supports_tools)
+}
+
+/// Extract explicit manual `supports_tools` overrides for `connection_id`
+/// (`model_id -> bool`) from effective settings (`Project > Personal`).
+#[must_use]
+pub(crate) fn manual_tools_overrides_for_connection(
+    db: &Database,
+    connection_id: &str,
+) -> BTreeMap<String, bool> {
+    let prefix = format!("{connection_id}::");
+    read_effective_overrides(db)
+        .into_iter()
+        .filter_map(|(key, ov)| {
+            let model = key.strip_prefix(&prefix)?;
+            let supports_tools = ov.supports_tools?;
+            (!model.is_empty()).then_some((model.to_string(), supports_tools))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -706,6 +740,24 @@ fn refresh_connection_metadata_with_execution(
     if connection_id == crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME {
         return Err(ExecutorError::InvalidRequest);
     }
+    if crate::infrastructure::providers::catalog::local::is_local_provider(connection_id) {
+        let credential = execution
+            .resolve_credential(connection_id)
+            .ok()
+            .filter(|c| !c.is_empty());
+        let discovered = super::local_models::refresh_local_connection(
+            db,
+            connection_id,
+            credential.as_deref(),
+        )?;
+        let overrides = read_effective_overrides(db);
+        return Ok(discovered
+            .into_iter()
+            .map(|item| {
+                resolve_capabilities_with_overrides(connection_id, &item.model_id, &overrides)
+            })
+            .collect());
+    }
     // Validate compat configuration before any credential lookup or HTTP call.
     let target = compat_metadata_target(db, connection_id)?;
     let credential = execution
@@ -861,6 +913,18 @@ fn test_connection_with_execution(
             category: ConnectionTestCategory::HttpError,
             hint: "Use ChatGPT OAuth status or refresh in Settings to verify this subscription connection.".to_string(),
         };
+    }
+    if crate::infrastructure::providers::catalog::local::is_local_provider(connection_id) {
+        let credential = execution
+            .resolve_credential(connection_id)
+            .ok()
+            .filter(|c| !c.is_empty());
+        return super::local_models::test_local_connection(
+            db,
+            connection_id,
+            compat_url,
+            credential.as_deref(),
+        );
     }
 
     let target = match resolve_test_compat_target(db, connection_id, compat_url) {

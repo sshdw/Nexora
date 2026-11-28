@@ -42,6 +42,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 
 use crate::infrastructure::database::{Database, DatabaseError};
 
+use super::local_models;
 use super::providers::{ProviderError, ProviderService};
 use crate::application::agent::control::CancellationToken;
 use crate::application::compat::CompatError;
@@ -229,18 +230,24 @@ impl<'a> RequestExecutionService<'a> {
                 name: provider.to_string(),
             })?;
 
+        let keyless_local = local_models::is_keyless_eligible(self.db, &provider.name);
+
         // 2. The provider must be available: configured and credentialed
         //    (DATABASE.md §7.5; FR-014 detects a missing credential before a
         //    request is sent). An unreachable keyring is not a definitively
         //    missing credential, so it is classified separately as an
         //    unavailable provider.
+        //    Dedicated `is_local` providers targeting a validated loopback
+        //    endpoint may execute keyless when no credential is stored.
         match self.sources.credentials.exists(&provider.name) {
-            Err(CredentialError::StorageUnavailable) => {
+            Err(CredentialError::StorageUnavailable) if !keyless_local => {
                 return Err(RequestError::ProviderUnavailable {
                     name: provider.name,
                 });
             }
+            Err(CredentialError::StorageUnavailable) => return Ok(String::new()),
             Err(err) => return Err(RequestError::Credential(err)),
+            Ok(false) if keyless_local => return Ok(String::new()),
             Ok(false) => {
                 return Err(RequestError::MissingCredentials {
                     name: provider.name,
@@ -254,6 +261,9 @@ impl<'a> RequestExecutionService<'a> {
         //    never persisted, logged, or placed in any returned metadata.
         match self.sources.credentials.read(&provider.name) {
             Ok(Some(secret)) => Ok(secret),
+            Ok(None) | Err(CredentialError::StorageUnavailable) if keyless_local => {
+                Ok(String::new())
+            }
             Ok(None) => Err(RequestError::MissingCredentials {
                 name: provider.name,
             }),
@@ -321,6 +331,18 @@ impl<'a> RequestExecutionService<'a> {
                 headers: config.headers.clone(),
                 supports_tools: config.supports_tools,
             }));
+        }
+        if crate::infrastructure::providers::catalog::local::is_local_provider(provider) {
+            if !local_models::has_custom_local_settings(self.db, provider) {
+                if let Some(registered) = self.sources.executors.resolve(provider) {
+                    return Ok(registered);
+                }
+            }
+            return local_models::build_local_executor_for(self.db, provider).map_err(|err| {
+                RequestError::InvalidCompatEndpoint {
+                    reason: err.to_string(),
+                }
+            });
         }
         self.sources
             .executors

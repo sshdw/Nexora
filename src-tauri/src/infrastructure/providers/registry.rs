@@ -21,10 +21,12 @@ use nexora_core::provider::{
 };
 
 use super::anthropic::{AnthropicExecutor, PROVIDER_NAME as ANTHROPIC_PROVIDER_NAME};
+use super::catalog::local::LOCAL_PROVIDERS;
 use super::catalog::openai::OPENAI_COMPAT_PRESETS;
 use super::chatgpt_plan::{ChatGptPlanExecutor, PROVIDER_NAME as CHATGPT_PLAN_PROVIDER};
 use super::credentials::CredentialStore;
 use super::gemini::{GeminiExecutor, PROVIDER_NAME as GEMINI_PROVIDER_NAME};
+use super::local::chat_completions_url;
 use super::openai::{CompatConfig, OpenAiExecutor, COMPAT_NAME, PROVIDER_NAME};
 
 /// The concrete resolver installed by the composition root: the built-in
@@ -56,6 +58,17 @@ impl NexoraProviderExecutors {
                 )
             };
             registry = registry.with_executor(preset.name, Arc::new(executor));
+        }
+        for local_provider in LOCAL_PROVIDERS {
+            if let Some(default_base_url) = local_provider.default_base_url {
+                let executor = OpenAiExecutor::local(
+                    local_provider.name,
+                    chat_completions_url(default_base_url),
+                    None,
+                    true,
+                );
+                registry = registry.with_executor(local_provider.name, Arc::new(executor));
+            }
         }
         Self { registry }
     }
@@ -204,5 +217,15 @@ mod tests {
         let r = registry();
         assert!(r.resolve("cli_codex").is_none());
         assert!(r.resolve("cli_claude").is_none());
+    }
+
+    #[test]
+    fn registry_resolves_default_local_providers() {
+        let r = registry();
+        assert!(r.resolve("ollama").is_some());
+        assert!(r.resolve("lmstudio").is_some());
+        assert!(r.resolve("llama_cpp").is_some());
+        // `local_openai_compatible` has no default URL and is constructed per request from settings.
+        assert!(r.resolve("local_openai_compatible").is_none());
     }
 }

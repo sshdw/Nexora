@@ -35,7 +35,7 @@
 //! reason. `unsafe_code = "forbid"` holds: no raw wakers are constructed.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nexora_core::provider::{
     is_retryable_status, retry_delay, CancellationToken, ExecutorError, MAX_RETRY_DELAY_SECS,
@@ -61,6 +61,8 @@ const BACKOFF_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// call only and never stored, logged, or returned.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Credential<'a> {
+    /// No authentication header (permitted only for validated local loopback connections).
+    None,
     /// `Authorization: Bearer <value>` (`OpenAI` and the `OpenAI`-compatible path).
     Bearer(&'a str),
     /// A provider API-key header (`x-api-key`, `x-goog-api-key`, ...).
@@ -77,6 +79,8 @@ pub(crate) enum Credential<'a> {
 /// the copy lives only for the attempt).
 #[derive(Debug, Clone)]
 enum OwnedCredential {
+    /// No authentication header.
+    None,
     /// `Authorization: Bearer <value>`.
     Bearer(String),
     /// A provider API-key header.
@@ -91,6 +95,7 @@ enum OwnedCredential {
 impl<'a> From<Credential<'a>> for OwnedCredential {
     fn from(credential: Credential<'a>) -> Self {
         match credential {
+            Credential::None => Self::None,
             Credential::Bearer(value) => Self::Bearer(value.to_owned()),
             Credential::Header { name, value } => Self::Header {
                 name,
@@ -288,6 +293,7 @@ impl SseParser {
 pub(crate) struct HttpClient {
     inner: reqwest::Client,
     stream_attempts: u32,
+    pinned_host: Option<(String, Vec<std::net::SocketAddr>)>,
 }
 
 impl HttpClient {
@@ -296,7 +302,54 @@ impl HttpClient {
         Self {
             inner: reqwest::Client::new(),
             stream_attempts: MAX_SEND_ATTEMPTS,
+            pinned_host: None,
         }
+    }
+
+    /// Build a client with an explicit TCP/TLS connect timeout and redirects
+    /// strictly disabled (used by local-runtime tests).
+    #[cfg(test)]
+    pub(crate) fn with_connect_timeout(connect_timeout: Duration) -> Self {
+        Self::with_local_policy(connect_timeout, None)
+    }
+
+    /// Build a hardened local-runtime client with redirects strictly disabled,
+    /// an explicit connect timeout, and optional pinned DNS `SocketAddr`s for
+    /// non-loopback `https://` hosts (blocking 302 redirect and DNS-rebinding
+    /// SSRF bypasses).
+    pub(crate) fn with_local_policy(
+        connect_timeout: Duration,
+        pinned_host: Option<(String, Vec<std::net::SocketAddr>)>,
+    ) -> Self {
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(connect_timeout);
+        if let Some((ref domain, ref addrs)) = pinned_host {
+            builder = builder.resolve_to_addrs(domain, addrs);
+        }
+        let inner = builder.build().unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            inner,
+            stream_attempts: MAX_SEND_ATTEMPTS,
+            pinned_host,
+        }
+    }
+
+    /// Build a probe client with redirects disabled, explicit connect/request
+    /// timeouts, and any pinned DNS resolution carried by this [`HttpClient`].
+    fn build_probe_client(
+        &self,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> reqwest::Client {
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout);
+        if let Some((ref domain, ref addrs)) = self.pinned_host {
+            builder = builder.resolve_to_addrs(domain, addrs);
+        }
+        builder.build().unwrap_or_else(|_| self.inner.clone())
     }
 
     /// Fix the set of hosts to which a subscription bearer can be sent.
@@ -308,6 +361,7 @@ impl HttpClient {
             .map(|inner| Self {
                 inner,
                 stream_attempts: 1,
+                pinned_host: None,
             })
     }
 
@@ -509,14 +563,35 @@ impl HttpClient {
         extra_headers_owned: &[(String, String)],
         timeout: Duration,
     ) -> Result<PostOutcome, TransportProbeError> {
+        self.get_json_probe_with_timeouts(
+            token,
+            url,
+            credential,
+            extra_headers,
+            extra_headers_owned,
+            timeout,
+            timeout,
+        )
+    }
+
+    /// Send a single bounded `GET` diagnostic probe with separate connect and
+    /// request timeouts, classifying transport errors into a secret-free
+    /// [`TransportProbeError`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn get_json_probe_with_timeouts(
+        &self,
+        token: &CancellationToken,
+        url: &str,
+        credential: Option<Credential<'_>>,
+        extra_headers: &[(&'static str, &'static str)],
+        extra_headers_owned: &[(String, String)],
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<PostOutcome, TransportProbeError> {
         if token.is_cancelled() {
             return Err(TransportProbeError::Cancelled);
         }
-        let client = reqwest::Client::builder()
-            .connect_timeout(timeout)
-            .timeout(timeout)
-            .build()
-            .unwrap_or_else(|_| self.inner.clone());
+        let client = self.build_probe_client(connect_timeout, request_timeout);
         let url_owned = url.to_string();
         let owned_cred = credential.map(OwnedCredential::from);
         let extra = extra_headers.to_vec();
@@ -529,7 +604,68 @@ impl HttpClient {
                 owned_cred,
                 &extra,
                 &extra_owned,
-                timeout,
+                request_timeout,
+            )
+            .await;
+            let _ = tx.send(outcome);
+        });
+        loop {
+            match rx.recv_timeout(FLIGHT_POLL_INTERVAL) {
+                Ok(outcome) => {
+                    if token.is_cancelled() {
+                        return Err(TransportProbeError::Cancelled);
+                    }
+                    return outcome;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if token.is_cancelled() {
+                        handle.abort();
+                        return Err(TransportProbeError::Cancelled);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    if token.is_cancelled() {
+                        return Err(TransportProbeError::Cancelled);
+                    }
+                    return Err(TransportProbeError::DnsOrProxy);
+                }
+            }
+        }
+    }
+
+    /// Send a single bounded `POST` JSON probe with separate connect and
+    /// request timeouts (used by Ollama `/api/show` enrichment).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn post_json_probe_with_timeouts(
+        &self,
+        token: &CancellationToken,
+        url: &str,
+        credential: Option<Credential<'_>>,
+        extra_headers: &[(&'static str, &'static str)],
+        extra_headers_owned: &[(String, String)],
+        body: &[u8],
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<PostOutcome, TransportProbeError> {
+        if token.is_cancelled() {
+            return Err(TransportProbeError::Cancelled);
+        }
+        let client = self.build_probe_client(connect_timeout, request_timeout);
+        let url_owned = url.to_string();
+        let owned_cred = credential.map(OwnedCredential::from);
+        let extra = extra_headers.to_vec();
+        let extra_owned = extra_headers_owned.to_vec();
+        let body_owned = body.to_vec();
+        let (tx, rx) = mpsc::channel();
+        let handle = tauri::async_runtime::spawn(async move {
+            let outcome = post_once_probe(
+                &client,
+                &url_owned,
+                owned_cred,
+                &extra,
+                &extra_owned,
+                body_owned,
+                request_timeout,
             )
             .await;
             let _ = tx.send(outcome);
@@ -574,12 +710,26 @@ impl HttpClient {
         request: &PostRequest<'_>,
         on_frame: &mut dyn FnMut(SseFrame) -> Result<(), E>,
     ) -> Result<StreamOutcome, StreamPostError<E>> {
+        self.post_stream_with_idle_timeout(token, request, None, on_frame)
+    }
+
+    /// Send an SSE streaming `POST` request with an optional inter-chunk idle
+    /// timeout applied **only after** the first SSE/stream line has been
+    /// received (so slow local TTFT / model loading is governed by
+    /// `request.timeout`, while post-first-line stalls trip `inter_chunk_timeout`).
+    pub(crate) fn post_stream_with_idle_timeout<E>(
+        &self,
+        token: &CancellationToken,
+        request: &PostRequest<'_>,
+        inter_chunk_timeout: Option<Duration>,
+        on_frame: &mut dyn FnMut(SseFrame) -> Result<(), E>,
+    ) -> Result<StreamOutcome, StreamPostError<E>> {
         if token.is_cancelled() {
             return Err(StreamPostError::Transport(ExecutorError::Cancelled));
         }
         let mut completed: u32 = 0;
         loop {
-            match self.stream_one_attempt(token, request, on_frame) {
+            match self.stream_one_attempt(token, request, inter_chunk_timeout, on_frame) {
                 StreamAttemptOutcome::Cancelled => {
                     return Err(StreamPostError::Transport(ExecutorError::Cancelled));
                 }
@@ -623,10 +773,12 @@ impl HttpClient {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn stream_one_attempt<E>(
         &self,
         token: &CancellationToken,
         request: &PostRequest<'_>,
+        inter_chunk_timeout: Option<Duration>,
         on_frame: &mut dyn FnMut(SseFrame) -> Result<(), E>,
     ) -> StreamAttemptOutcome<E> {
         let client = self.inner.clone();
@@ -653,6 +805,8 @@ impl HttpClient {
 
         let mut parser = SseParser::new();
         let mut started = false;
+        let mut first_line_seen = false;
+        let mut last_chunk_at: Option<Instant> = None;
         loop {
             match rx.recv_timeout(FLIGHT_POLL_INTERVAL) {
                 Ok(StreamChunkMsg::Started) => {
@@ -666,6 +820,12 @@ impl HttpClient {
                     if token.is_cancelled() {
                         handle.abort();
                         return StreamAttemptOutcome::Cancelled;
+                    }
+                    if !first_line_seen && bytes.contains(&b'\n') {
+                        first_line_seen = true;
+                    }
+                    if first_line_seen {
+                        last_chunk_at = Some(Instant::now());
                     }
                     if let Err(err) = parser.feed(&bytes, on_frame) {
                         handle.abort();
@@ -715,6 +875,14 @@ impl HttpClient {
                     if token.is_cancelled() {
                         handle.abort();
                         return StreamAttemptOutcome::Cancelled;
+                    }
+                    if first_line_seen {
+                        if let (Some(limit), Some(last)) = (inter_chunk_timeout, last_chunk_at) {
+                            if last.elapsed() >= limit {
+                                handle.abort();
+                                return StreamAttemptOutcome::StreamNetwork;
+                            }
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -803,6 +971,7 @@ fn apply_request_auth_headers(
 ) -> reqwest::RequestBuilder {
     if let Some(cred) = credential {
         builder = match cred {
+            OwnedCredential::None => builder,
             OwnedCredential::Bearer(value) => builder.bearer_auth(value),
             OwnedCredential::Header { name, value } => builder.header(*name, value.as_str()),
         };
@@ -879,6 +1048,49 @@ async fn get_once_probe(
 ) -> Result<PostOutcome, TransportProbeError> {
     let builder = apply_request_auth_headers(
         client.get(url).header("accept", "application/json"),
+        credential.as_ref(),
+        extra_headers,
+        extra_headers_owned,
+        Some(timeout),
+    );
+    let response = match builder.send().await {
+        Ok(response) => response,
+        Err(err) => return Err(classify_reqwest_probe_error(&err)),
+    };
+    let status = response.status().as_u16();
+    if response.status().is_success() {
+        return match response.bytes().await {
+            Ok(bytes) => Ok(PostOutcome::Success(bytes.to_vec())),
+            Err(err) => Err(classify_reqwest_probe_error(&err)),
+        };
+    }
+    let header_retry_after = parse_retry_after_header(response.headers());
+    let body = match response.bytes().await {
+        Ok(bytes) => bounded_body(bytes.as_ref()),
+        Err(_) => Vec::new(),
+    };
+    Ok(PostOutcome::Failure(ErrorSnapshot {
+        status,
+        retry_after_secs: header_retry_after.or_else(|| extract_retry_after(&body)),
+        is_context_length_exceeded: body_signals_context_length(status, &body),
+    }))
+}
+
+async fn post_once_probe(
+    client: &reqwest::Client,
+    url: &str,
+    credential: Option<OwnedCredential>,
+    extra_headers: &[(&'static str, &'static str)],
+    extra_headers_owned: &[(String, String)],
+    body: Vec<u8>,
+    timeout: Duration,
+) -> Result<PostOutcome, TransportProbeError> {
+    let builder = apply_request_auth_headers(
+        client
+            .post(url)
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(body),
         credential.as_ref(),
         extra_headers,
         extra_headers_owned,
