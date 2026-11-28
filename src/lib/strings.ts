@@ -220,6 +220,7 @@ const SETTINGS_SEARCH_TITLE_KEY: Record<string, StringKey> = {
   Provider: "settings.searchProvider",
   Model: "settings.searchModel",
   "Custom model ID": "settings.searchCustomModel",
+  "Local runtimes": "settings.searchLocalRuntimes",
   "Agent & budgets": "settings.sectionAgent",
   "Autonomy mode": "settings.searchAutonomy",
   "Access profile": "access.label",

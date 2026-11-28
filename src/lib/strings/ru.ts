@@ -360,6 +360,9 @@ export const ru: Record<StringKey, string> = {
 
   "err.boundaryBody":
     "Этот экран не удалось отрисовать — ничего не пропало, можно попробовать снова.",
+  "conv.capTools": "Инструменты",
+  "conv.capVision": "Зрение",
+  "conv.capThinking": "Размышления",
 
   "agent.statusRunning": "Выполняется",
   "agent.statusPaused": "На паузе",
@@ -592,6 +595,25 @@ export const ru: Record<StringKey, string> = {
   "settings.capabilitiesSaveOverride": "Сохранить переопределение",
   "settings.capabilitiesClearOverride": "Сбросить переопределение",
   "settings.capabilitiesRefreshMeta": "Обновить метаданные API",
+  "settings.localRuntimesHeading": "Локальные рантаймы",
+  "settings.localRuntimesHint":
+    "Подключайте локальные серверы моделей (Ollama, LM Studio, llama.cpp или локальный OpenAI-совместимый сервер) по loopback HTTP или проверенному HTTPS. API-ключ для localhost не требуется.",
+  "settings.localKeylessBadge": "Без API-ключа",
+  "settings.localEndpointLabel": "URL конечной точки {name}",
+  "settings.localEndpointPh": "http://127.0.0.1:11434",
+  "settings.localSaveEndpoint": "Сохранить URL",
+  "settings.localTestConnection": "Проверить подключение",
+  "settings.localTesting": "Проверка…",
+  "settings.localRefreshModels": "Обновить модели",
+  "settings.localRefreshing": "Обновление…",
+  "settings.localNoModelsYet":
+    "Локальные модели ещё не обнаружены — нажмите «Обновить модели» ниже",
+  "settings.localStatusConnected": "Подключено",
+  "settings.localStatusError": "Недоступно",
+  "settings.localStatusIdle": "Не проверялось",
+  "settings.localLatencyCount": "{latency} мс · моделей: {count}",
+  "settings.localDiscoveredSummary": "Найдено: {count}",
+  "settings.searchLocalRuntimes": "Локальные рантаймы",
   "settings.agentHint":
     "Автономность по умолчанию для новых запусков агента и лимит трат на запуск. Шапка разговора всё равно может переключать автономность для текущего запуска.",
   "settings.autonomyLabel": "Режим автономности",

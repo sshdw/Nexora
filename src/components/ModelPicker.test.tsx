@@ -371,4 +371,79 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
       "gpt-5.4-mini-plan"
     );
   });
+
+  it("renders Local — Ollama group with context window, capability labels, and n/a when unknown", () => {
+    const onSelectConnectionModel = vi.fn();
+    const capabilitiesByKey = new Map([
+      [
+        "ollama::gemma4:latest",
+        {
+          connection_id: "ollama",
+          model_id: "gemma4:latest",
+          context_window: 8192,
+          max_output_tokens: null,
+          supported_efforts: ["low", "medium", "high"],
+          supports_thinking: true,
+          supports_attachments: true,
+          supports_tools: true,
+          provenance: "api_metadata" as const,
+          has_manual_override: false,
+        },
+      ],
+      [
+        "local_openai_compatible::thin-local",
+        {
+          connection_id: "local_openai_compatible",
+          model_id: "thin-local",
+          context_window: null,
+          max_output_tokens: null,
+          supported_efforts: [],
+          supports_thinking: false,
+          supports_attachments: false,
+          supports_tools: false,
+          provenance: "unknown" as const,
+          has_manual_override: false,
+        },
+      ],
+    ]);
+
+    renderPicker({
+      selectedConnectionId: "ollama",
+      selectedModel: "gemma4:latest",
+      models: ["gemma4:latest", "thin-local"],
+      connectionGroups: [
+        {
+          connectionId: "ollama",
+          connectionName: "Local — Ollama",
+          models: ["gemma4:latest"],
+        },
+        {
+          connectionId: "local_openai_compatible",
+          connectionName: "Local — OpenAI Compatible",
+          models: ["thin-local"],
+        },
+      ],
+      capabilitiesByKey,
+      onSelectConnectionModel,
+    });
+
+    openPicker();
+    expect(screen.getByText("Local — Ollama")).toBeInTheDocument();
+    expect(screen.getByText("Local — OpenAI Compatible")).toBeInTheDocument();
+
+    const gemmaOption = screen.getByRole("option", { name: "gemma4:latest" });
+    expect(gemmaOption.textContent).toContain("8.2K");
+    expect(gemmaOption.textContent).toContain("Tools");
+    expect(gemmaOption.textContent).toContain("Vision");
+    expect(gemmaOption.textContent).toContain("Thinking");
+
+    const thinOption = screen.getByRole("option", { name: "thin-local" });
+    expect(thinOption.textContent).toContain("n/a");
+
+    fireEvent.click(thinOption);
+    expect(onSelectConnectionModel).toHaveBeenCalledWith(
+      "local_openai_compatible",
+      "thin-local"
+    );
+  });
 });

@@ -233,7 +233,9 @@ export default function ContextPanel({
 
   const resolvedWindow =
     stats.context_window !== undefined
-      ? stats.context_window
+      ? stats.context_window !== null && stats.context_window > 0
+        ? stats.context_window
+        : null
       : stats.context_limit > 0
         ? stats.context_limit
         : null;

@@ -129,12 +129,34 @@ fn validate_setting(key: &str, value: Option<&str>) -> Result<(), CommandError> 
             Some(nexora_core::config::ConfigKey::WebSearxngUrl) => {
                 crate::application::web::search::searxng::validate_searxng_base_url(raw).is_ok()
             }
+            Some(
+                nexora_core::config::ConfigKey::LocalOllamaBaseUrl
+                | nexora_core::config::ConfigKey::LocalLmStudioBaseUrl
+                | nexora_core::config::ConfigKey::LocalLlamaCppBaseUrl
+                | nexora_core::config::ConfigKey::LocalOpenAiCompatBaseUrl,
+            ) => crate::infrastructure::providers::local::validate_local_endpoint(raw).is_ok(),
             _ => true,
         };
         if !round_trips {
             if key == nexora_core::config::WEB_SEARXNG_URL_KEY {
                 let rejection = nexora_core::config::Rejection {
                     reason: nexora_core::config::RejectionReason::InvalidWebSearxngUrl {
+                        key: key.to_string(),
+                    },
+                };
+                return Err(CommandError::new(rejection.kind(), rejection.message()));
+            }
+            if matches!(
+                nexora_core::config::classify_key(key),
+                Some(
+                    nexora_core::config::ConfigKey::LocalOllamaBaseUrl
+                        | nexora_core::config::ConfigKey::LocalLmStudioBaseUrl
+                        | nexora_core::config::ConfigKey::LocalLlamaCppBaseUrl
+                        | nexora_core::config::ConfigKey::LocalOpenAiCompatBaseUrl
+                )
+            ) {
+                let rejection = nexora_core::config::Rejection {
+                    reason: nexora_core::config::RejectionReason::InvalidLocalEndpointUrl {
                         key: key.to_string(),
                     },
                 };

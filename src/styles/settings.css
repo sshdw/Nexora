@@ -561,6 +561,75 @@
   cursor: pointer;
 }
 
+/* ---- Local runtimes card (Stage 12) ---- */
+.nex-local-runtimes-card {
+  margin-top: var(--space-md);
+}
+
+.nex-local-runtime-list {
+  display: flex;
+  flex-direction: column;
+  margin: var(--space-xs) 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border);
+}
+
+.nex-local-runtime-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-sm) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.nex-local-runtime-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.nex-local-runtime-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.nex-local-runtime-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+}
+
+.nex-local-runtime-controls .nex-input {
+  flex: 1 1 13.75rem;
+  min-width: 11.25rem;
+  height: var(--space-2xl);
+  min-height: var(--space-2xl);
+  padding: 0 var(--space-xs);
+  font-size: var(--type-size-body-small);
+}
+
+.nex-local-runtime-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+}
+
+.nex-local-runtime-result {
+  margin: 0;
+  font-size: var(--type-size-body-small);
+  color: var(--color-on-surface-variant);
+  line-height: 1.4;
+}
+
+.nex-local-runtime-result.is-error {
+  color: var(--color-error);
+}
+
 /* ---- Stage 4: Scope selector & source provenance badges ---- */
 .nex-settings-scope-bar {
   display: flex;

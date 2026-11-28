@@ -283,7 +283,7 @@ fn classify_local_discovery_error(
             ConnectionTestCategory::HttpError,
             "Local endpoint URL is invalid. Use loopback http:// or verified https:// with no userinfo or fragment.",
         ),
-        LocalDiscoveryError::AuthFailed => (
+        LocalDiscoveryError::AuthFailed | LocalDiscoveryError::HttpStatus(401 | 403) => (
             ConnectionTestCategory::AuthFailed,
             "Authentication required for non-loopback endpoint or rejected by server (HTTP 401/403).",
         ),
@@ -394,7 +394,7 @@ mod tests {
     use crate::infrastructure::providers::openai::{CompatConfig, OpenAiExecutor};
     use crate::infrastructure::providers::transport::{Credential, HttpClient, PostRequest};
 
-    static LOCAL_TEST_LOCK: Mutex<()> = Mutex::new(());
+    use crate::application::capabilities::TEST_CACHE_MUTEX as LOCAL_TEST_LOCK;
 
     fn in_memory_db() -> Database {
         let mut conn = rusqlite::Connection::open_in_memory().expect("open memory db");

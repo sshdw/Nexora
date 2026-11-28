@@ -560,9 +560,18 @@ fn resolve_capabilities_with_overrides(
     model_id: &str,
     overrides: &BTreeMap<String, ModelCapabilityOverride>,
 ) -> ConnectionModelCapabilities {
-    // 1. Built-in verified catalog, then prefix FamilyRules, then honest Unknown.
+    // 1. Built-in verified catalog, then prefix FamilyRules (cloud/compat only),
+    //    then honest Unknown. Dedicated local runtimes must never inherit cloud
+    //    family-rule defaults because served `num_ctx` and tool support depend
+    //    strictly on runtime metadata or explicit manual overrides.
+    let is_local =
+        crate::infrastructure::providers::catalog::local::is_local_provider(connection_id);
     let mut resolved = built_in_catalog_entry(connection_id, model_id)
-        .or_else(|| family_rules_entry(connection_id, model_id))
+        .or_else(|| {
+            (!is_local)
+                .then(|| family_rules_entry(connection_id, model_id))
+                .flatten()
+        })
         .unwrap_or_else(|| unknown_capabilities(connection_id, model_id));
 
     // 2. Zero-token Provider API Metadata merges per-field: `Some(v)` overrides
@@ -676,6 +685,11 @@ pub(crate) fn list_all_model_capabilities(db: &Database) -> Vec<ConnectionModelC
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (conn, model) in guard.keys() {
             seen.insert((conn.clone(), model.clone()));
+        }
+    }
+    for local in crate::infrastructure::providers::catalog::local::LOCAL_PROVIDERS {
+        for model in super::local_models::cached_local_models(local.name) {
+            seen.insert((local.name.to_string(), model.metadata.model_id));
         }
     }
     for key in overrides.keys() {
@@ -994,6 +1008,9 @@ fn test_connection_with_execution(
 }
 
 #[cfg(test)]
+pub(crate) static TEST_CACHE_MUTEX: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::application::execution::ExecutionSources;
@@ -1002,8 +1019,6 @@ mod tests {
     use nexora_core::provider::{CredentialError, CredentialSource, ExecutorRegistry};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-
-    static TEST_CACHE_MUTEX: Mutex<()> = Mutex::new(());
 
     fn in_memory_db() -> Database {
         let mut conn = rusqlite::Connection::open_in_memory().expect("open memory db");
@@ -1842,5 +1857,86 @@ mod tests {
 
         server.join().expect("server thread joins");
         clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn local_provider_capabilities_skip_cloud_family_rules_and_merge_provenance() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        crate::application::local_models::clear_local_inventory_cache();
+
+        let db = in_memory_db();
+
+        // Even when the model ID matches a cloud FamilyRule prefix (`qwen3`),
+        // a local runtime with thin metadata (no fields) MUST stay honest `Unknown`
+        // (never fabricated `BuiltInCatalog` context window or `supports_tools: true`).
+        cache_api_metadata(
+            "ollama",
+            &[
+                ApiModelMetadata {
+                    model_id: "qwen3:8b".to_string(),
+                    context_window: None,
+                    max_output_tokens: None,
+                    supported_efforts: None,
+                    supports_thinking: None,
+                    supports_attachments: None,
+                    supports_tools: None,
+                },
+                ApiModelMetadata {
+                    model_id: "gemma4:latest".to_string(),
+                    context_window: Some(8192),
+                    max_output_tokens: None,
+                    supported_efforts: None,
+                    supports_thinking: Some(true),
+                    supports_attachments: Some(true),
+                    supports_tools: Some(true),
+                },
+            ],
+        );
+
+        let all = list_all_model_capabilities(&db);
+        let thin = all
+            .iter()
+            .find(|c| c.connection_id == "ollama" && c.model_id == "qwen3:8b")
+            .expect("thin local model present");
+        assert_eq!(thin.provenance, CapabilityProvenance::Unknown);
+        assert_eq!(thin.context_window, None);
+        assert!(!thin.supports_tools);
+
+        let rich = all
+            .iter()
+            .find(|c| c.connection_id == "ollama" && c.model_id == "gemma4:latest")
+            .expect("rich local model present");
+        assert_eq!(rich.provenance, CapabilityProvenance::ApiMetadata);
+        assert_eq!(rich.context_window, Some(8192));
+        assert!(rich.supports_tools);
+        assert!(rich.supports_attachments);
+        assert!(rich.supports_thinking);
+
+        // Manual override takes highest precedence over Unknown/ApiMetadata.
+        set_manual_override(
+            &db,
+            "ollama",
+            "qwen3:8b",
+            Some(ModelCapabilityOverride {
+                context_window: Some(16_384),
+                supports_tools: Some(true),
+                ..ModelCapabilityOverride::default()
+            }),
+        )
+        .expect("override");
+        let after = list_all_model_capabilities(&db);
+        let overridden = after
+            .iter()
+            .find(|c| c.connection_id == "ollama" && c.model_id == "qwen3:8b")
+            .expect("overridden local model present");
+        assert_eq!(overridden.provenance, CapabilityProvenance::ManualOverride);
+        assert_eq!(overridden.context_window, Some(16_384));
+        assert!(overridden.supports_tools);
+
+        clear_api_metadata_cache();
+        crate::application::local_models::clear_local_inventory_cache();
     }
 }

@@ -246,3 +246,213 @@ pub(crate) async fn test_provider_connection(
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    use crate::application::capabilities::{
+        clear_api_metadata_cache, list_all_model_capabilities, refresh_connection_metadata,
+        set_manual_override, test_connection, CapabilityProvenance, ConnectionTestCategory,
+        ModelCapabilityOverride, TEST_CACHE_MUTEX,
+    };
+    use crate::application::local_models::{clear_local_inventory_cache, local_base_url_key};
+    use crate::application::settings::SettingsService;
+    use crate::infrastructure::database;
+    use crate::infrastructure::database::Database;
+    use crate::infrastructure::providers::catalog::local::{
+        LLAMACPP_NAME, LMSTUDIO_NAME, LOCAL_OPENAI_COMPAT_NAME, OLLAMA_NAME,
+    };
+
+    fn in_memory_db() -> Database {
+        let mut conn = rusqlite::Connection::open_in_memory().expect("open memory db");
+        database::configure(&conn).expect("configure memory db");
+        database::migrate(&mut conn).expect("migrate memory db");
+        Database::new(conn)
+    }
+
+    fn spawn_local_mock<F>(max_requests: usize, handler: F) -> (String, thread::JoinHandle<()>)
+    where
+        F: Fn(&str, &str) -> (u16, String) + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let handle = thread::spawn(move || {
+            for _ in 0..max_requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let mut parts = raw.lines().next().unwrap_or("").split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let path = parts.next().unwrap_or("/");
+                let (status, body) = handler(method, path);
+                let reason = if status == 200 { "OK" } else { "Error" };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    #[test]
+    fn local_refresh_and_list_capabilities_merge_provenance_without_api_key() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_local_inventory_cache();
+        clear_api_metadata_cache();
+
+        let db = in_memory_db();
+
+        // 1. Ollama: rich API metadata (ApiMetadata provenance).
+        let (ollama_url, ollama_handle) = spawn_local_mock(2, |method, path| {
+            if method == "GET" && path == "/api/tags" {
+                (
+                    200,
+                    r#"{"models":[{"name":"gemma4:latest","digest":"sha256:cmd1"}]}"#.to_string(),
+                )
+            } else if method == "POST" && path == "/api/show" {
+                (
+                    200,
+                    r#"{"parameters":"num_ctx 16384","model_info":{"gemma4.context_length":131072},"capabilities":["completion","tools","vision"]}"#.to_string(),
+                )
+            } else {
+                (404, "{}".to_string())
+            }
+        });
+        SettingsService::new(&db)
+            .write(&local_base_url_key(OLLAMA_NAME), Some(&ollama_url))
+            .expect("save ollama url");
+        let refreshed =
+            refresh_connection_metadata(&db, OLLAMA_NAME).expect("ollama refresh without api key");
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0].model_id, "gemma4:latest");
+        assert_eq!(refreshed[0].context_window, Some(16_384));
+        assert!(refreshed[0].supports_tools);
+        assert!(refreshed[0].supports_attachments);
+        assert_eq!(refreshed[0].provenance, CapabilityProvenance::ApiMetadata);
+        ollama_handle.join().expect("ollama thread");
+
+        // 2. Generic local runtime with thin `/v1/models`: must stay Unknown (never cloud BuiltInCatalog).
+        let (generic_url, generic_handle) = spawn_local_mock(1, |_method, path| {
+            if path == "/v1/models" {
+                (200, r#"{"data":[{"id":"qwen3:8b"}]}"#.to_string())
+            } else {
+                (404, "{}".to_string())
+            }
+        });
+        SettingsService::new(&db)
+            .write(
+                &local_base_url_key(LOCAL_OPENAI_COMPAT_NAME),
+                Some(&generic_url),
+            )
+            .expect("save generic url");
+        let thin = refresh_connection_metadata(&db, LOCAL_OPENAI_COMPAT_NAME)
+            .expect("generic local refresh without api key");
+        assert_eq!(thin.len(), 1);
+        assert_eq!(thin[0].context_window, None);
+        assert!(!thin[0].supports_tools);
+        assert_eq!(thin[0].provenance, CapabilityProvenance::Unknown);
+        generic_handle.join().expect("generic thread");
+
+        // 3. Manual override on a local model takes precedence in `list_all_model_capabilities`.
+        set_manual_override(
+            &db,
+            LOCAL_OPENAI_COMPAT_NAME,
+            "qwen3:8b",
+            Some(ModelCapabilityOverride {
+                context_window: Some(32_768),
+                supports_tools: Some(true),
+                ..ModelCapabilityOverride::default()
+            }),
+        )
+        .expect("set manual override");
+
+        let all = list_all_model_capabilities(&db);
+        let ollama_cap = all
+            .iter()
+            .find(|c| c.connection_id == OLLAMA_NAME && c.model_id == "gemma4:latest")
+            .expect("ollama model in list_all_model_capabilities");
+        assert_eq!(ollama_cap.provenance, CapabilityProvenance::ApiMetadata);
+        assert_eq!(ollama_cap.context_window, Some(16_384));
+
+        let manual_cap = all
+            .iter()
+            .find(|c| c.connection_id == LOCAL_OPENAI_COMPAT_NAME && c.model_id == "qwen3:8b")
+            .expect("generic local model in list_all_model_capabilities");
+        assert_eq!(manual_cap.provenance, CapabilityProvenance::ManualOverride);
+        assert_eq!(manual_cap.context_window, Some(32_768));
+        assert!(manual_cap.supports_tools);
+
+        clear_local_inventory_cache();
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn local_test_connection_returns_secret_free_diagnostics_and_actionable_hints() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_local_inventory_cache();
+        clear_api_metadata_cache();
+
+        let db = in_memory_db();
+
+        // 1. Reachable LM Studio mock returns ok=true with discovered_count.
+        let (lms_url, lms_handle) = spawn_local_mock(1, |_method, path| {
+            if path == "/api/v1/models" {
+                (
+                    200,
+                    r#"{"models":[{"type":"llm","key":"qwen2.5-coder","max_context_length":32768,"capabilities":{"trained_for_tool_use":true,"vision":false,"reasoning":false}}]}"#.to_string(),
+                )
+            } else {
+                (404, "{}".to_string())
+            }
+        });
+        let ok = test_connection(&db, LMSTUDIO_NAME, Some(&lms_url));
+        assert!(ok.ok);
+        assert_eq!(ok.category, ConnectionTestCategory::Ok);
+        assert_eq!(ok.discovered_count, 1);
+        lms_handle.join().expect("lms thread");
+
+        // 2. Closed loopback port returns NotRunning with actionable Ollama / llama.cpp hints.
+        let closed_listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+        let closed_port = closed_listener.local_addr().expect("addr").port();
+        drop(closed_listener);
+        let closed_url = format!("http://127.0.0.1:{closed_port}");
+
+        let ollama_down = test_connection(&db, OLLAMA_NAME, Some(&closed_url));
+        assert!(!ollama_down.ok);
+        assert_eq!(ollama_down.category, ConnectionTestCategory::NotRunning);
+        assert_eq!(ollama_down.discovered_count, 0);
+        assert!(ollama_down.hint.contains("ollama serve"));
+
+        let llamacpp_down = test_connection(&db, LLAMACPP_NAME, Some(&closed_url));
+        assert!(!llamacpp_down.ok);
+        assert_eq!(llamacpp_down.category, ConnectionTestCategory::NotRunning);
+        assert!(llamacpp_down.hint.contains("llama-server"));
+
+        // 3. Embedded userinfo URL is rejected cleanly without echoing credentials.
+        let bad = test_connection(
+            &db,
+            OLLAMA_NAME,
+            Some("http://secretuser:topsecret@127.0.0.1:11434"),
+        );
+        assert!(!bad.ok);
+        assert!(!bad.hint.contains("topsecret"));
+        assert!(!bad.hint.contains("secretuser"));
+
+        clear_local_inventory_cache();
+        clear_api_metadata_cache();
+    }
+}

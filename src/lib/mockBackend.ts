@@ -156,6 +156,26 @@ const supported = [
     models: [],
   },
   {
+    name: "ollama",
+    display_name: "Ollama",
+    models: [],
+  },
+  {
+    name: "lmstudio",
+    display_name: "LM Studio",
+    models: [],
+  },
+  {
+    name: "llama_cpp",
+    display_name: "llama.cpp",
+    models: [],
+  },
+  {
+    name: "local_openai_compatible",
+    display_name: "Local OpenAI Compatible",
+    models: [],
+  },
+  {
     name: "chatgpt_subscription",
     display_name: "ChatGPT subscription",
     models: [],
@@ -1116,6 +1136,61 @@ async function invoke(
         ready: baseUrlValid && model.length > 0 && hasCredential,
       };
     }
+    case "test_provider_connection": {
+      const connId = String(args.connectionId ?? args.connection_id ?? "");
+      const urlOverride =
+        typeof (args.compatUrl ?? args.compat_url) === "string"
+          ? String(args.compatUrl ?? args.compat_url).trim()
+          : "";
+      if (
+        ["ollama", "lmstudio", "llama_cpp", "local_openai_compatible"].includes(
+          connId
+        )
+      ) {
+        const effectiveUrl =
+          urlOverride ||
+          (settings.get(`local.${connId}.base_url`) ?? "").trim() ||
+          (connId === "ollama"
+            ? "http://127.0.0.1:11434"
+            : connId === "lmstudio"
+              ? "http://127.0.0.1:1234"
+              : connId === "llama_cpp"
+                ? "http://127.0.0.1:8080"
+                : "");
+        if (!effectiveUrl) {
+          return {
+            ok: false,
+            latency_ms: 4,
+            discovered_count: 0,
+            category: "http_error",
+            hint: "Local endpoint URL is invalid. Use loopback http:// or verified https:// with no userinfo or fragment.",
+          };
+        }
+        const mockLocalSamples: Record<string, string[]> = {
+          ollama: ["gemma4:latest", "qwen2.5-coder:7b"],
+          lmstudio: ["qwen2.5-coder-7b-instruct"],
+          llama_cpp: ["local-gguf-model"],
+          local_openai_compatible: ["custom-local-llm"],
+        };
+        const count = (mockLocalSamples[connId] ?? []).length;
+        return {
+          ok: true,
+          latency_ms: 12,
+          discovered_count: count,
+          category: "ok",
+          hint: `Connected (${count} local models discovered).`,
+        };
+      }
+      return {
+        ok: credentialed.has(connId),
+        latency_ms: 42,
+        discovered_count: supported.find((p) => p.name === connId)?.models.length ?? 0,
+        category: credentialed.has(connId) ? "ok" : "auth_failed",
+        hint: credentialed.has(connId)
+          ? "Connected."
+          : "Authentication failed (HTTP 401/403 or missing API key). Verify your credential in Settings.",
+      };
+    }
     case "get_model_capabilities":
     case "list_model_capabilities":
     case "set_model_capability_override":
@@ -1265,6 +1340,89 @@ async function invoke(
         if (connId === "openai_compat") {
           const model = (settings.get("openai_compat.model") ?? "").trim();
           return model ? [resolveMockCaps(connId, model)] : [];
+        }
+        if (
+          [
+            "ollama",
+            "lmstudio",
+            "llama_cpp",
+            "local_openai_compatible",
+          ].includes(connId)
+        ) {
+          const localSamples: Record<
+            string,
+            {
+              model_id: string;
+              context_window: number | null;
+              supports_tools: boolean;
+              supports_attachments: boolean;
+              supports_thinking: boolean;
+              provenance: "api_metadata" | "unknown";
+            }[]
+          > = {
+            ollama: [
+              {
+                model_id: "gemma4:latest",
+                context_window: 8192,
+                supports_tools: true,
+                supports_attachments: true,
+                supports_thinking: true,
+                provenance: "api_metadata",
+              },
+              {
+                model_id: "qwen2.5-coder:7b",
+                context_window: 32768,
+                supports_tools: true,
+                supports_attachments: false,
+                supports_thinking: false,
+                provenance: "api_metadata",
+              },
+            ],
+            lmstudio: [
+              {
+                model_id: "qwen2.5-coder-7b-instruct",
+                context_window: 32768,
+                supports_tools: true,
+                supports_attachments: false,
+                supports_thinking: false,
+                provenance: "api_metadata",
+              },
+            ],
+            llama_cpp: [
+              {
+                model_id: "local-gguf-model",
+                context_window: 8192,
+                supports_tools: false,
+                supports_attachments: false,
+                supports_thinking: false,
+                provenance: "api_metadata",
+              },
+            ],
+            local_openai_compatible: [
+              {
+                model_id: "custom-local-llm",
+                context_window: null,
+                supports_tools: false,
+                supports_attachments: false,
+                supports_thinking: false,
+                provenance: "unknown",
+              },
+            ],
+          };
+          return (localSamples[connId] ?? []).map((item) => ({
+            connection_id: connId,
+            model_id: item.model_id,
+            context_window: item.context_window,
+            max_output_tokens: null,
+            supported_efforts: item.supports_thinking
+              ? ["low", "medium", "high"]
+              : [],
+            supports_thinking: item.supports_thinking,
+            supports_attachments: item.supports_attachments,
+            supports_tools: item.supports_tools,
+            provenance: item.provenance,
+            has_manual_override: false,
+          }));
         }
         return (def?.models ?? []).map((m) => resolveMockCaps(connId, m));
       }

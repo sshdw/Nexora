@@ -16,6 +16,7 @@ import {
   type CompatConfig,
   type CompatStatus,
   type ConnectionModelCapabilities,
+  type ConnectionTestResult,
   type ModelCapabilityOverride,
   type ProviderDef,
   type SettingScope,
@@ -41,6 +42,7 @@ import {
   setModelCapabilityOverride,
   setSetting,
   supportedProviders,
+  testProviderConnection,
   updateProviderCredential,
 } from "./tauri";
 import { getLocale, tr } from "./strings";
@@ -52,6 +54,48 @@ const SELECTED_EFFORT_KEY = "provider.effort";
 const VALID_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 const OPENAI_COMPAT_PROVIDER = "openai_compat";
 export const CHATGPT_PLAN_PROVIDER = "chatgpt_subscription";
+
+/** Dedicated local model runtime identities (Stage 12). */
+export const LOCAL_PROVIDER_IDS = [
+  "ollama",
+  "lmstudio",
+  "llama_cpp",
+  "local_openai_compatible",
+] as const;
+
+export type LocalProviderId = (typeof LOCAL_PROVIDER_IDS)[number];
+
+/** Default loopback endpoints for dedicated local runtimes. */
+export const LOCAL_PROVIDER_DEFAULT_URLS: Readonly<
+  Record<LocalProviderId, string>
+> = {
+  ollama: "http://127.0.0.1:11434",
+  lmstudio: "http://127.0.0.1:1234",
+  llama_cpp: "http://127.0.0.1:8080",
+  local_openai_compatible: "",
+};
+
+/** True when `name` is one of the 4 dedicated keyless local provider identities. */
+export function isLocalProvider(
+  name: string | null | undefined
+): name is LocalProviderId {
+  return (
+    typeof name === "string" &&
+    (LOCAL_PROVIDER_IDS as readonly string[]).includes(name)
+  );
+}
+
+/** Settings key storing the custom base URL for a local provider identity. */
+export function localBaseUrlSettingKey(provider: LocalProviderId): string {
+  return `local.${provider}.base_url`;
+}
+
+/** Format a local connection group heading cleanly (e.g. `"Local — Ollama"`). */
+export function formatLocalGroupName(displayName: string): string {
+  const trimmed = displayName.trim();
+  const stripped = trimmed.replace(/^Local(?:\s+[—–-]\s+|\s+)/i, "");
+  return `Local — ${stripped || trimmed}`;
+}
 
 export type CompatUrlErrorKey =
   | "settings.compatErrMissingUrl"
@@ -220,6 +264,18 @@ export interface ProvidersStore {
   ) => Promise<ConnectionModelCapabilities | null>;
   /** Refresh zero-token `/models` metadata from the provider API. */
   refreshModelMetadata: (connectionId: string) => Promise<void>;
+  /** Configured or default loopback endpoint URLs for local runtimes. */
+  localEndpoints?: Readonly<Record<LocalProviderId, string>>;
+  /** Persist a validated endpoint URL for a dedicated local provider identity. */
+  saveLocalEndpoint?: (
+    provider: LocalProviderId,
+    url: string
+  ) => Promise<boolean>;
+  /** Run a secret-free local runtime connectivity probe and refresh capabilities on success. */
+  testLocalConnection?: (
+    provider: LocalProviderId,
+    urlOverride?: string | null
+  ) => Promise<ConnectionTestResult>;
   /** Configured `openai_compat` endpoint settings, when loaded. */
   compatConfig?: CompatConfig | null;
   /** Readiness & presence flags for `openai_compat`, when loaded. */
@@ -272,6 +328,9 @@ export function useProviders(): ProvidersStore {
   const [compatConfig, setCompatConfig] = useState<CompatConfig | null>(null);
   const [compatStatus, setCompatStatus] = useState<CompatStatus | null>(null);
   const [compatSaving, setCompatSaving] = useState<boolean>(false);
+  const [localEndpoints, setLocalEndpoints] = useState<
+    Record<LocalProviderId, string>
+  >(() => ({ ...LOCAL_PROVIDER_DEFAULT_URLS }));
   const [chatgptOAuth, setChatGptOAuth] = useState<ChatGptOAuthStatus | null>(
     null
   );
@@ -336,16 +395,40 @@ export function useProviders(): ProvidersStore {
 
       // Credential presence is checked per API provider (values never leave the
       // keyring; only presence is reported). ChatGPT subscription credentials
-      // are managed through OAuth status above.
+      // are managed through OAuth status above, and dedicated local runtimes
+      // are keyless (no keyring credential required).
       const credentialed = new Set<string>();
       await Promise.all(
         defs.map(async (provider) => {
-          if (provider.name === CHATGPT_PLAN_PROVIDER) return;
+          if (
+            provider.name === CHATGPT_PLAN_PROVIDER ||
+            isLocalProvider(provider.name)
+          ) {
+            return;
+          }
           if (await hasProviderCredential(provider.name))
             credentialed.add(provider.name);
         })
       );
       setCredentialedNames(credentialed);
+
+      if (defs.some((provider) => isLocalProvider(provider.name))) {
+        const loadedEndpoints = await Promise.all(
+          LOCAL_PROVIDER_IDS.map(async (id) => {
+            const raw = await getSetting(localBaseUrlSettingKey(id)).catch(
+              () => null
+            );
+            const value =
+              raw && raw.trim() !== ""
+                ? raw.trim()
+                : LOCAL_PROVIDER_DEFAULT_URLS[id];
+            return [id, value] as const;
+          })
+        );
+        setLocalEndpoints(
+          Object.fromEntries(loadedEndpoints) as Record<LocalProviderId, string>
+        );
+      }
 
       // FR-012: a persisted selection only becomes active state if it still
       // belongs to the supported provider/model domains; anything else (a
@@ -591,8 +674,11 @@ export function useProviders(): ProvidersStore {
       try {
         const updated = await refreshProviderModelMetadata(connectionId);
         setCapabilities((prev) => {
+          const base = isLocalProvider(connectionId)
+            ? prev.filter((c) => c.connection_id !== connectionId)
+            : prev;
           const byKey = new Map(
-            prev.map((c) => [capabilityKey(c.connection_id, c.model_id), c])
+            base.map((c) => [capabilityKey(c.connection_id, c.model_id), c])
           );
           for (const item of updated) {
             byKey.set(capabilityKey(item.connection_id, item.model_id), item);
@@ -604,6 +690,66 @@ export function useProviders(): ProvidersStore {
       }
     },
     []
+  );
+
+  const saveLocalEndpoint = useCallback(
+    async (provider: LocalProviderId, url: string): Promise<boolean> => {
+      setError(null);
+      const trimmed = url.trim();
+      try {
+        await setSetting(
+          localBaseUrlSettingKey(provider),
+          trimmed === "" ? null : trimmed
+        );
+        const def = supported.find((p) => p.name === provider);
+        const isConfigured = configuredProviders.some(
+          (p) => p.name === provider
+        );
+        if (def && !isConfigured) {
+          await createProvider(def.name, def.display_name).catch(() => null);
+          const nextConfigured = await listProviders().catch(() => null);
+          if (nextConfigured) setConfiguredProviders(nextConfigured);
+        }
+        setLocalEndpoints((prev) => ({
+          ...prev,
+          [provider]:
+            trimmed === "" ? LOCAL_PROVIDER_DEFAULT_URLS[provider] : trimmed,
+        }));
+        return true;
+      } catch (e) {
+        setError(toCommandError(e));
+        return false;
+      }
+    },
+    [supported, configuredProviders]
+  );
+
+  const testLocalConnection = useCallback(
+    async (
+      provider: LocalProviderId,
+      urlOverride?: string | null
+    ): Promise<ConnectionTestResult> => {
+      setError(null);
+      const trimmedOverride = urlOverride?.trim() || null;
+      const result = await testProviderConnection(provider, trimmedOverride);
+      if (result.ok) {
+        const def = supported.find((p) => p.name === provider);
+        const isConfigured = configuredProviders.some(
+          (p) => p.name === provider
+        );
+        if (def && !isConfigured) {
+          await createProvider(def.name, def.display_name).catch(() => null);
+          const nextConfigured = await listProviders().catch(() => null);
+          if (nextConfigured) setConfiguredProviders(nextConfigured);
+        }
+        const refreshedCaps = await listModelCapabilities().catch(() => null);
+        if (refreshedCaps) {
+          setCapabilities(refreshedCaps);
+        }
+      }
+      return result;
+    },
+    [supported, configuredProviders]
   );
 
   const saveCompatConfig = useCallback(
@@ -790,6 +936,13 @@ export function useProviders(): ProvidersStore {
                 ])
               )
             : undefined;
+        const local = isLocalProvider(definition.name);
+        const hasLocalModels =
+          local &&
+          capabilities.some((c) => c.connection_id === definition.name);
+        const hasLocalEndpoint =
+          isLocalProvider(definition.name) &&
+          Boolean((localEndpoints[definition.name] ?? "").trim());
         return {
           supported:
             definition.name === CHATGPT_PLAN_PROVIDER
@@ -798,13 +951,21 @@ export function useProviders(): ProvidersStore {
           modelLabels,
           configured: isConfigured,
           credentialed,
-          available:
-            isConfigured &&
-            credentialed &&
-            (definition.name !== CHATGPT_PLAN_PROVIDER || models.length > 0),
+          available: local
+            ? hasLocalModels || (isConfigured && hasLocalEndpoint)
+            : isConfigured &&
+              credentialed &&
+              (definition.name !== CHATGPT_PLAN_PROVIDER || models.length > 0),
         };
       }),
-    [supported, configuredProviders, credentialedNames, chatgptOAuth]
+    [
+      supported,
+      configuredProviders,
+      credentialedNames,
+      chatgptOAuth,
+      capabilities,
+      localEndpoints,
+    ]
   );
 
   const selectedCapabilities = useMemo(() => {
@@ -826,6 +987,7 @@ export function useProviders(): ProvidersStore {
       selectedEffort,
       capabilities,
       selectedCapabilities,
+      localEndpoints,
       compatConfig,
       compatStatus,
       compatSaving,
@@ -844,6 +1006,8 @@ export function useProviders(): ProvidersStore {
       setCapabilityOverride,
       clearCapabilityOverride,
       refreshModelMetadata,
+      saveLocalEndpoint,
+      testLocalConnection,
       saveCompatConfig,
       connect,
       disconnect,
@@ -858,6 +1022,7 @@ export function useProviders(): ProvidersStore {
       selectedEffort,
       capabilities,
       selectedCapabilities,
+      localEndpoints,
       compatConfig,
       compatStatus,
       compatSaving,
@@ -876,6 +1041,8 @@ export function useProviders(): ProvidersStore {
       setCapabilityOverride,
       clearCapabilityOverride,
       refreshModelMetadata,
+      saveLocalEndpoint,
+      testLocalConnection,
       saveCompatConfig,
       connect,
       disconnect,

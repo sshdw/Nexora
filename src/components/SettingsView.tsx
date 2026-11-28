@@ -42,6 +42,7 @@ import { AUTONOMY_KEY, isAutonomyMode, type AutonomyStore } from "../lib/useAuto
 import {
   CHATGPT_PLAN_PROVIDER,
   isCustomModelId,
+  isLocalProvider,
   mergeConnectionModels,
   type ProvidersStore,
 } from "../lib/useProviders";
@@ -111,6 +112,21 @@ const STATIC_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     group: "provider",
     title: "Custom model ID",
     keywords: ["custom", "model id", "model variant", "exact id"],
+  },
+  {
+    group: "provider",
+    title: "Local runtimes",
+    keywords: [
+      "local",
+      "ollama",
+      "lmstudio",
+      "lm studio",
+      "llama.cpp",
+      "llama_cpp",
+      "local_openai_compatible",
+      "runtime",
+      "endpoint",
+    ],
   },
   {
     group: "agent",
@@ -497,13 +513,15 @@ export default function SettingsView({
         title: supported.display_name,
         keywords: [supported.name, supported.display_name, "provider"],
       });
-      dynamic.push({
-        group: "credentials",
-        title: tr(locale, "settings.apiKeySearchTitle", {
-          name: supported.display_name,
-        }),
-        keywords: [supported.name, supported.display_name, "api key", "key"],
-      });
+      if (!isLocalProvider(supported.name)) {
+        dynamic.push({
+          group: "credentials",
+          title: tr(locale, "settings.apiKeySearchTitle", {
+            name: supported.display_name,
+          }),
+          keywords: [supported.name, supported.display_name, "api key", "key"],
+        });
+      }
     }
     return [
       ...STATIC_SEARCH_ENTRIES.map((entry) => ({

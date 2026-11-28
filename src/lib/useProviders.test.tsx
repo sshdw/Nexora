@@ -16,7 +16,10 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  formatLocalGroupName,
   isCustomModelId,
+  isLocalProvider,
+  mergeConnectionModels,
   useProviders,
   validateCompatBaseUrl,
 } from "./useProviders";
@@ -167,6 +170,24 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
           return JSON.parse(
             JSON.stringify(state.refreshedByConnection.get(connectionId) ?? [])
           );
+        }
+        case "test_provider_connection": {
+          const { connectionId } = args as {
+            connectionId: string;
+            compatUrl?: string | null;
+          };
+          const discovered = state.refreshedByConnection.get(connectionId) ?? [];
+          state.capabilities = [
+            ...state.capabilities.filter((c) => c.connection_id !== connectionId),
+            ...discovered,
+          ];
+          return {
+            ok: true,
+            latency_ms: 14,
+            discovered_count: discovered.length,
+            category: "ok",
+            hint: `Connected (${discovered.length} local models discovered).`,
+          };
         }
         case "get_compat_config":
           return {
@@ -781,5 +802,108 @@ describe("useProviders — OpenAI-compatible validation & config", () => {
     expect(result.current.compatConfig?.model).toBe("custom-deepseek-v4");
     expect(result.current.compatStatus?.ready).toBe(true);
     expect(result.current.selectedModel).toBe("custom-deepseek-v4");
+  });
+});
+
+describe("useProviders — dedicated local runtimes (Stage 12)", () => {
+  it("identifies local providers and formats clean Local — <Runtime> group names", () => {
+    expect(isLocalProvider("ollama")).toBe(true);
+    expect(isLocalProvider("lmstudio")).toBe(true);
+    expect(isLocalProvider("llama_cpp")).toBe(true);
+    expect(isLocalProvider("local_openai_compatible")).toBe(true);
+    expect(isLocalProvider("openai_compat")).toBe(false);
+    expect(isLocalProvider("openai")).toBe(false);
+
+    expect(formatLocalGroupName("Ollama")).toBe("Local — Ollama");
+    expect(formatLocalGroupName("LM Studio")).toBe("Local — LM Studio");
+    expect(formatLocalGroupName("llama.cpp")).toBe("Local — llama.cpp");
+    expect(formatLocalGroupName("Local OpenAI Compatible")).toBe(
+      "Local — OpenAI Compatible"
+    );
+  });
+
+  it("loads local endpoints keyless, tests connection, merges discovered models, and prunes removed models on refresh", async () => {
+    state.supported.push(
+      { name: "ollama", display_name: "Ollama", models: [] },
+      { name: "lmstudio", display_name: "LM Studio", models: [] }
+    );
+    state.refreshedByConnection.set("ollama", [
+      {
+        connection_id: "ollama",
+        model_id: "gemma4:latest",
+        context_window: 8192,
+        max_output_tokens: null,
+        supported_efforts: ["low", "medium", "high"],
+        supports_thinking: true,
+        supports_attachments: true,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+      {
+        connection_id: "ollama",
+        model_id: "qwen2.5:7b",
+        context_window: 32768,
+        max_output_tokens: null,
+        supported_efforts: [],
+        supports_thinking: false,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+    ]);
+
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    // Must NEVER probe keyring for keyless local providers.
+    expect(mockInvoke).not.toHaveBeenCalledWith("has_provider_credential", {
+      provider: "ollama",
+    });
+    expect(result.current.localEndpoints?.ollama).toBe(
+      "http://127.0.0.1:11434"
+    );
+
+    // Save custom endpoint URL without any API key.
+    await act(async () => {
+      const ok = await result.current.saveLocalEndpoint?.(
+        "ollama",
+        "http://127.0.0.1:11435"
+      );
+      expect(ok).toBe(true);
+    });
+    expect(mockInvoke).toHaveBeenCalledWith("set_setting", {
+      key: "local.ollama.base_url",
+      value: "http://127.0.0.1:11435",
+    });
+
+    // Test connection discovers models and refreshes capabilities.
+    await act(async () => {
+      const res = await result.current.testLocalConnection?.(
+        "ollama",
+        "http://127.0.0.1:11435"
+      );
+      expect(res?.ok).toBe(true);
+      expect(res?.discovered_count).toBe(2);
+    });
+    expect(
+      mergeConnectionModels([], "ollama", result.current.capabilities)
+    ).toEqual(["gemma4:latest", "qwen2.5:7b"]);
+    expect(
+      result.current.providers.find((p) => p.supported.name === "ollama")
+        ?.available
+    ).toBe(true);
+
+    // Refresh after deleting `qwen2.5:7b` prunes it from local capabilities.
+    state.refreshedByConnection.set("ollama", [
+      state.refreshedByConnection.get("ollama")![0]!,
+    ]);
+    await act(async () => {
+      await result.current.refreshModelMetadata("ollama");
+    });
+    expect(
+      mergeConnectionModels([], "ollama", result.current.capabilities)
+    ).toEqual(["gemma4:latest"]);
   });
 });

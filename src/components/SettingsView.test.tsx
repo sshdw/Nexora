@@ -331,8 +331,48 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
           else target.set(key, value);
           return buildResolved();
         }
-        case "refresh_provider_model_metadata":
+        case "refresh_provider_model_metadata": {
+          const { connectionId } = args as { connectionId: string };
+          if (connectionId === "ollama") {
+            return [
+              {
+                connection_id: "ollama",
+                model_id: "gemma4:latest",
+                context_window: 8192,
+                max_output_tokens: null,
+                supported_efforts: ["low", "medium", "high"],
+                supports_thinking: true,
+                supports_attachments: true,
+                supports_tools: true,
+                provenance: "api_metadata",
+                has_manual_override: false,
+              },
+            ];
+          }
           return [];
+        }
+        case "test_provider_connection": {
+          const { connectionId } = args as {
+            connectionId: string;
+            compatUrl?: string | null;
+          };
+          if (connectionId === "ollama") {
+            return {
+              ok: true,
+              latency_ms: 11,
+              discovered_count: 1,
+              category: "ok",
+              hint: "Connected (1 local models discovered).",
+            };
+          }
+          return {
+            ok: false,
+            latency_ms: 4,
+            discovered_count: 0,
+            category: "not_running",
+            hint: "Local server not reachable — start the LM Studio local server and retry.",
+          };
+        }
         case "get_web_access_config":
           return {
             enabled: state.settings.get("agent.web.enabled") === "true",
@@ -998,5 +1038,97 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     // Secret must be cleared from the input state after saving.
     await waitFor(() => expect(keyInput).toHaveValue(""));
     expect(screen.getByText("Credential saved")).toBeInTheDocument();
+  });
+
+  it("renders Local runtimes card for the 4 local identities with Test connection & Refresh models and no API-key input", async () => {
+    state.supported.push(
+      { name: "ollama", display_name: "Ollama", models: [] },
+      { name: "lmstudio", display_name: "LM Studio", models: [] },
+      { name: "llama_cpp", display_name: "llama.cpp", models: [] },
+      {
+        name: "local_openai_compatible",
+        display_name: "Local OpenAI Compatible",
+        models: [],
+      }
+    );
+
+    renderSettings();
+    await waitFor(() =>
+      expect(railButton("Provider & model")).toBeInTheDocument()
+    );
+    fireEvent.click(railButton("Provider & model"));
+
+    const card = await screen.findByRole("region", { name: "Local runtimes" });
+    expect(within(card).getByText("No API key required")).toBeInTheDocument();
+    // No password/API-key input exists anywhere in the Local runtimes card.
+    expect(card.querySelectorAll('input[type="password"]')).toHaveLength(0);
+
+    // All 4 local runtime rows are present with endpoint URL inputs.
+    const ollamaInput = within(card).getByLabelText("Ollama endpoint URL");
+    const lmstudioInput = within(card).getByLabelText("LM Studio endpoint URL");
+    const llamacppInput = within(card).getByLabelText("llama.cpp endpoint URL");
+    const genericInput = within(card).getByLabelText(
+      "Local OpenAI Compatible endpoint URL"
+    );
+    expect(ollamaInput).toHaveValue("http://127.0.0.1:11434");
+    expect(lmstudioInput).toHaveValue("http://127.0.0.1:1234");
+    expect(llamacppInput).toHaveValue("http://127.0.0.1:8080");
+    expect(genericInput).toHaveValue("");
+
+    // Test connection on Ollama shows latency, discovered count, and hint.
+    const ollamaRow = card.querySelector(
+      '[data-local-provider="ollama"]'
+    ) as HTMLElement;
+    fireEvent.click(
+      within(ollamaRow).getByRole("button", { name: "Test connection" })
+    );
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("test_provider_connection", {
+        connectionId: "ollama",
+        compatUrl: "http://127.0.0.1:11434",
+      })
+    );
+    expect(
+      await within(ollamaRow).findByText(/11 ms · 1 models/)
+    ).toBeInTheDocument();
+    expect(
+      within(ollamaRow).getByText(/Connected \(1 local models discovered\)\./)
+    ).toBeInTheDocument();
+
+    // Test connection on LM Studio shows actionable not_running hint.
+    const lmsRow = card.querySelector(
+      '[data-local-provider="lmstudio"]'
+    ) as HTMLElement;
+    fireEvent.click(
+      within(lmsRow).getByRole("button", { name: "Test connection" })
+    );
+    expect(
+      await within(lmsRow).findByText(
+        /start the LM Studio local server and retry/i
+      )
+    ).toBeInTheDocument();
+
+    // Refresh models triggers refresh_provider_model_metadata for Ollama.
+    fireEvent.click(
+      within(ollamaRow).getByRole("button", { name: "Refresh models" })
+    );
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "refresh_provider_model_metadata",
+        { connectionId: "ollama" }
+      )
+    );
+
+    // Credentials section MUST NOT render API-key inputs for any local provider.
+    fireEvent.click(railButton("Credentials"));
+    await waitFor(() =>
+      expect(screen.getByText("Provider credentials")).toBeInTheDocument()
+    );
+    expect(screen.queryByLabelText("Ollama API key")).toBeNull();
+    expect(screen.queryByLabelText("LM Studio API key")).toBeNull();
+    expect(screen.queryByLabelText("llama.cpp API key")).toBeNull();
+    expect(
+      screen.queryByLabelText("Local OpenAI Compatible API key")
+    ).toBeNull();
   });
 });

@@ -336,6 +336,20 @@ describe("context panel — budget slider", () => {
     ).toBeInTheDocument();
   });
 
+  it("treats context_window === 0 as unknown and never renders 0 or 0% usage", async () => {
+    await renderPanel({
+      context_window: 0,
+      context_limit: 0,
+      has_token_data: true,
+      total_tokens: 32_000,
+      usage_percent: 0,
+    });
+
+    expect(screen.getByText("Unknown")).toBeInTheDocument();
+    expect(screen.queryByText("Usage")).toBeNull();
+    expect(screen.queryByText("0%")).toBeNull();
+  });
+
   it("uses a compact 2-column grid for stats and aligned rows with square swatches for breakdown legend", () => {
     const sheet = readRepoFile("src/styles/context.css");
     const gridStart = sheet.indexOf(".nex-context-grid {");

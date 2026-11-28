@@ -14,7 +14,9 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useComposerPopoverLayout } from "../lib/composerPopover";
 import type { ConnectionModelCapabilities } from "../lib/tauri";
+import { isLocalProvider } from "../lib/useProviders";
 import { useStrings } from "../lib/useLocale";
+import { formatCompactTokens } from "./ContextRing";
 import { Button } from "./ui/button";
 import {
   Popover,
@@ -377,6 +379,32 @@ export default function ModelPicker({
                 (!groupedMode ||
                   !selectedConnectionId ||
                   entry.connectionId === selectedConnectionId);
+              const entryCap =
+                entry.connectionId && capabilitiesByKey
+                  ? (capabilitiesByKey.get(
+                      `${entry.connectionId}::${entry.model}`
+                    ) ?? null)
+                  : null;
+              const metaParts: string[] = [];
+              if (entryCap) {
+                if (
+                  entryCap.context_window !== null &&
+                  entryCap.context_window > 0
+                ) {
+                  metaParts.push(formatCompactTokens(entryCap.context_window));
+                } else if (isLocalProvider(entry.connectionId)) {
+                  metaParts.push(t("common.na"));
+                }
+                if (entryCap.supports_tools) {
+                  metaParts.push(t("conv.capTools"));
+                }
+                if (entryCap.supports_attachments) {
+                  metaParts.push(t("conv.capVision"));
+                }
+                if (entryCap.supports_thinking) {
+                  metaParts.push(t("conv.capThinking"));
+                }
+              }
               return (
                 <Fragment key={entry.key}>
                   {showGroupHeader && (
@@ -404,6 +432,14 @@ export default function ModelPicker({
                     >
                       {entry.label}
                     </span>
+                    {metaParts.length > 0 && (
+                      <span
+                        className="nex-composer-model-option-meta"
+                        aria-hidden="true"
+                      >
+                        {metaParts.join(" · ")}
+                      </span>
+                    )}
                     {selected && (
                       <CheckIcon
                         className="nex-composer-model-option-check"

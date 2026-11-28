@@ -56,6 +56,8 @@ import { readLastSession, rememberSession } from "./lib/lastSession";
 import { useOverlayRouter } from "./lib/useOverlayRouter";
 import type { ConnectionModelCapabilities } from "./lib/tauri";
 import {
+  formatLocalGroupName,
+  isLocalProvider,
   mergeConnectionModels,
   useProviders,
   type ProviderStatus,
@@ -72,19 +74,35 @@ export function buildConnectionGroups(
   selectedProvider: string | null
 ): ModelConnectionGroup[] {
   return providers
-    .filter(
-      (entry) => entry.available || entry.supported.name === selectedProvider
-    )
+    .filter((entry) => {
+      if (entry.available || entry.supported.name === selectedProvider) {
+        return true;
+      }
+      if (isLocalProvider(entry.supported.name)) {
+        return capabilities.some(
+          (cap) => cap.connection_id === entry.supported.name
+        );
+      }
+      return false;
+    })
     .map((entry) => ({
       connectionId: entry.supported.name,
-      connectionName: entry.supported.display_name,
+      connectionName: isLocalProvider(entry.supported.name)
+        ? formatLocalGroupName(entry.supported.display_name)
+        : entry.supported.display_name,
       models: mergeConnectionModels(
         entry.supported.models,
         entry.supported.name,
         capabilities
       ),
       ...(entry.modelLabels ? { modelLabels: entry.modelLabels } : {}),
-    }));
+    }))
+    .filter(
+      (group) =>
+        !isLocalProvider(group.connectionId) ||
+        group.models.length > 0 ||
+        group.connectionId === selectedProvider
+    );
 }
 
 function AppShell() {

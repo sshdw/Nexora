@@ -77,6 +77,14 @@ pub const WEB_SEARXNG_URL_KEY: &str = "agent.web.searxng_url";
 pub const WEB_MAX_RESULTS_KEY: &str = "agent.web.max_results";
 /// Settings key bounding extracted characters per `web_fetch` call (`1000..=48000`, default `20000`).
 pub const WEB_MAX_CHARS_KEY: &str = "agent.web.max_chars";
+/// Settings key storing an optional custom base URL for the local Ollama runtime.
+pub const LOCAL_OLLAMA_BASE_URL_KEY: &str = "local.ollama.base_url";
+/// Settings key storing an optional custom base URL for the local LM Studio runtime.
+pub const LOCAL_LMSTUDIO_BASE_URL_KEY: &str = "local.lmstudio.base_url";
+/// Settings key storing an optional custom base URL for the local `llama.cpp` runtime.
+pub const LOCAL_LLAMACPP_BASE_URL_KEY: &str = "local.llama_cpp.base_url";
+/// Settings key storing an optional custom base URL for the generic local OpenAI-compatible runtime.
+pub const LOCAL_OPENAI_COMPAT_BASE_URL_KEY: &str = "local.local_openai_compatible.base_url";
 /// Settings key holding the chosen workspace root.
 pub const WORKSPACE_ROOT_KEY: &str = "agent.workspace_root";
 /// Settings key holding the recent-workspace ring (JSON array).
@@ -148,7 +156,7 @@ pub const MAX_SEARXNG_URL_LEN: usize = 2048;
 pub const MAX_MODEL_LEN: usize = 200;
 
 /// Every writable setting key that is not a `flags.*` flag.
-pub const BASE_KEYS: [&str; 22] = [
+pub const BASE_KEYS: [&str; 26] = [
     APPEARANCE_THEME_KEY,
     SELECTED_PROVIDER_KEY,
     SELECTED_MODEL_KEY,
@@ -165,6 +173,10 @@ pub const BASE_KEYS: [&str; 22] = [
     WEB_SEARXNG_URL_KEY,
     WEB_MAX_RESULTS_KEY,
     WEB_MAX_CHARS_KEY,
+    LOCAL_OLLAMA_BASE_URL_KEY,
+    LOCAL_LMSTUDIO_BASE_URL_KEY,
+    LOCAL_LLAMACPP_BASE_URL_KEY,
+    LOCAL_OPENAI_COMPAT_BASE_URL_KEY,
     WORKSPACE_ROOT_KEY,
     WORKSPACE_RECENT_KEY,
     WORKSPACE_ROOTS_KEY,
@@ -223,6 +235,14 @@ pub enum ConfigKey {
     WebMaxResults,
     /// [`WEB_MAX_CHARS_KEY`]
     WebMaxChars,
+    /// [`LOCAL_OLLAMA_BASE_URL_KEY`]
+    LocalOllamaBaseUrl,
+    /// [`LOCAL_LMSTUDIO_BASE_URL_KEY`]
+    LocalLmStudioBaseUrl,
+    /// [`LOCAL_LLAMACPP_BASE_URL_KEY`]
+    LocalLlamaCppBaseUrl,
+    /// [`LOCAL_OPENAI_COMPAT_BASE_URL_KEY`]
+    LocalOpenAiCompatBaseUrl,
     /// [`WORKSPACE_ROOT_KEY`]
     WorkspaceRoot,
     /// [`WORKSPACE_RECENT_KEY`]
@@ -268,6 +288,10 @@ impl ConfigKey {
             Self::WebSearxngUrl => Some(WEB_SEARXNG_URL_KEY),
             Self::WebMaxResults => Some(WEB_MAX_RESULTS_KEY),
             Self::WebMaxChars => Some(WEB_MAX_CHARS_KEY),
+            Self::LocalOllamaBaseUrl => Some(LOCAL_OLLAMA_BASE_URL_KEY),
+            Self::LocalLmStudioBaseUrl => Some(LOCAL_LMSTUDIO_BASE_URL_KEY),
+            Self::LocalLlamaCppBaseUrl => Some(LOCAL_LLAMACPP_BASE_URL_KEY),
+            Self::LocalOpenAiCompatBaseUrl => Some(LOCAL_OPENAI_COMPAT_BASE_URL_KEY),
             Self::WorkspaceRoot => Some(WORKSPACE_ROOT_KEY),
             Self::WorkspaceRecent => Some(WORKSPACE_RECENT_KEY),
             Self::WorkspaceRoots => Some(WORKSPACE_ROOTS_KEY),
@@ -328,6 +352,10 @@ pub fn classify_key(key: &str) -> Option<ConfigKey> {
         WEB_SEARXNG_URL_KEY => Some(ConfigKey::WebSearxngUrl),
         WEB_MAX_RESULTS_KEY => Some(ConfigKey::WebMaxResults),
         WEB_MAX_CHARS_KEY => Some(ConfigKey::WebMaxChars),
+        LOCAL_OLLAMA_BASE_URL_KEY => Some(ConfigKey::LocalOllamaBaseUrl),
+        LOCAL_LMSTUDIO_BASE_URL_KEY => Some(ConfigKey::LocalLmStudioBaseUrl),
+        LOCAL_LLAMACPP_BASE_URL_KEY => Some(ConfigKey::LocalLlamaCppBaseUrl),
+        LOCAL_OPENAI_COMPAT_BASE_URL_KEY => Some(ConfigKey::LocalOpenAiCompatBaseUrl),
         WORKSPACE_ROOT_KEY => Some(ConfigKey::WorkspaceRoot),
         WORKSPACE_RECENT_KEY => Some(ConfigKey::WorkspaceRecent),
         WORKSPACE_ROOTS_KEY => Some(ConfigKey::WorkspaceRoots),
@@ -401,6 +429,12 @@ pub enum RejectionReason {
         /// The rejected key.
         key: String,
     },
+    /// A local runtime endpoint base URL was rejected without echoing the value,
+    /// because a misconfigured URL may carry embedded credentials or private LAN hosts.
+    InvalidLocalEndpointUrl {
+        /// The rejected key.
+        key: String,
+    },
 }
 
 /// A rejected setting write.
@@ -435,7 +469,8 @@ impl Rejection {
             RejectionReason::InvalidMcpServers { key } => {
                 format!("value for '{key}' is not a valid MCP server list")
             }
-            RejectionReason::InvalidWebSearxngUrl { key } => {
+            RejectionReason::InvalidWebSearxngUrl { key }
+            | RejectionReason::InvalidLocalEndpointUrl { key } => {
                 format!(
                     "value for '{key}' must be a valid https:// public URL or explicit localhost/loopback URL"
                 )
@@ -782,6 +817,22 @@ pub fn validate_setting(
         Some(ConfigKey::WebMaxChars) => is_valid_web_max_chars(value)
             .then_some(())
             .ok_or_else(|| invalid_value(key, value)),
+        Some(
+            ConfigKey::LocalOllamaBaseUrl
+            | ConfigKey::LocalLmStudioBaseUrl
+            | ConfigKey::LocalLlamaCppBaseUrl
+            | ConfigKey::LocalOpenAiCompatBaseUrl,
+        ) => {
+            if is_valid_searxng_url(value) {
+                Ok(())
+            } else {
+                Err(Rejection {
+                    reason: RejectionReason::InvalidLocalEndpointUrl {
+                        key: key.to_string(),
+                    },
+                })
+            }
+        }
         Some(ConfigKey::WorkspaceRoot) => is_valid_workspace_root_syntax(value)
             .then_some(())
             .ok_or_else(|| invalid_value(key, value)),
@@ -884,7 +935,7 @@ mod tests {
         }
         assert_eq!(
             BASE_KEYS.len(),
-            22,
+            26,
             "the allowlist is closed; keep it in sync"
         );
     }
@@ -1308,6 +1359,34 @@ mod tests {
             assert!(!msg.contains("secret-path"));
             assert!(!msg.contains("192.168.1.99"));
             assert!(!msg.contains("example.com"));
+        }
+    }
+
+    #[test]
+    fn local_endpoint_base_url_keys_validate_loopback_and_https_without_echoing_url() {
+        for key in [
+            LOCAL_OLLAMA_BASE_URL_KEY,
+            LOCAL_LMSTUDIO_BASE_URL_KEY,
+            LOCAL_LLAMACPP_BASE_URL_KEY,
+            LOCAL_OPENAI_COMPAT_BASE_URL_KEY,
+        ] {
+            assert_accepted(key, "http://127.0.0.1:11434");
+            assert_accepted(key, "http://localhost:1234");
+            assert_accepted(key, "http://[::1]:8080");
+            assert_accepted(key, "https://llm.example.org");
+            assert!(validate(key, None).is_ok());
+
+            let bad = "https://alice:secret123@192.168.1.10:8443/v1";
+            let err = validate(key, Some(bad)).expect_err("must reject invalid local url");
+            assert_eq!(
+                err.reason,
+                RejectionReason::InvalidLocalEndpointUrl {
+                    key: key.to_string()
+                }
+            );
+            assert!(!err.message().contains("secret123"));
+            assert!(!err.message().contains("alice"));
+            assert!(!err.message().contains("192.168.1.10"));
         }
     }
 }
