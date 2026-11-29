@@ -356,7 +356,7 @@ export default function SegmentedGroup<T extends string>({
             aria-checked={!isTabs ? selected : undefined}
             aria-label={option.ariaLabel}
             className={cn(
-              "relative z-10 inline-flex min-w-0 items-center gap-1.5 text-sm whitespace-nowrap transition-colors outline-none motion-reduce:transition-none",
+              "relative z-10 inline-flex min-w-0 items-center gap-1.5 text-sm whitespace-nowrap transition-[color,background-color,transform] duration-[var(--nex-sys-motion-duration-hover)] ease-[var(--nex-sys-motion-easing-standard)] outline-none active:scale-[var(--nex-sys-motion-scale-press)] motion-reduce:transition-none motion-reduce:active:scale-none",
               "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
               "disabled:pointer-events-none disabled:opacity-50",
               isConnected

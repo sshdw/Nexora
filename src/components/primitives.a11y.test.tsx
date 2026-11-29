@@ -6,6 +6,7 @@ import IconButton from "./IconButton";
 import LoadingIndicator from "./LoadingIndicator";
 import RailItem from "./RailItem";
 import Toolbar from "./Toolbar";
+import { Select } from "./ui/select";
 
 afterEach(() => {
   cleanup();
@@ -28,17 +29,40 @@ describe("Native primitives accessibility and reduced-motion", () => {
     expect(svg).toHaveAttribute("aria-hidden", "true");
   });
 
-  it("IconButton sets aria-label, title, focus-visible ring, and danger hover/focus only", () => {
-    render(
+  it("IconButton sets aria-label without native title (no double tooltip #29), focus-visible ring, and danger hover/focus only", () => {
+    const { container } = render(
       <IconButton label="Delete item" danger>
         <span aria-hidden="true">x</span>
       </IconButton>
     );
     const btn = screen.getByRole("button", { name: "Delete item" });
-    expect(btn).toHaveAttribute("title", "Delete item");
+    expect(btn).not.toHaveAttribute("title");
+    expect(
+      container.querySelector('[data-slot="tooltip-bubble"]')
+    ).toHaveTextContent("Delete item");
     expect(btn.className).toContain("focus-visible:ring-2");
     expect(btn.className).toContain("focus-visible:text-destructive");
     expect(btn.className).not.toMatch(/(?:^|\s)text-destructive(?:\s|$)/);
+  });
+
+  it("Select anchors its popover to a non-scaling wrapper (#31)", () => {
+    const { container } = render(
+      <Select
+        value="a"
+        options={[
+          { value: "a", label: "Alpha" },
+          { value: "b", label: "Beta" },
+        ]}
+        onChange={() => {}}
+        aria-label="Choice"
+      />
+    );
+    const anchor = container.querySelector('[data-slot="popover-anchor"]');
+    const trigger = screen.getByRole("combobox", { name: "Choice" });
+    expect(anchor).not.toBeNull();
+    expect(anchor).not.toBe(trigger);
+    expect(anchor!.contains(trigger)).toBe(true);
+    expect(anchor!.className).not.toContain("active:scale");
   });
 
   it("LoadingIndicator announces status politely with visible text and decorative spinner", () => {

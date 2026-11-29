@@ -13,7 +13,8 @@ export interface SwitchProps {
 
 /**
  * Monochrome toggle switch with accessible `role="switch"` semantics.
- * Uses strictly Nexora CSS tokens and honors `prefers-reduced-motion`.
+ * Uses strictly Nexora CSS tokens (`150ms --ease-out` thumb slide) and
+ * honors `prefers-reduced-motion`.
  */
 export function Switch({
   id,
@@ -41,10 +42,10 @@ export function Switch({
         if (!disabled) onCheckedChange(!checked);
       }}
       className={cn(
-        "peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border)] bg-[var(--secondary)] p-0.5 outline-none",
-        "transition-[background-color,border-color] duration-[var(--nex-sys-motion-duration-fast)] ease-[var(--nex-sys-motion-easing-standard)] motion-reduce:transition-none",
-        "hover:border-foreground/40",
-        "data-[state=checked]:border-[var(--primary)] data-[state=checked]:bg-[var(--primary)]",
+        "peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border bg-secondary p-0.5 outline-none",
+        "transition-[background-color,border-color,transform] duration-[var(--nex-sys-motion-duration-hover)] ease-[var(--nex-sys-motion-easing-standard)] motion-reduce:transition-none",
+        "hover:border-foreground/40 active:scale-[var(--nex-sys-motion-scale-press)] motion-reduce:active:scale-none",
+        "data-[state=checked]:border-primary data-[state=checked]:bg-primary",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         "disabled:cursor-not-allowed disabled:opacity-50",
         className
@@ -55,8 +56,8 @@ export function Switch({
         className={cn(
           "pointer-events-none block size-3.5 rounded-full transition-transform duration-[var(--nex-sys-motion-duration-fast)] ease-[var(--nex-sys-motion-easing-standard)] motion-reduce:transition-none",
           checked
-            ? "translate-x-4 bg-[var(--primary-foreground)]"
-            : "translate-x-0 bg-[var(--foreground)]"
+            ? "translate-x-4 bg-primary-foreground"
+            : "translate-x-0 bg-foreground"
         )}
       />
     </button>

@@ -57,15 +57,9 @@ describe("press token — declared", () => {
   });
 
   it("declares both press tokens, in both name families", () => {
-    // The off-ladder 90ms is approved in NEXORA-THEME.md §6; the
-    // ladder itself (motion.css header) has no such stop.
-    expect(motion).toMatch(/--motion-duration-press:\s*90ms/);
-    // The scale default moved 0.985 → 0.97: OD-D9·motion (2026-10-20)
-    // supersedes the 2026-10-15 press, and 0.97 is the l2 «плавный»
-    // value of the adaptive levels (the tier blocks override it).
+    // Stage 13 CFS-6: 110ms tactile press (100-130ms band) to scale(0.97).
+    expect(motion).toMatch(/--motion-duration-press:\s*110ms/);
     expect(motion).toMatch(/--motion-scale-press:\s*0\.97/);
-    // Canonical aliases — new code consumes the --nex-sys-motion-*
-    // names, which is what the class string below references.
     expect(motion).toMatch(
       /--nex-sys-motion-duration-press:\s*var\(\s*--motion-duration-press\s*\)/
     );
@@ -74,44 +68,17 @@ describe("press token — declared", () => {
     );
   });
 
-  it("declares the OD-D9 spring, hover and release tokens", () => {
-    // §7.1 freeze exceptions — settle, snap, 120ms hover — plus the
-    // release pair the press row of §7.2 prescribes.
-    expect(motion).toMatch(/--nex-sys-motion-spring-settle:\s*linear\(/);
-    expect(motion).toMatch(/--nex-sys-motion-spring-snap:\s*linear\(/);
-    expect(motion).toMatch(/--nex-sys-motion-spring-settle-duration:\s*343ms/);
-    expect(motion).toMatch(/--nex-sys-motion-spring-snap-duration:\s*411ms/);
-    expect(motion).toMatch(/--nex-sys-motion-duration-hover:\s*120ms/);
+  it("declares the Stage 13 hover and --ease-out release tokens", () => {
+    expect(motion).toMatch(/--motion-duration-hover:\s*120ms/);
     expect(motion).toMatch(
-      /--nex-sys-motion-press-release-duration:\s*var\(\s*--nex-sys-motion-spring-snap-duration\s*\)/
+      /--nex-sys-motion-duration-hover:\s*var\(\s*--motion-duration-hover\s*\)/
     );
     expect(motion).toMatch(
-      /--nex-sys-motion-press-release-easing:\s*var\(\s*--nex-sys-motion-spring-snap\s*\)/
+      /--nex-sys-motion-press-release-duration:\s*var\(\s*--motion-duration-press\s*\)/
     );
-  });
-
-  it("keeps the §7.1 fallback declarations ahead of the linear() ones", () => {
-    // Fallback FIRST, linear() SECOND, no @supports (§7.1 verbatim).
-    // settle's fallback is the expressive-default-spatial pair; snap's
-    // is emphasized-decelerate at 410ms, 0% overshoot. Patterns, not
-    // substrings: the printer may wrap a var() call across lines, and
-    // only whitespace may sit between the tokens the contract names.
-    const settleFallback = motion.search(
-      /--nex-sys-motion-spring-settle:\s*var\(\s*--motion-spring-expressive-default-spatial-curve\s*\)/
+    expect(motion).toMatch(
+      /--nex-sys-motion-press-release-easing:\s*var\(\s*--ease-out\s*\)/
     );
-    const settleLinear = motion.search(
-      /--nex-sys-motion-spring-settle:\s*linear\(/
-    );
-    const snapFallback = motion.search(
-      /--nex-sys-motion-spring-snap:\s*var\(\s*--motion-easing-emphasized-decelerate\s*\)/
-    );
-    const snapLinear = motion.search(
-      /--nex-sys-motion-spring-snap:\s*linear\(/
-    );
-    expect(settleFallback).toBeGreaterThanOrEqual(0);
-    expect(settleFallback).toBeLessThan(settleLinear);
-    expect(snapFallback).toBeGreaterThanOrEqual(0);
-    expect(snapFallback).toBeLessThan(snapLinear);
   });
 });
 
