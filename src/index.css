@@ -94,12 +94,14 @@
   --color-background: var(--background);
 
   /* Concentric integer pixel radius ladder derived from --radius (0.5rem = 8px):
-     4px / 6px / 8px / 12px / 16px */
+     4px / 6px / 8px / 12px / 16px (+ legacy 3xl/4xl bridge aliases) */
   --radius-sm: calc(var(--radius) * 0.5);
   --radius-md: calc(var(--radius) * 0.75);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) * 1.5);
   --radius-2xl: calc(var(--radius) * 2);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
 }
 
 /* Layered fallback answering UA `buttontext` without outranking Tailwind utilities. */

@@ -278,7 +278,6 @@ export default function WorkspaceContextRow({
                   <IconButton
                     size="sm"
                     label={t("roots.remove")}
-                    title={t("roots.removeTitle")}
                     disabled={disabled}
                     onClick={() => void removeRoot(path)}
                   >

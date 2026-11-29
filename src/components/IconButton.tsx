@@ -13,7 +13,7 @@ import Tooltip from "./Tooltip";
 
 export interface IconButtonProps extends Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
-  "children"
+  "children" | "title"
 > {
   /** Accessible name (required): aria-label + custom Tooltip label. */
   label: string;
@@ -52,6 +52,7 @@ export default function IconButton({
         className={classes}
         aria-label={label}
         {...rest}
+        title={undefined}
       >
         {children}
       </Button>

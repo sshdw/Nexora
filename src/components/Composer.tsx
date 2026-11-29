@@ -1279,7 +1279,7 @@ export default function Composer({
                   </PopoverTrigger>
                   <PopoverContent
                     align="end"
-                    side="top"
+                    side={accessLayout.side}
                     sideOffset={accessLayout.sideOffset}
                     collisionPadding={8}
                     className="nex-composer-autonomy-menu"

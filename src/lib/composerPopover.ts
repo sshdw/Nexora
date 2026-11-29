@@ -26,10 +26,20 @@
 
 import { useRef, useState, type RefObject } from "react";
 
-/** The visible gap between the popover and the card's top border. */
+/** The visible gap between the popover and the card's border. */
 export const COMPOSER_POPOVER_GAP = 8;
-/** Keep the popover's top edge this far from the viewport's top edge. */
+/** Keep the popover's outer edge this far from the viewport's edge. */
 export const COMPOSER_POPOVER_VIEWPORT_PADDING = 8;
+/** Minimum top space (`cardTop - headerBottom`) required to open above the card. */
+export const COMPOSER_POPOVER_MIN_TOP_SPACE = 180;
+
+export type ComposerPopoverSide = "top" | "bottom";
+
+export interface ComposerPopoverPlacement {
+  side: ComposerPopoverSide;
+  sideOffset: number;
+  maxHeight: number;
+}
 
 /**
  * `sideOffset` that puts the popover's bottom `gap` pixels above the card,
@@ -42,6 +52,21 @@ export function popoverOffsetFromCard(
 ): number {
   if (!Number.isFinite(triggerTop) || !Number.isFinite(cardTop)) return gap;
   return Math.max(gap, triggerTop - cardTop + gap);
+}
+
+/**
+ * `sideOffset` when opening below the card (`side="bottom"`): puts the
+ * popover's top `gap` pixels below `cardBottom`.
+ */
+export function popoverBottomOffsetFromCard(
+  triggerBottom: number,
+  cardBottom: number,
+  gap: number = COMPOSER_POPOVER_GAP
+): number {
+  if (!Number.isFinite(triggerBottom) || !Number.isFinite(cardBottom)) {
+    return gap;
+  }
+  return Math.max(gap, cardBottom - triggerBottom + gap);
 }
 
 /**
@@ -62,9 +87,66 @@ export function popoverMaxHeightFromCard(
   return Math.max(0, cardTop - headerBottom - gap - padding);
 }
 
+/**
+ * Maximum content height when opening below the card (`side="bottom"`):
+ *
+ *   viewportHeight - cardBottom - gap - padding
+ */
+export function popoverBottomMaxHeightFromCard(
+  cardBottom: number,
+  viewportHeight: number,
+  gap: number = COMPOSER_POPOVER_GAP,
+  padding: number = COMPOSER_POPOVER_VIEWPORT_PADDING
+): number {
+  if (!Number.isFinite(cardBottom) || !Number.isFinite(viewportHeight)) {
+    return 0;
+  }
+  return Math.max(0, viewportHeight - cardBottom - gap - padding);
+}
+
+/**
+ * Decide whether the popover opens above or below the composer card.
+ * When the card sits near the top of the viewport (`cardTop - headerBottom`
+ * < `COMPOSER_POPOVER_MIN_TOP_SPACE`), flip to `"bottom"` so the popover
+ * never crushes against the header.
+ */
+export function composerPopoverPlacement(params: {
+  triggerTop: number;
+  triggerBottom: number;
+  cardTop: number;
+  cardBottom: number;
+  headerBottom: number;
+  viewportHeight: number;
+}): ComposerPopoverPlacement {
+  const availableTop = params.cardTop - params.headerBottom;
+  if (
+    Number.isFinite(availableTop) &&
+    availableTop < COMPOSER_POPOVER_MIN_TOP_SPACE
+  ) {
+    return {
+      side: "bottom",
+      sideOffset: popoverBottomOffsetFromCard(
+        params.triggerBottom,
+        params.cardBottom
+      ),
+      maxHeight: popoverBottomMaxHeightFromCard(
+        params.cardBottom,
+        params.viewportHeight
+      ),
+    };
+  }
+  return {
+    side: "top",
+    sideOffset: popoverOffsetFromCard(params.triggerTop, params.cardTop),
+    maxHeight: popoverMaxHeightFromCard(params.cardTop, params.headerBottom),
+  };
+}
+
 export interface ComposerPopoverLayout {
   /** Attach to the Radix trigger (the button inside the card). */
   triggerRef: RefObject<HTMLButtonElement | null>;
+  /** Pass to `PopoverContent.side`. */
+  side: ComposerPopoverSide;
   /** Pass to `PopoverContent.sideOffset`. */
   sideOffset: number;
   /** Pass to `PopoverContent.style.maxHeight` once measured. */
@@ -79,6 +161,7 @@ export interface ComposerPopoverLayout {
  */
 export function useComposerPopoverLayout(): ComposerPopoverLayout {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const [side, setSide] = useState<ComposerPopoverSide>("top");
   const [sideOffset, setSideOffset] = useState<number>(COMPOSER_POPOVER_GAP);
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
 
@@ -97,9 +180,18 @@ export function useComposerPopoverLayout(): ComposerPopoverLayout {
     const header = document.querySelector<HTMLElement>(".nex-tabstrip");
     const headerBottom = header?.getBoundingClientRect().bottom ?? 0;
 
-    setSideOffset(popoverOffsetFromCard(triggerRect.top, cardRect.top));
-    setMaxHeight(popoverMaxHeightFromCard(cardRect.top, headerBottom));
+    const placement = composerPopoverPlacement({
+      triggerTop: triggerRect.top,
+      triggerBottom: triggerRect.bottom,
+      cardTop: cardRect.top,
+      cardBottom: cardRect.bottom,
+      headerBottom,
+      viewportHeight: window.innerHeight,
+    });
+    setSide(placement.side);
+    setSideOffset(placement.sideOffset);
+    setMaxHeight(placement.maxHeight);
   };
 
-  return { triggerRef, sideOffset, maxHeight, measure };
+  return { triggerRef, side, sideOffset, maxHeight, measure };
 }

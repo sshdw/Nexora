@@ -45,6 +45,7 @@
   --motion-loop-typing-dot-delay: 120ms;
 
   /* ---- Canonical --nex-sys-motion-* Compatibility Aliases ---- */
+  --motion-easing-standard: var(--ease-out);
   --nex-sys-motion-easing-standard: var(--ease-out);
   --nex-sys-motion-easing-standard-decelerate: var(--ease-out);
   --nex-sys-motion-easing-emphasized-decelerate: var(--ease-out);
