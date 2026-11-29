@@ -55,22 +55,24 @@
    Tab switching itself is strictly `0ms` instant (no transition). */
 .nex-tab-enter {
   transform-origin: left center;
-  animation: nex-tab-in var(--motion-duration-micro) var(--ease-out);
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity var(--motion-duration-micro) var(--ease-out),
+    transform var(--motion-duration-micro) var(--ease-out);
 }
 
-@keyframes nex-tab-in {
-  from {
+@starting-style {
+  .nex-tab-enter {
     opacity: 0;
     transform: scale(0.96);
   }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
 }
 
-.nex-tab:hover {
-  color: var(--foreground);
+@media (hover: hover) and (pointer: fine) {
+  .nex-tab:hover {
+    color: var(--foreground);
+  }
 }
 
 .nex-tab-label {

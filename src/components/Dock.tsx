@@ -128,7 +128,7 @@ export default function Dock({
     <nav
       role="navigation"
       aria-label={t("dock.aria")}
-      className="nex-dock fixed inset-y-0 left-0 z-[var(--nex-sys-z-popover)] flex flex-col items-center justify-between bg-[var(--bg-surface-1)] border-r border-[var(--border)] py-[var(--space-sm)] px-[var(--space-xs)]"
+      className="nex-dock fixed inset-y-0 left-0 z-[var(--nex-sys-z-popover)] flex flex-col items-center justify-between bg-[var(--bg-surface-1)] border-r border-[var(--border)] py-[var(--space-sm)] pl-[7px] pr-[8px]"
       style={{ width: "var(--dock-width)" }}
     >
       <div className="flex flex-col items-center gap-[var(--space-1-5)]">

@@ -445,13 +445,21 @@ describe("sessions panel — action reveal", () => {
     expect(body).not.toMatch(/display:\s*none/);
     expect(body).not.toMatch(/visibility:\s*hidden/);
 
-    const reveal = sheet.slice(
-      sheet.indexOf(".nex-sessions-item:hover .nex-sessions-row-actions,")
+    const focusRevealStart = sheet.indexOf(
+      ".nex-sessions-item:focus-within .nex-sessions-row-actions {"
     );
-    expect(reveal.slice(0, reveal.indexOf("}"))).toMatch(/opacity:\s*1/);
-    expect(reveal).toContain(
-      ".nex-sessions-item:focus-within .nex-sessions-row-actions"
+    expect(focusRevealStart).toBeGreaterThan(-1);
+    expect(
+      sheet.slice(focusRevealStart, sheet.indexOf("}", focusRevealStart))
+    ).toMatch(/opacity:\s*1/);
+
+    const hoverRevealStart = sheet.indexOf(
+      ".nex-sessions-item:hover .nex-sessions-row-actions {"
     );
+    expect(hoverRevealStart).toBeGreaterThan(-1);
+    expect(
+      sheet.slice(hoverRevealStart, sheet.indexOf("}", hoverRevealStart))
+    ).toMatch(/opacity:\s*1/);
   });
 
   it("fades the viewport's bottom edge into the panel surface", () => {

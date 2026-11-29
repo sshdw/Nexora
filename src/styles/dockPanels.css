@@ -22,18 +22,17 @@
   z-index: var(--nex-sys-z-popover);
   overflow: hidden;
   transform-origin: left center;
-  animation: nex-dock-panel-in var(--nex-sys-motion-panel-enter-duration)
-    var(--ease-out) both;
+  opacity: 1;
+  transform: translateX(0) scale(1);
+  transition:
+    opacity var(--nex-sys-motion-panel-enter-duration) var(--ease-out),
+    transform var(--nex-sys-motion-panel-enter-duration) var(--ease-out);
 }
 
-@keyframes nex-dock-panel-in {
-  from {
+@starting-style {
+  .nex-dock-panel {
     opacity: 0;
     transform: translateX(-8px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0) scale(1);
   }
 }
 
@@ -136,8 +135,10 @@
   transition: background-color var(--motion-duration-hover) var(--ease-hover);
 }
 
-.nex-sessions-row:hover {
-  background: var(--bg-surface-2);
+@media (hover: hover) and (pointer: fine) {
+  .nex-sessions-row:hover {
+    background: var(--bg-surface-2);
+  }
 }
 
 .nex-sessions-row:active {
@@ -154,8 +155,10 @@
   padding-inline-start: var(--space-sm);
 }
 
-.nex-sessions-row.is-current:hover {
-  background: var(--bg-elevated);
+@media (hover: hover) and (pointer: fine) {
+  .nex-sessions-row.is-current:hover {
+    background: var(--bg-elevated);
+  }
 }
 
 /* Unclipped 2px × 16px left `--tick` inset at `left: 4px` inside `12px` left
@@ -176,8 +179,10 @@
   cursor: default;
 }
 
-.nex-sessions-row.is-static:hover {
-  background: transparent;
+@media (hover: hover) and (pointer: fine) {
+  .nex-sessions-row.is-static:hover {
+    background: transparent;
+  }
 }
 
 .nex-sessions-row-head {
@@ -345,18 +350,21 @@
   gap: 0;
 }
 
-.nex-sessions-item:hover .nex-sessions-row-actions {
-  background: var(--bg-surface-2);
-}
-
 .nex-sessions-item:has(.nex-sessions-row.is-current) .nex-sessions-row-actions {
   background: var(--bg-elevated);
 }
 
-.nex-sessions-item:hover .nex-sessions-row-actions,
 .nex-sessions-item:focus-within .nex-sessions-row-actions {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-sessions-item:hover .nex-sessions-row-actions {
+    background: var(--bg-surface-2);
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 /* Inline rename */
