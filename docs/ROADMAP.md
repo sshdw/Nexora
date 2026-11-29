@@ -634,3 +634,20 @@ Dependencies: Stage 2 M04 complete; owner sign-off on PR 0 specifications.
 
 Completion Criteria: all 9-step verification gates, `run-smart-gate.ps1`, `npm run lint`, Independent Reviewer M04/security checks, and isolated `APPDATA` live smoke tests pass for PR 1–8.
 
+## Stage 13 — Design System, Information Architecture & UI/UX Overhaul
+
+Goal: overhaul the desktop information architecture, monochrome 5-step surface elevation system, GPU-only motion contract (`120–200ms --ease-out`), and component polish across Dark and Light themes at narrow (`960px`) and wide (`1440px+`) viewports.
+
+Scope (`UI-PR 0` → `UI-PR 6`):
+- **UI-PR 0 (Spec Freeze):** Owner sign-off (`CFS-1..6`, `#11`) and updates to `OWNER-DECISIONS.md`, `NEXORA-DESIGN-SYSTEM.md`, `NEXORA-THEME.md`, `NEXORA-MAIN-SCREEN.md`, and `docs/ROADMAP.md`.
+- **UI-PR 1 (Tokens, Motion & Base Primitives):** Unified 5-step monochrome surface ladder (`--bg-canvas` → `--bg-surface-1` → `--bg-surface-2` → `--bg-elevated` → `--bg-modal`), `--scrim-blur: 4px`, closed integer radius ladder, `120–200ms --ease-out` `motion.css` (`0ms` for `/`, `@`, `Ctrl+F`, `Ctrl+K`, tab switching; retiring `343ms/411ms` springs and `ease-in` exits), Portal `Popover` with non-scaling `PopoverAnchor`, `Tooltip` without native `title`, monochrome `Switch`, `Modal`, `ConfirmDialog`, `Snackbar`.
+- **UI-PR 2 (App Shell, Dock & Sessions):** `52px` full-height left `Dock` rail (`New`, `Sessions`, `Settings`; `Activity / Tasks` removed), `40px` `ConversationTabs` with tab lifecycle badges and `[Split]`/`[Inspector ◫]`, empty-thread optical center `Composer` (`~46%vh` → bottom-docked after first message), and `SessionsPanel` with aligned search, right-flush `×`, unclipped active tick, and live run indicators.
+- **UI-PR 3 (`Composer`, Popovers & `Model Picker`):** Compact `Composer` (`~86px` 1-line height), `■ ↔ ↑` morphing during live runs, removal of `Chat | Agent` toolbar pills and `Clarify now`, 3-mode `Access profile`, `ModelPicker` without `Effort` slider, 100%-width `/` and `@` popovers, drag-and-drop + `Ctrl+V` screenshot attach, and `ContextRing` summary popover.
+- **UI-PR 4 (`Thread`, Markdown, `Scrubber`, `Approval` & `ask_user_question`):** Right-aligned monochrome user bubble + left bare-canvas assistant prose (zero `You`/`Assistant`/model headers), hover timestamp + `Copy`, `ul/ol` list markers, clickable workspace file chips and safe URL links, `MdFence` `Copy`, right-edge `Message Scrubber` + `↓` FAB, clean `AgentRunSteps`, compact `ApprovalPanel` & `QuestionPanel`, `Ctrl+F` find-in-thread, and `Retry / Regenerate`.
+- **UI-PR 5 (`Right Overview Panel`):** `400px` collapsible docked right inspector (`320–560px` resizable; `380px` overlay `< 1180px`) with 6 tabs (`Review/Diff | Files | Terminal | Subagents | Background Tasks | Context`), including full-height `PTY Terminal` (`FitAddon` ↔ `ConPTY` resize sync).
+- **UI-PR 6 (Centered `Settings` Modal & Light Theme Polish):** Centered `880x640px` `Settings` modal over `blur(4px)` scrim with `200px` left nav, unified 2-column row grid (`Credentials`, `Local Runtimes`, `Web Access`, `Appearance`, `Advanced`), and full Dark/Light `960px`/`1440px+` Visual QA sweep.
+
+Dependencies: Stage 12 complete; owner sign-off on `UI-PR 0` specifications.
+
+Completion Criteria: zero raw hex/legacy token leftovers; all 9-step verification gates, `run-smart-gate.ps1`, `npm run lint`, Independent Reviewer checks, and side-by-side Dark/Light CDP Visual QA pass for `UI-PR 1–6`.
+
