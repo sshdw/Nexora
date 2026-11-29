@@ -576,3 +576,45 @@ describe("sessions panel — export", () => {
     }
   });
 });
+
+describe("sessions panel — Stage 13 live indicators and search polish (#29, #33)", () => {
+  it("renders a monochrome Spinner for running rows and a --state-warn dot + Approval label for parked rows", () => {
+    renderPanel({
+      liveStatuses: {
+        1: "running",
+        2: "approval",
+      },
+    });
+    const alphaRow = screen.getByRole("button", { name: /Alpha thread/ });
+    expect(
+      alphaRow.querySelector(".nex-sessions-status-spinner")
+    ).not.toBeNull();
+    expect(alphaRow).toHaveTextContent("Running");
+
+    const betaRow = screen.getByRole("button", { name: /Beta thread/ });
+    expect(
+      betaRow.querySelector(".nex-sessions-status-dot.is-approval")
+    ).not.toBeNull();
+    expect(betaRow).toHaveTextContent("Approval");
+  });
+
+  it("centers the search magnifier as an inline flex child and omits native title tooltips", () => {
+    const { container } = renderPanel();
+    const field = container.querySelector(".nex-sessions-search-field");
+    expect(field).not.toBeNull();
+    expect(field?.querySelector(".nex-sessions-search-icon")).not.toBeNull();
+    expect(field?.querySelector(".nex-sessions-search-input")).not.toBeNull();
+
+    // Zero native title attributes on rows or action buttons (#29).
+    expect(container.querySelector("[title]")).toBeNull();
+
+    // Unclipped 2px × 16px active tick inset at 4px (--space-xxs).
+    const sheet = readRepoFile("src/styles/dockPanels.css");
+    const tickStart = sheet.indexOf(".nex-sessions-row.is-current::before {");
+    expect(tickStart).toBeGreaterThan(-1);
+    const tickBody = sheet.slice(tickStart, sheet.indexOf("}", tickStart));
+    expect(tickBody).toMatch(/inset-inline-start:\s*var\(--space-xxs\)/);
+    expect(tickBody).toMatch(/width:\s*var\(--space-xxxs\)/);
+    expect(tickBody).toMatch(/height:\s*var\(--space-md\)/);
+  });
+});

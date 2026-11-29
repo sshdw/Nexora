@@ -21,13 +21,21 @@
   grid-template-columns: 1fr;
   width: 100vw;
   height: 100vh;
-  background: var(--color-surface-canvas);
-  color: var(--color-on-surface);
+  background: var(--bg-canvas);
+  color: var(--foreground);
   font-family: var(--type-family);
   font-size: var(--type-size-body-medium);
   font-weight: var(--type-weight-regular);
   line-height: var(--type-line-height-normal);
   overflow: hidden;
+}
+
+/* When the full-height 52px Dock rail is visible, reserve its width on the
+   shell's start edge so ConversationTabs and the conversation stage sit
+   cleanly to its right without overlapping the rail or wasting a symmetric
+   right-side gutter. */
+.nex-app.has-dock {
+  padding-inline-start: var(--dock-width);
 }
 
 /* ---- Skip link: first Tab stop into the shell, held offscreen until

@@ -6,7 +6,6 @@ import ConversationPane, { type PaneSlot } from "./components/ConversationPane";
 import type { ModelConnectionGroup } from "./components/ModelPicker";
 import ConversationTabs, { type TabEntry } from "./components/ConversationTabs";
 import ActivityHealthPanel from "./components/ActivityHealthPanel";
-import ActivityPanel from "./components/ActivityPanel";
 import AuditPanel from "./components/AuditPanel";
 import DebtPanel from "./components/DebtPanel";
 import Dock from "./components/Dock";
@@ -50,6 +49,7 @@ import { useAutonomy } from "./lib/useAutonomy";
 import { LocaleProvider, useLocale, useStrings } from "./lib/useLocale";
 import { useConversations } from "./lib/useConversations";
 import { useConversationTabs } from "./lib/useConversationTabs";
+import { useLiveSessionStatuses } from "./lib/useLiveSessionStatuses";
 import { useImportExport } from "./lib/useImportExport";
 import { useOnboarding } from "./lib/useOnboarding";
 import { readLastSession, rememberSession } from "./lib/lastSession";
@@ -147,7 +147,7 @@ function AppShell() {
   // draft (FR-007).
   const [drafts, setDrafts] = useState<Record<number, { text: string }>>({});
   const [draftThreadText, setDraftThreadText] = useState("");
-  const [draftThreadAgentMode, setDraftThreadAgentMode] = useState(false);
+  const [draftThreadAgentMode, setDraftThreadAgentMode] = useState(true);
   const [draftThreadPlanMode, setDraftThreadPlanMode] = useState(false);
   const [draftThreadCreating, setDraftThreadCreating] = useState(false);
   const [pendingInitialPrompt, setPendingInitialPrompt] = useState<{
@@ -407,8 +407,15 @@ function AppShell() {
   // Before this, only Settings did anything — three of five Dock buttons
   // were dead ends and the shell had no way back to a closed conversation.
   const [dockPanel, setDockPanel] = useState<DockPanelId | null>(null);
+  const liveStatuses = useLiveSessionStatuses(tabs.activeId);
+  const dockAttentionCount = useMemo(
+    () =>
+      Object.values(liveStatuses).filter((status) => status === "approval")
+        .length,
+    [liveStatuses]
+  );
   const handlePanelToggle = useCallback(
-    (panel: "sessions" | "activity" | "settings") => {
+    (panel: "sessions" | "settings") => {
       if (panel === "settings") {
         setDockPanel(null);
         router.openSettings();
@@ -784,6 +791,7 @@ function AppShell() {
       id,
       title: found?.title ?? t("common.conversation"),
       archived: found?.status === "archived",
+      liveStatus: liveStatuses[id] ?? null,
     };
   };
   // A prompt can only be staged when a conversation is open.
@@ -825,55 +833,54 @@ function AppShell() {
         // startup, and no DB row is created until the first message is sent.
         <section className="nex-pane" aria-label={t("common.conversation")}>
           <div className="nex-pane-body">
-            <div className="nex-conv-view">
-              <div className="nex-conv-empty-stage">
-                <Composer
-                  draft={draftThreadText}
-                  onDraftChange={setDraftThreadText}
-                  onSubmit={() => void handleDraftThreadSubmit()}
-                  sending={draftThreadCreating}
-                  agentBusy={false}
-                  attachmentsBusy={false}
-                  canSend={Boolean(
-                    draftThreadText.trim() &&
-                      providers.selectedProvider &&
-                      providers.selectedModel &&
-                      !draftThreadCreating
-                  )}
-                  attachments={[]}
-                  onPickFiles={() => {}}
-                  onRemoveAttachment={() => {}}
-                  agentMode={draftThreadAgentMode}
-                  onAgentModeChange={setDraftThreadAgentMode}
-                  planMode={draftThreadAgentMode ? draftThreadPlanMode : false}
-                  onPlanModeChange={setDraftThreadPlanMode}
-                  autonomy={autonomy}
-                  onAutonomyChange={(mode) => {
-                    void autonomy.setMode(mode);
-                  }}
-                  selectedModel={providers.selectedModel}
-                  models={providerModels}
-                  onSelectModel={selectModel}
-                  connectionGroups={connectionGroups}
-                  selectedConnectionId={providers.selectedProvider}
-                  onSelectConnectionModel={selectConnectionModel}
-                  selectedCapabilities={providers.selectedCapabilities}
-                  capabilitiesByKey={capabilitiesByKey}
-                  selectedEffort={providers.selectedEffort}
-                  onSelectEffort={selectEffort}
-                  modelError={modelError}
-                  ready={Boolean(
-                    providers.selectedProvider && providers.selectedModel
-                  )}
-                  onOpenSettings={openDefaultSettings}
-                  conversationId={null}
-                  contextRevision="draft"
-                  liveRunId={null}
-                  onStop={() => {}}
-                  workspace={workspace}
-                  autoFocusField
-                />
-              </div>
+            <div className="nex-main-conversation is-empty">
+              <div className="nex-thread" aria-hidden="true" />
+              <Composer
+                draft={draftThreadText}
+                onDraftChange={setDraftThreadText}
+                onSubmit={() => void handleDraftThreadSubmit()}
+                sending={draftThreadCreating}
+                agentBusy={false}
+                attachmentsBusy={false}
+                canSend={Boolean(
+                  draftThreadText.trim() &&
+                    providers.selectedProvider &&
+                    providers.selectedModel &&
+                    !draftThreadCreating
+                )}
+                attachments={[]}
+                onPickFiles={() => {}}
+                onRemoveAttachment={() => {}}
+                agentMode={draftThreadAgentMode}
+                onAgentModeChange={setDraftThreadAgentMode}
+                planMode={draftThreadAgentMode ? draftThreadPlanMode : false}
+                onPlanModeChange={setDraftThreadPlanMode}
+                autonomy={autonomy}
+                onAutonomyChange={(mode) => {
+                  void autonomy.setMode(mode);
+                }}
+                selectedModel={providers.selectedModel}
+                models={providerModels}
+                onSelectModel={selectModel}
+                connectionGroups={connectionGroups}
+                selectedConnectionId={providers.selectedProvider}
+                onSelectConnectionModel={selectConnectionModel}
+                selectedCapabilities={providers.selectedCapabilities}
+                capabilitiesByKey={capabilitiesByKey}
+                selectedEffort={providers.selectedEffort}
+                onSelectEffort={selectEffort}
+                modelError={modelError}
+                ready={Boolean(
+                  providers.selectedProvider && providers.selectedModel
+                )}
+                onOpenSettings={openDefaultSettings}
+                conversationId={null}
+                contextRevision="draft"
+                liveRunId={null}
+                onStop={() => {}}
+                workspace={workspace}
+                autoFocusField
+              />
             </div>
           </div>
         </section>
@@ -993,27 +1000,20 @@ function AppShell() {
 
   return (
     <SnackbarProvider>
-      <div className="nex-app">
+      <div className={"nex-app" + (!showOverlays ? " has-dock" : "")}>
         <a className="nex-skip-link" href="#nex-main-content">
           {t("app.skipLink")}
         </a>
-        {/* The Dock is the shell's navigation, and every overlay (Settings,
-          VCS, Tasks, …) is a full-bleed surface that owns the whole window:
-          the rail used to paint on top of the Settings navigation and clip
-          its labels. While an overlay is up it is the only navigation, and
-          each one carries its own way back ("Back to conversations", close). */}
         {!showOverlays && (
           <NavigationProvider value={navigation}>
             <Dock
               onNew={handleNewConversation}
               onPanelToggle={handlePanelToggle}
               activePanel={dockPanel}
+              attentionCount={dockAttentionCount}
             />
           </NavigationProvider>
         )}
-        {/* Dock panels (D-06). They sit beside the rail, above the stage, and
-          never move it: the thread and the composer keep their geometry while
-          one is open. Settings is the exception — it is the 720 px modal. */}
         {!showOverlays && dockPanel === "sessions" && (
           <DockPanel
             id="sessions"
@@ -1028,6 +1028,7 @@ function AppShell() {
               conversations={conversations}
               loading={loading}
               activeId={tabs.activeId}
+              liveStatuses={liveStatuses}
               busy={working}
               onOpen={handleSelect}
               onExport={setExportTargetId}
@@ -1035,21 +1036,6 @@ function AppShell() {
               onArchive={archive}
               onRestore={restore}
               onDelete={remove}
-            />
-          </DockPanel>
-        )}
-        {!showOverlays && dockPanel === "activity" && (
-          <DockPanel
-            id="activity"
-            title={t("dock.activity")}
-            onClose={closeDockPanel}
-          >
-            <ActivityPanel
-              onOpenTasks={() => {
-                setDockPanel(null);
-                router.openTasks();
-              }}
-              onOpenConversation={handleSelect}
             />
           </DockPanel>
         )}

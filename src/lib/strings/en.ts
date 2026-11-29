@@ -105,6 +105,9 @@ export const en = {
   "dock.sessionsDeleteBody":
     "Delete “{title}” permanently? This cannot be undone.",
   "dock.sessionsDeleteConfirm": "Delete",
+  "dock.sessionsApproval": "Approval",
+  "dock.sessionsRunning": "Running",
+  "dock.sessionsNeedsYou": "Sessions, {count} needs you",
   "dock.activityEmpty": "Nothing running",
   "dock.activityEmptyText":
     "Queued agent tasks and their progress appear here while they run.",
@@ -194,6 +197,9 @@ export const en = {
   "tabs.list": "Open conversations",
   "tabs.inSplitSuffix": " (open in split pane)",
   "tabs.archivedSuffix": " (archived)",
+  "tabs.runningSuffix": " (running)",
+  "tabs.approvalSuffix": " (needs approval)",
+  "tabs.unreadSuffix": " (completed)",
   "tabs.closeTab": "Close {title}",
   "tabs.splitTitle": "Show a second conversation beside this one (Alt+S)",
   "tabs.newTitle": "New conversation",

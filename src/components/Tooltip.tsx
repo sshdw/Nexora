@@ -27,7 +27,7 @@ export interface TooltipProps {
   /** Render the bubble in a body portal (for scroll containers). */
   portal?: boolean;
   /** Side relative to the trigger (defaults to "bottom"). */
-  side?: "top" | "bottom";
+  side?: "top" | "bottom" | "right";
   /** Horizontal alignment in inline mode (defaults to "center"). */
   align?: "center" | "start" | "end";
 }
@@ -63,10 +63,17 @@ export default function Tooltip({
     if (anchor === null) return;
     const rect = anchor.getBoundingClientRect();
     setInstant(immediate);
-    setPosition({
-      top: side === "top" ? rect.top - 8 : rect.bottom + 6,
-      left: rect.right,
-    });
+    if (side === "right") {
+      setPosition({
+        top: rect.top + rect.height / 2,
+        left: rect.right + 8,
+      });
+    } else {
+      setPosition({
+        top: side === "top" ? rect.top - 8 : rect.bottom + 6,
+        left: rect.right,
+      });
+    }
     lastTooltipActiveAt = Date.now();
   };
 
@@ -97,15 +104,19 @@ export default function Tooltip({
 
   if (!portal) {
     const sideClass =
-      side === "top"
-        ? "bottom-full mb-2 origin-bottom"
-        : "top-full mt-1.5 origin-top";
+      side === "right"
+        ? "left-full top-1/2 -translate-y-1/2 ml-2 origin-left"
+        : side === "top"
+          ? "bottom-full mb-2 origin-bottom"
+          : "top-full mt-1.5 origin-top";
     const alignClass =
-      align === "start"
-        ? "left-0"
-        : align === "end"
-          ? "right-0"
-          : "left-1/2 -translate-x-1/2";
+      side === "right"
+        ? ""
+        : align === "start"
+          ? "left-0"
+          : align === "end"
+            ? "right-0"
+            : "left-1/2 -translate-x-1/2";
     return (
       <span className="nex-tooltip-wrap group/tooltip relative inline-flex">
         {children}
@@ -143,8 +154,12 @@ export default function Tooltip({
           data-instant={instant ? "true" : undefined}
           data-state={position === null ? "closed" : "open"}
           className={cn(
-            "nex-tooltip-portal-bubble pointer-events-none fixed z-[var(--nex-sys-z-tooltip)] -translate-x-full",
-            side === "top" ? "-translate-y-full origin-bottom" : "origin-top",
+            "nex-tooltip-portal-bubble pointer-events-none fixed z-[var(--nex-sys-z-tooltip)]",
+            side === "right"
+              ? "-translate-y-1/2 origin-left"
+              : side === "top"
+                ? "-translate-x-full -translate-y-full origin-bottom"
+                : "-translate-x-full origin-top",
             "rounded-md border border-border bg-popover px-2 py-1 text-xs whitespace-nowrap text-popover-foreground shadow-[var(--nex-sys-elevation-level1)]",
             position === null ? "hidden" : "block"
           )}

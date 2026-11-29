@@ -201,9 +201,11 @@ describe("dock panel — floating material", () => {
     expect(panel).toMatch(/box-shadow:\s*var\(--nex-sys-elevation-level1\)/);
   });
 
-  it("pins the close button to the trailing edge regardless of the meta slot", () => {
-    // "Sessions ×" sat at the left because the old `title + close` adjacent
-    // selector never matched once the meta element sat between them.
+  it("pins the close button wrapper to the trailing edge regardless of the meta slot", () => {
+    const { container } = renderPanel();
+    const head = container.querySelector(".nex-dock-panel-head");
+    const closeWrap = head?.lastElementChild;
+    expect(closeWrap).toHaveClass("nex-dock-panel-close");
     const close = rule(".nex-dock-panel-close");
     expect(close).toMatch(/margin-inline-start:\s*auto/);
     expect(readRepoFile("src/styles/dockPanels.css")).not.toMatch(

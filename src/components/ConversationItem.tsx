@@ -159,11 +159,7 @@ function ConversationItem({
           </time>
         }
       >
-        <span
-          className="truncate"
-          title={conversation.title}
-          aria-hidden="true"
-        >
+        <span className="truncate" aria-hidden="true">
           {conversation.title}
         </span>
       </RailItem>
@@ -181,6 +177,8 @@ function ConversationItem({
         >
           <IconButton
             size="md"
+            tooltipPortal
+            tooltipSide="top"
             label={t("list.actionExport")}
             onClick={() => onExport(conversation.id)}
             disabled={busy}
@@ -189,6 +187,8 @@ function ConversationItem({
           </IconButton>
           <IconButton
             size="md"
+            tooltipPortal
+            tooltipSide="top"
             label={t("list.actionRename")}
             onClick={beginRename}
             disabled={busy}
@@ -198,6 +198,8 @@ function ConversationItem({
           {archived ? (
             <IconButton
               size="md"
+              tooltipPortal
+              tooltipSide="top"
               label={t("list.actionRestore")}
               onClick={() => {
                 void onRestore(conversation.id);
@@ -209,6 +211,8 @@ function ConversationItem({
           ) : (
             <IconButton
               size="md"
+              tooltipPortal
+              tooltipSide="top"
               label={t("list.actionArchive")}
               onClick={() => {
                 void (async () => {
@@ -245,6 +249,8 @@ function ConversationItem({
           )}
           <IconButton
             size="md"
+            tooltipPortal
+            tooltipSide="top"
             danger
             label={t("list.actionDelete")}
             onClick={() => onDelete(conversation.id)}

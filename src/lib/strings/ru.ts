@@ -106,6 +106,9 @@ export const ru: Record<StringKey, string> = {
   "dock.sessionsDeleteBody":
     "Удалить «{title}» навсегда? Это действие нельзя отменить.",
   "dock.sessionsDeleteConfirm": "Удалить",
+  "dock.sessionsApproval": "Одобрение",
+  "dock.sessionsRunning": "Выполняется",
+  "dock.sessionsNeedsYou": "Сессии, требует внимания: {count}",
   "dock.activityEmpty": "Ничего не выполняется",
   "dock.activityEmptyText":
     "Задачи агента и их прогресс появятся здесь, пока они выполняются.",
@@ -185,6 +188,9 @@ export const ru: Record<StringKey, string> = {
   "tabs.list": "Открытые разговоры",
   "tabs.inSplitSuffix": " (открыт в сплит-панели)",
   "tabs.archivedSuffix": " (в архиве)",
+  "tabs.runningSuffix": " (выполняется)",
+  "tabs.approvalSuffix": " (требует одобрения)",
+  "tabs.unreadSuffix": " (завершено)",
   "tabs.closeTab": "Закрыть «{title}»",
   "tabs.splitTitle": "Показать второй разговор рядом (Alt+S)",
   "tabs.newTitle": "Новый разговор",

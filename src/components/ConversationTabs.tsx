@@ -1,20 +1,27 @@
-//! Permanent compact session strip. Stage5 PR5A supersedes D-04's
-//! two-tabs-only strip: identity, switching and close stay here at every
-//! session count, with exactly one trailing Split control. Overflow and
-//! automatic keyboard activation stay scoped to the tablist. Workspace
-//! selection belongs to Composer; export belongs to Sessions and palette.
+//! Permanent 40px top tab strip — Stage 13 (`UI-PR 2`).
+//!
+//! Renders open session tabs with `0ms` instant switching, `2px` bottom
+//! `--tick` on the active tab, live lifecycle indicators (running monochrome
+//! `Spinner`, pending approval `--state-warn` dot, completed unread dot on
+//! background tabs), and aligned trailing `[Split]` + `[Terminal]` controls.
+//! Uses custom Portal `<Tooltip>` (zero native HTML `title=` tooltips).
 
 import { useEffect, useRef } from "react";
 
+import type { SessionLiveStatus } from "../lib/useLiveSessionStatuses";
+import { useStrings } from "../lib/useLocale";
 import Button from "./Button";
 import IconButton from "./IconButton";
-import { useStrings } from "../lib/useLocale";
+import Tooltip from "./Tooltip";
+import { Spinner } from "./ui/spinner";
 import { CloseIcon, TerminalIcon } from "./icons";
 
 export interface TabEntry {
   id: number;
   title: string;
   archived: boolean;
+  /** Live execution / completion state for this conversation tab. */
+  liveStatus?: SessionLiveStatus | null;
 }
 
 export interface ConversationTabsProps {
@@ -43,10 +50,6 @@ export default function ConversationTabs({
   const { t } = useStrings();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  // Keep the active tab visible inside the overflowing strip (instant,
-  // nearest-edge scroll — no smooth panning on calm chrome). Depends on a
-  // joined-id signature, not the `tabs` array: App rebuilds that array every
-  // render, and array identity would re-scroll on every render.
   const tabIdentity = tabs.map((tab) => tab.id).join(",");
   useEffect(() => {
     const ids = tabIdentity.length === 0 ? [] : tabIdentity.split(",");
@@ -67,8 +70,7 @@ export default function ConversationTabs({
     if (tab && tab.id !== activeId) onActivate(tab.id);
   };
 
-  // shortcut:tabstrip.move / shortcut:tabstrip.edges — scoped keys stay
-  // inline (the focused tab IS the scope; see lib/shortcuts.ts).
+  // shortcut:tabstrip.move / shortcut:tabstrip.edges — scoped keys stay inline.
   const handleTabKeyDown = (
     event: React.KeyboardEvent<HTMLButtonElement>,
     index: number
@@ -105,11 +107,17 @@ export default function ConversationTabs({
         {tabs.map((tab, index) => {
           const selected = tab.id === activeId;
           const inSplit = tab.id === splitId;
+          const status = tab.liveStatus ?? null;
+          const showUnread = status === "unread" && !selected;
+          const statusSuffix =
+            status === "running"
+              ? t("tabs.runningSuffix")
+              : status === "approval"
+                ? t("tabs.approvalSuffix")
+                : showUnread
+                  ? t("tabs.unreadSuffix")
+                  : "";
           return (
-            // Nav-style tabs: each tab is an independent button and panes are
-            // plain title-labelled sections, not tabpanel-wired — so the
-            // layout wrapper is presentational and the tablist owns the tab
-            // buttons directly (owned-element relationship intact).
             <div
               key={tab.id}
               role="presentation"
@@ -126,21 +134,32 @@ export default function ConversationTabs({
                 aria-selected={selected}
                 aria-label={
                   tab.title +
+                  statusSuffix +
                   (inSplit ? t("tabs.inSplitSuffix") : "") +
                   (tab.archived ? t("tabs.archivedSuffix") : "")
                 }
-                title={tab.title}
                 tabIndex={selected ? undefined : -1}
                 className="nex-tab-label"
                 onClick={() => onActivate(tab.id)}
                 onKeyDown={(event) => handleTabKeyDown(event, index)}
               >
+                {status === "running" ? (
+                  <Spinner
+                    className="nex-tab-status-spinner"
+                    aria-hidden="true"
+                  />
+                ) : status === "approval" ? (
+                  <span
+                    className="nex-tab-status-dot is-approval"
+                    aria-hidden="true"
+                  />
+                ) : showUnread ? (
+                  <span
+                    className="nex-tab-status-dot is-unread"
+                    aria-hidden="true"
+                  />
+                ) : null}
                 <span className="nex-tab-text">{tab.title}</span>
-                {/* Split annotation: a quiet count badge, NOT a second
-                    selection signal. It says which pane a tab is shown
-                    in; the tick under the row says which is primary.
-                    (`is-split` used to ride the wrapper with no rule
-                    anywhere — the badge is the whole of it.) */}
                 {inSplit && (
                   <span className="nex-tab-split-mark" aria-hidden="true">
                     2
@@ -149,6 +168,7 @@ export default function ConversationTabs({
               </button>
               <IconButton
                 size="sm"
+                tooltipPortal
                 label={t("tabs.closeTab", { title: tab.title })}
                 className="nex-tab-close"
                 onClick={() => onClose(tab.id)}
@@ -160,31 +180,33 @@ export default function ConversationTabs({
         })}
       </div>
       <div className="nex-tabstrip-actions">
-        {onToggleTerminal && (
+        <Tooltip label={t("tabs.splitTitle")} portal side="bottom">
           <Button
             variant="quiet"
             size="sm"
-            onClick={onToggleTerminal}
-            aria-pressed={terminalOpen}
-            title={t("term.title")}
+            onClick={onToggleSplit}
+            aria-pressed={splitOpen}
+            disabled={
+              !splitOpen &&
+              (activeId === null || !tabs.some((tab) => tab.id !== activeId))
+            }
           >
-            <TerminalIcon size={16} />
-            {t("term.toggleLabel")}
+            {splitOpen ? t("app.splitClose") : t("app.split")}
           </Button>
+        </Tooltip>
+        {onToggleTerminal && (
+          <Tooltip label={t("term.title")} portal side="bottom">
+            <Button
+              variant="quiet"
+              size="sm"
+              onClick={onToggleTerminal}
+              aria-pressed={terminalOpen}
+            >
+              <TerminalIcon size={16} />
+              {t("term.toggleLabel")}
+            </Button>
+          </Tooltip>
         )}
-        <Button
-          variant="quiet"
-          size="sm"
-          onClick={onToggleSplit}
-          aria-pressed={splitOpen}
-          disabled={
-            !splitOpen &&
-            (activeId === null || !tabs.some((tab) => tab.id !== activeId))
-          }
-          title={t("tabs.splitTitle")}
-        >
-          {splitOpen ? t("app.splitClose") : t("app.split")}
-        </Button>
       </div>
     </div>
   );

@@ -22,6 +22,8 @@ export interface IconButtonProps extends Omit<
   danger?: boolean;
   /** Portal the tooltip to `document.body` (use inside scroll containers). */
   tooltipPortal?: boolean;
+  /** Preferred side for the custom tooltip bubble. */
+  tooltipSide?: "top" | "bottom" | "right";
   children: ReactNode;
 }
 
@@ -32,6 +34,7 @@ export default function IconButton({
   size = "md",
   danger = false,
   tooltipPortal = false,
+  tooltipSide = "bottom",
   className = "",
   children,
   type = "button",
@@ -44,7 +47,7 @@ export default function IconButton({
     .filter(Boolean)
     .join(" ");
   return (
-    <Tooltip label={label} portal={tooltipPortal}>
+    <Tooltip label={label} portal={tooltipPortal} side={tooltipSide}>
       <Button
         type={type}
         variant="ghost"

@@ -29,7 +29,7 @@ import ErrorBoundary from "./ErrorBoundary";
 import IconButton from "./IconButton";
 import { CloseIcon } from "./icons";
 
-export type DockPanelId = "sessions" | "activity" | "settings";
+export type DockPanelId = "sessions" | "settings";
 
 export interface DockPanelProps {
   /** Which destination this panel belongs to (drives ids + focus return). */
@@ -128,14 +128,17 @@ export default function DockPanel({
         {meta !== undefined && (
           <span className="nex-dock-panel-meta">{meta}</span>
         )}
-        <IconButton
-          label={t("common.close")}
-          size="sm"
-          className="nex-dock-panel-close"
-          onClick={onClose}
-        >
-          <CloseIcon />
-        </IconButton>
+        <div className="nex-dock-panel-close">
+          <IconButton
+            label={t("common.close")}
+            size="sm"
+            tooltipPortal
+            tooltipSide="bottom"
+            onClick={onClose}
+          >
+            <CloseIcon />
+          </IconButton>
+        </div>
       </header>
       <div className="nex-dock-panel-body">
         {/* ADD-05: one panel crashing degrades to the boundary strip inside

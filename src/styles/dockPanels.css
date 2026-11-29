@@ -1,65 +1,59 @@
 /* ============================================================
-   Dock panels — the overlay surface behind every Dock destination
-   (D-06 / §6.2 / R4-01).
+   Dock panels — Stage 13 (`#29`, `#33`)
 
-   One card, three occupants (Sessions / Workspace / Activity). The
-   rail is edge-attached, so the card anchors to the rail's right
-   edge one spacing step away and centres with it: the pair reads as
-   one object, and neither the thread nor the composer moves while it
-   is open (D-06 forbids the shift).
-
-   Surfaces: the popover tier, because this IS a floating layer — the
-   same material and border as every composer popover, so one layer
-   reads as one material. No blur, no glass (D-09), no permanent glow.
+   Overlay drawer anchored beside the 52px full-height left rail
+   (`left: calc(var(--dock-width) + var(--space-xs))`). Never
+   reflows the thread or composer. Uses Stage 13 monochrome
+   tokens exclusively (no raw hex, no raw ms literals).
    ============================================================ */
 
 .nex-dock-panel {
   position: fixed;
-  left: calc(var(--dock-width) + var(--space-sm));
-  top: 50%;
-  width: 300px;
-  max-height: min(440px, calc(100vh - 2 * var(--space-2xl)));
+  left: calc(var(--dock-width) + var(--space-xs));
+  top: calc(var(--chrome-height) + var(--space-xs));
+  width: var(--sessions-panel-width);
+  max-height: calc(100vh - var(--chrome-height) - var(--space-md));
   display: flex;
   flex-direction: column;
   background: var(--popover);
   border: 1px solid var(--border);
-  border-radius: var(--shape-medium);
+  border-radius: var(--radius-lg);
   box-shadow: var(--nex-sys-elevation-level1);
   z-index: var(--nex-sys-z-popover);
   overflow: hidden;
-  transform: translateY(-50%);
-  animation: nex-dock-panel-in var(--nex-sys-motion-duration-short3, 150ms)
-    var(--nex-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)) both;
+  transform-origin: left center;
+  animation: nex-dock-panel-in var(--nex-sys-motion-panel-enter-duration)
+    var(--ease-out) both;
 }
 
 @keyframes nex-dock-panel-in {
   from {
     opacity: 0;
-    transform: translateY(-50%) translateX(-4px);
+    transform: translateX(-8px) scale(0.98);
   }
   to {
     opacity: 1;
-    transform: translateY(-50%) translateX(0);
+    transform: translateX(0) scale(1);
   }
 }
 
-/* ---- Header: title, quiet count, close ---- */
+/* ---- Header: title, quiet count, close flush right (#29) ---- */
 .nex-dock-panel-head {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
   flex: none;
-  min-height: 40px;
+  min-height: var(--chrome-height);
   padding: 0 var(--space-xs) 0 var(--space-md);
-  border-bottom: 1px solid var(--color-outline-variant);
+  border-bottom: 1px solid var(--border);
 }
 
 .nex-dock-panel-title {
   flex: 0 1 auto;
   min-width: 0;
   font-size: var(--type-size-body-small);
-  font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface);
+  font-weight: var(--type-weight-semibold);
+  color: var(--foreground);
   margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -70,20 +64,20 @@
   flex: 1 1 auto;
   min-width: 0;
   font-size: var(--type-size-label-medium);
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
   text-align: end;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* The close button owns the trailing edge whether or not a meta slot sits
-   between it and the title. The old `title + close` adjacent selector
-   missed whenever `meta` was present, leaving "Sessions ×" at the left
-   with the panel's free space to its right. */
+/* Direct flex child wrapper around the close IconButton so margin-inline-start
+   always pins `×` flush right regardless of Tooltip's inner span (#29). */
 .nex-dock-panel-close {
   flex: none;
   margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
 }
 
 /* ---- Body ---- */
@@ -92,24 +86,25 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: var(--space-xs);
+  padding: var(--space-1-5);
 }
 
 .nex-dock-panel-group {
   margin: var(--space-xs) var(--space-xs) var(--space-xxs);
   font-size: var(--type-size-label-medium);
-  color: var(--color-on-surface-variant);
+  font-weight: var(--type-weight-medium);
+  color: var(--text-3);
 }
 
 .nex-dock-panel-note {
   margin: var(--space-xs);
   font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
   line-height: var(--type-line-height-normal);
 }
 
 .nex-dock-panel-note.is-error {
-  color: var(--color-error);
+  color: var(--state-err);
 }
 
 .nex-dock-panel-footer {
@@ -118,43 +113,35 @@
   justify-content: flex-end;
   padding-top: var(--space-xs);
   margin-top: var(--space-xs);
-  border-top: 1px solid var(--color-outline-variant);
+  border-top: 1px solid var(--border);
 }
 
-/* ---- Row list (shared by Sessions, Workspace recents, Activity) ----
-   Rows are the whole surface of the panel, so they carry the panel's
-   only interactive states: hover, focus-visible, and "this is the
-   conversation you are in" — a tone step plus a 2 px tick, never hue
-   (D-08). */
+/* ---- Row list ---- */
 .nex-sessions-list {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--space-xxxs);
 }
 
 .nex-sessions-row {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--space-xxxs);
   width: 100%;
-  padding: var(--space-xs) var(--space-sm);
-  border-radius: var(--shape-extra-small);
-  color: var(--color-on-surface);
+  padding: var(--space-1-5) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
   text-align: start;
+  transition: background-color var(--motion-duration-hover) var(--ease-hover);
 }
 
-/* Row states are OPAQUE tone steps, not the translucent `--state-*`
-   overlays: the action group (below) paints its own plate over the
-   row's trailing edge, and a translucent plate stacked on a
-   translucent row would composite twice and read as a smudge. Opaque
-   tokens let the plate match the row exactly in every state. */
 .nex-sessions-row:hover {
-  background: var(--color-surface-container-high);
+  background: var(--bg-surface-2);
 }
 
 .nex-sessions-row:active {
-  background: var(--color-surface-container-highest);
+  background: var(--bg-elevated);
 }
 
 .nex-sessions-row:focus-visible {
@@ -163,25 +150,28 @@
 }
 
 .nex-sessions-row.is-current {
-  background: var(--color-surface-container-highest);
+  background: var(--bg-elevated);
+  padding-inline-start: var(--space-sm);
 }
 
 .nex-sessions-row.is-current:hover {
-  background: var(--color-surface-container-highest);
+  background: var(--bg-elevated);
 }
 
+/* Unclipped 2px × 16px left `--tick` inset at `left: 4px` inside `12px` left
+   padding so the row's border-radius never slices the ends (#29). */
 .nex-sessions-row.is-current::before {
   content: "";
   position: absolute;
-  inset-block: var(--space-xs);
-  inset-inline-start: 0;
-  width: 2px;
-  border-radius: var(--shape-full);
+  top: 50%;
+  inset-inline-start: var(--space-xxs);
+  width: var(--space-xxxs);
+  height: var(--space-md);
+  transform: translateY(-50%);
+  border-radius: var(--radius-full);
   background: var(--tick);
 }
 
-/* A task without a conversation has nothing to open: it is a statement,
-   so it must not look pressable. */
 .nex-sessions-row.is-static {
   cursor: default;
 }
@@ -190,10 +180,19 @@
   background: transparent;
 }
 
+.nex-sessions-row-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
 .nex-sessions-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: var(--type-size-body-small);
   font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface);
+  color: var(--foreground);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -202,13 +201,45 @@
 .nex-sessions-row-meta {
   display: flex;
   align-items: center;
-  gap: var(--space-xxs);
+  gap: var(--space-xs);
   font-size: var(--type-size-label-medium);
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
   min-width: 0;
 }
 
-/* ---- Sessions ---- */
+.nex-sessions-status-spinner {
+  flex-shrink: 0;
+  width: var(--space-sm);
+  height: var(--space-sm);
+  color: var(--foreground);
+}
+
+.nex-sessions-status-dot {
+  flex-shrink: 0;
+  width: var(--space-1-5);
+  height: var(--space-1-5);
+  border-radius: var(--radius-full);
+}
+
+.nex-sessions-status-dot.is-approval {
+  background: var(--state-warn);
+}
+
+.nex-sessions-status-badge {
+  font-size: var(--type-size-label-small);
+  font-weight: var(--type-weight-medium);
+}
+
+.nex-sessions-status-badge.is-approval {
+  color: var(--state-warn);
+}
+
+.nex-sessions-status-badge.is-running {
+  color: var(--muted-foreground);
+}
+
+/* ---- Sessions search: inline-flex 32px field so magnifier is pixel-centered (#29) ---- */
 .nex-sessions {
   position: relative;
   display: flex;
@@ -218,50 +249,54 @@
 }
 
 .nex-sessions-search {
-  position: relative;
   flex: none;
-  padding: 0 var(--space-xs) var(--space-xs);
+  padding: var(--space-xxs) var(--space-xxs) var(--space-xs);
+}
+
+.nex-sessions-search-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: var(--control-h-std);
+  padding-inline: var(--space-sm);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  transition: border-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+.nex-sessions-search-field:focus-within {
+  border-color: var(--ring);
 }
 
 .nex-sessions-search-icon {
-  position: absolute;
-  left: calc(var(--space-xs) + 8px);
-  top: 50%;
-  transform: translateY(-50%);
-  width: 14px;
-  height: 14px;
-  color: var(--color-on-surface-variant);
+  flex-shrink: 0;
+  width: var(--space-sm);
+  height: var(--space-sm);
+  color: var(--text-3);
   pointer-events: none;
 }
 
 .nex-sessions-search-input {
-  width: 100%;
-  height: 30px;
-  padding: 0 var(--space-xs) 0 28px;
-  border-radius: var(--shape-extra-small);
-  border: 1px solid var(--color-outline-variant);
-  background: var(--color-surface-canvas);
-  color: var(--color-on-surface);
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
   font-family: inherit;
   font-size: var(--type-size-body-small);
+  outline: none;
 }
 
 .nex-sessions-search-input::placeholder {
-  color: var(--color-on-surface-variant);
+  color: var(--text-3);
 }
 
-/* `type="search"` is the right semantics, but the UA's own clear button is
-   a blue glyph — the one chromatic thing the monochrome chrome would inherit
-   from the platform. The field is filtered by typing, and Escape/select-all
-   still clear it. */
 .nex-sessions-search-input::-webkit-search-cancel-button {
   -webkit-appearance: none;
   appearance: none;
-}
-
-.nex-sessions-search-input:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
 }
 
 .nex-sessions-scroll {
@@ -273,17 +308,7 @@
   padding-block-end: var(--space-xl);
 }
 
-/* The Sessions list is taller than the panel: the last 24 px dissolve so a
-   half-row reads as "more below", and the padding above reserves matching
-   room so the last row can scroll clear of the fade. The ramp is an alpha
-   mask on the scroller, not the old painted overlay: the theme bans gradient
-   paint, and a mask paints nothing — it only erases, and adding no element,
-   it never intercepts a pointer. Scoped past the shared rule: the Activity
-   scroller uses the same class but never carried the fade. */
 .nex-sessions .nex-sessions-scroll {
-  /* Stops are alpha-only (match-source masks read the alpha channel), so the
-     achromatic keywords carry no theme colour and the height is the space
-     token. The -webkit- alias keeps older WebView2 builds fading. */
   -webkit-mask-image: linear-gradient(
     to bottom,
     black calc(100% - var(--space-xl)),
@@ -296,21 +321,7 @@
   );
 }
 
-/* ---- Session row actions (R6-06) ----
-   The row is a button and the actions are a SIBLING group pinned to
-   the item's trailing edge: buttons cannot nest, and keeping them
-   apart means the row's press target is never confused with
-   archive/delete. The group OVERLAYS the row (absolute, so the title
-   never reflows while the pointer moves down the list) and paints the
-   row's own tone as a plate, because the four glyph buttons are ghost
-   at rest — without it the title would run under them.
-
-   Reveal is `opacity` + `pointer-events`, never `display` or
-   `visibility`: a visibility-hidden subtree is not focusable, which
-   is exactly how the old pointer-only reveal lost the actions for
-   keyboard users. Every button stays in the tab order, focusing one
-   reveals the group (`:focus-within`), and Tab from a row lands in
-   its own actions. */
+/* ---- Session row actions: solid `--bg-surface-2` plate so text never bleeds through (#29) ---- */
 .nex-sessions-item {
   position: relative;
 }
@@ -321,32 +332,25 @@
   inset-inline-end: var(--space-xxs);
   transform: translateY(-50%);
   padding-inline-start: var(--space-xxs);
-  border-radius: var(--shape-extra-small);
-  background: var(--popover);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
   opacity: 0;
   pointer-events: none;
   transition:
-    opacity var(--nex-sys-motion-duration-fast)
-      var(--nex-sys-motion-easing-standard),
-    background-color var(--nex-sys-motion-duration-fast)
-      var(--nex-sys-motion-easing-standard);
+    opacity var(--motion-duration-hover) var(--ease-hover),
+    background-color var(--motion-duration-hover) var(--ease-hover);
 }
 
-/* Four compact buttons at zero gap overlay the trailing row edge. The glyphs themselves are
-   the separation — M3IconButton's hit area is already padded. */
 .nex-sessions-actions {
   gap: 0;
 }
 
-/* Plate tone follows the row it sits on. Order matters: the hover rule
-   comes after the resting tone and the current-row rule after that, so
-   a current row that is also hovered keeps the selected step. */
 .nex-sessions-item:hover .nex-sessions-row-actions {
-  background: var(--color-surface-container-high);
+  background: var(--bg-surface-2);
 }
 
 .nex-sessions-item:has(.nex-sessions-row.is-current) .nex-sessions-row-actions {
-  background: var(--color-surface-container-highest);
+  background: var(--bg-elevated);
 }
 
 .nex-sessions-item:hover .nex-sessions-row-actions,
@@ -355,22 +359,19 @@
   pointer-events: auto;
 }
 
-/* Rename replaces the row in place: the input is the same height as
-   the two-line row it replaces, so the list does not jump when a title
-   is edited. The row steps to the nested tone while it is editable —
-   the one state where the row is an input, not a destination. */
+/* Inline rename */
 .nex-sessions-row.is-renaming {
-  background: var(--color-surface-container-low);
+  background: var(--bg-surface-1);
 }
 
 .nex-sessions-rename-input {
   width: 100%;
-  height: 28px;
+  height: var(--control-h-compact);
   padding: 0 var(--space-xs);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--shape-extra-small);
-  background: var(--color-surface-canvas);
-  color: var(--color-on-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--foreground);
   font-family: inherit;
   font-size: var(--type-size-body-small);
   font-weight: var(--type-weight-medium);
@@ -381,23 +382,17 @@
   outline-offset: 1px;
 }
 
-/* ---- Workspace ----
-   The Workspace panel and its destination were deleted in R6-03: the
-   composer's context row owns choosing a folder now. One class stayed
-   because another surface shares it — ActivityPanel renders its empty-state
-   line with `.nex-workspace-name` (a pre-existing cross-use, not a
-   leftover of this panel). */
+/* Shared helper kept for ActivityPanel tests */
 .nex-workspace-name {
   margin: 0;
   font-size: var(--type-size-body-large);
   font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface);
+  color: var(--foreground);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* ---- Activity ---- */
 .nex-activity-panel {
   display: flex;
   flex-direction: column;
@@ -409,22 +404,20 @@
   font-weight: var(--type-weight-medium);
 }
 
-/* Status words carry their own text, so the tone is reinforcement, not
-   the signal (D-08: colour is never the only cue). */
 .nex-activity-status.is-running {
-  color: var(--color-on-surface);
+  color: var(--foreground);
 }
 
 .nex-activity-status.is-completed {
-  color: var(--color-success);
+  color: var(--state-ok);
 }
 
 .nex-activity-status.is-failed {
-  color: var(--color-error);
+  color: var(--state-err);
 }
 
 .nex-activity-meta {
   margin-inline-start: auto;
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
