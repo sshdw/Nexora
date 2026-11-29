@@ -220,3 +220,19 @@ describe("ModalShell — sheet variant", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 });
+
+describe("ModalShell — Stage 13 scrim & reduced motion", () => {
+  it("renders blurred scrim backdrop and modal card data-state hooks", () => {
+    render(
+      <ModalShell title="Settings" onClose={() => {}}>
+        <button type="button">Close</button>
+      </ModalShell>
+    );
+    const backdrop = screen.getByRole("presentation");
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    expect(backdrop.className).toContain("nex-modal-backdrop");
+    expect(backdrop).toHaveAttribute("data-state", "open");
+    expect(dialog.className).toContain("nex-modal-card");
+    expect(dialog).toHaveAttribute("data-state", "open");
+  });
+});

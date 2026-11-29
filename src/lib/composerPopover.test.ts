@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   COMPOSER_POPOVER_GAP,
+  composerPopoverPlacement,
   popoverMaxHeightFromCard,
   popoverOffsetFromCard,
 } from "./composerPopover";
@@ -52,5 +53,40 @@ describe("composer popover — height cap", () => {
     expect(popoverMaxHeightFromCard(4, 0)).toBe(0);
     expect(popoverMaxHeightFromCard(Number.NaN, 56)).toBe(0);
     expect(popoverMaxHeightFromCard(379, Number.NaN)).toBe(0);
+  });
+});
+
+describe("composer popover — placement flip", () => {
+  it("opens above the card when top space is >= 180px", () => {
+    const placement = composerPopoverPlacement({
+      triggerTop: 447,
+      triggerBottom: 475,
+      cardTop: 379,
+      cardBottom: 491,
+      headerBottom: 56,
+      viewportHeight: 800,
+    });
+    expect(placement).toEqual({
+      side: "top",
+      sideOffset: 76,
+      maxHeight: 307,
+    });
+  });
+
+  it("flips below the card when top space is < 180px (empty-state composer near header)", () => {
+    // Captured empty-state geometry: cardTop=77, headerBottom=40 -> 37px top space.
+    const placement = composerPopoverPlacement({
+      triggerTop: 144,
+      triggerBottom: 172,
+      cardTop: 77,
+      cardBottom: 184,
+      headerBottom: 40,
+      viewportHeight: 900,
+    });
+    expect(placement).toEqual({
+      side: "bottom",
+      sideOffset: 20, // cardBottom(184) - triggerBottom(172) + gap(8)
+      maxHeight: 700, // viewportHeight(900) - cardBottom(184) - 16
+    });
   });
 });

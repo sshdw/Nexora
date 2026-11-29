@@ -314,7 +314,7 @@ export default function ModelPicker({
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        side="top"
+        side={layout.side}
         sideOffset={layout.sideOffset}
         collisionPadding={8}
         className="nex-composer-model-menu"

@@ -20,7 +20,6 @@ import {
   type Oklch,
 } from "./test/color";
 import { readRepoFile } from "./test/readRepoFile";
-import { PARITY_CASES } from "./test/parityMap";
 
 import { Button } from "./components/ui/button";
 
@@ -57,9 +56,10 @@ const componentSources: Record<string, string> = {
   input: readRepoFile("src/components/ui/input.tsx"),
   textarea: readRepoFile("src/components/ui/textarea.tsx"),
   nativeSelect: readRepoFile("src/components/ui/native-select.tsx"),
+  popover: readRepoFile("src/components/ui/popover.tsx"),
   spinner: readRepoFile("src/components/ui/spinner.tsx"),
-  // #230 Phase 1: the sidebar conversation list's loading placeholder.
   skeleton: readRepoFile("src/components/ui/skeleton.tsx"),
+  switch: readRepoFile("src/components/ui/switch.tsx"),
 };
 
 /**
@@ -218,19 +218,29 @@ const externalVars = new Map<string, string>([
  */
 const NON_COLOUR_VARS = new Set([
   "--radius",
+  "--radius-xs",
+  "--radius-sm",
+  "--radius-md",
+  "--radius-lg",
+  "--radius-xl",
+  "--radius-full",
   "--font-sans",
   "--font-mono",
   "--chrome-height",
-  /* The edge Dock rail width (plan §5.2). A length, theme-independent:
-     Dock.tsx sizes itself from it and the conversation stage reserves it,
-     so it needs the same exemption from the okLCH sweep. */
+  "--pane-header-height",
   "--dock-width",
-  /* #230 Phase 6: the legacy-format tokens relocated from tokens.css into
-     src/index.css. They keep their legacy hex/rgba/px literals (not oklch())
-     so the per-(theme, token) parity test can compare resolved literals as
-     strings. They are outside the okLCH achromatic sweep above — but NOT
-     unswept: the D-02 composited-chroma sweep below classifies every
-     non-oklch value and holds the colour literals under the same pin. */
+  "--sessions-panel-width",
+  "--layout-prose-max",
+  "--inspector-width-default",
+  "--settings-modal-width",
+  "--settings-modal-height",
+  "--settings-nav-width",
+  "--control-h-compact",
+  "--control-h-std",
+  "--control-h-tall",
+  "--surface-top-highlight",
+  "--scrim-blur",
+  /* Legacy bridge tokens & non-colour metrics */
   "--color-error",
   "--color-error-container",
   "--color-error-filled",
@@ -289,6 +299,8 @@ const NON_COLOUR_VARS = new Set([
   "--shape-none",
   "--shape-pill",
   "--shape-small",
+  "--space-0",
+  "--space-1-5",
   "--space-2xl",
   "--space-lg",
   "--space-md",
@@ -298,16 +310,11 @@ const NON_COLOUR_VARS = new Set([
   "--space-xxs",
   "--space-xxxs",
   "--state-disabled-opacity",
-  "--state-dragged-opacity",
-  "--state-focus-opacity",
   "--state-hover",
-  "--state-hover-opacity",
   "--state-inverse-hover",
   "--state-inverse-pressed",
   "--state-pressed",
-  "--state-pressed-opacity",
   "--state-selected",
-  "--state-selected-opacity",
   "--type-family",
   "--type-family-mono",
   "--type-line-height-normal",
@@ -342,26 +349,50 @@ function themeKeyForUtility(utility: string): string | null {
   return `--color-${utility.slice(utility.indexOf("-") + 1)}`;
 }
 
+/** Resolve `var(--x)` chains within a theme block map. */
+function resolveVar(
+  vars: Map<string, string>,
+  name: string,
+  fallbackVars?: Map<string, string>,
+  seen = new Set<string>()
+): string | undefined {
+  let raw = vars.get(name) ?? fallbackVars?.get(name);
+  if (raw === undefined) return undefined;
+  if (seen.has(name)) return raw;
+  seen.add(name);
+  const alias = /^var\(\s*(--[a-z0-9-]+)\s*\)$/i.exec(raw.trim());
+  if (alias) {
+    raw = resolveVar(vars, alias[1], fallbackVars, seen);
+  }
+  seen.delete(name);
+  return raw;
+}
+
 /** `--name` from the dark/default block — the mono theme proper. */
 function blackThemeVar(name: string): Oklch {
-  return blockVar(DARK_BLOCK, name, "dark");
+  return blockVar(darkDefined, name, "dark");
 }
 
 /** `--name` from the light block. */
 function lightThemeVar(name: string): Oklch {
-  return blockVar(LIGHT_BLOCK, name, "light");
+  return blockVar(lightDefined, name, "light", darkDefined);
 }
 
-function blockVar(body: string, name: string, label: string): Oklch {
-  const declaration = new RegExp(`${name}\\s*:\\s*([^;]+);`).exec(body);
-  if (!declaration)
+function blockVar(
+  vars: Map<string, string>,
+  name: string,
+  label: string,
+  fallback?: Map<string, string>
+): Oklch {
+  const resolved = resolveVar(vars, name, fallback);
+  if (!resolved)
     throw new Error(
       `src/index.css: ${name} is not defined in the ${label} theme`
     );
-  const parsed = parseOklch(declaration[1]);
+  const parsed = parseOklch(resolved);
   if (!parsed)
     throw new Error(
-      `src/index.css: ${name} is "${declaration[1]}", not an oklch() value`
+      `src/index.css: ${name} is "${resolved}", not an oklch() value`
     );
   return parsed;
 }
@@ -610,8 +641,10 @@ describe("black theme — variable coverage", () => {
       "button",
       "input",
       "nativeSelect",
+      "popover",
       "skeleton",
       "spinner",
+      "switch",
       "textarea",
     ]);
 
@@ -1159,12 +1192,13 @@ describe("black theme — direction", () => {
       ["light", lightDefined],
     ] as const;
     for (const [label, vars] of themes) {
-      for (const [name, value] of vars) {
+      for (const [name] of vars) {
         if (NON_COLOUR_VARS.has(name)) continue;
-        const parsed = parseOklch(value);
+        const resolved = resolveVar(vars, name, darkDefined);
+        const parsed = resolved ? parseOklch(resolved) : null;
         if (!parsed)
           throw new Error(
-            `src/index.css: ${name} is not an oklch() value (${label})`
+            `src/index.css: ${name} (${resolved ?? ""}) is not an oklch() value (${label})`
           );
         if (chromatic.has(name)) {
           expect(parsed.c).toBeGreaterThan(0.02);
@@ -1353,12 +1387,11 @@ describe("black theme — legacy hex tokens (D-02 composited-chroma sweep)", () 
    *  only overrides — like the browser, fall back to the dark root's
    *  canvas for anything it does not redeclare. */
   function canvasOf(body: string): [number, number, number] {
-    const value =
-      /--background\s*:\s*([^;]+);/.exec(body)?.[1] ??
-      /--background\s*:\s*([^;]+);/.exec(DARK_BLOCK)?.[1];
-    const parsed = parseOklch(value ?? "");
+    const vars = definedVars(body);
+    const resolved = resolveVar(vars, "--background", darkDefined);
+    const parsed = parseOklch(resolved ?? "");
     if (!parsed)
-      throw new Error(`--background is not oklch(): "${value ?? ""}"`);
+      throw new Error(`--background is not oklch(): "${resolved ?? ""}"`);
     return oklchToSrgbChannels(parsed);
   }
 
@@ -1399,13 +1432,15 @@ describe("black theme — legacy hex tokens (D-02 composited-chroma sweep)", () 
   it("sweeps every colour literal: composited chroma under the pin, survivors named", () => {
     for (const [label, body] of themes) {
       const canvas = canvasOf(body);
-      for (const [name, value] of definedVars(body)) {
+      const vars = definedVars(body);
+      for (const [name, value] of vars) {
         if (NON_COLOUR_VARS.has(name)) continue;
-        if (parseOklch(value)) continue; // the oklch sweep above owns these
-        const rgba = parseHexRgba(value) ?? parseRgbaFunctional(value);
+        const resolved = resolveVar(vars, name, darkDefined) ?? value;
+        if (parseOklch(resolved)) continue; // the oklch sweep above owns these
+        const rgba = parseHexRgba(resolved) ?? parseRgbaFunctional(resolved);
         if (!rgba) {
           throw new Error(
-            `src/index.css ${label}: ${name} = "${value}" is neither oklch(), a colour ` +
+            `src/index.css ${label}: ${name} = "${resolved}" is neither oklch(), a colour ` +
               `literal, nor in NON_COLOUR_VARS — the D-02 blind spot is reopening`
           );
         }
@@ -1413,7 +1448,7 @@ describe("black theme — legacy hex tokens (D-02 composited-chroma sweep)", () 
         if (CHROMATIC_SURVIVORS.has(name)) continue;
         expect(
           chroma,
-          `${name} (${value}) composites to c=${chroma.toFixed(4)} on the ${label} canvas — ` +
+          `${name} (${resolved}) composites to c=${chroma.toFixed(4)} on the ${label} canvas — ` +
             `over the c<0.02 pin. Re-point it achromatic (D-01's pattern), or, if it is a ` +
             `sanctioned survivor, name it in CHROMATIC_SURVIVORS with the reason`
         ).toBeLessThan(0.02);
@@ -1422,24 +1457,19 @@ describe("black theme — legacy hex tokens (D-02 composited-chroma sweep)", () 
   });
 
   it("pins the tertiary text token under the pin in all three themes (D-01)", () => {
-    // Belt around the sweep: D-01's defect lived exactly here (dark
-    // #a89d8c = c 0.0274, as text in eight sheets; hc #c9c2b4 = 0.0208).
-    // A future exempt-list edit must not be able to re-warm this name.
     for (const [label, body] of themes) {
-      const value = definedVars(body).get("--color-on-surface-tertiary");
+      const vars = definedVars(body);
+      const resolved = resolveVar(vars, "--color-on-surface-tertiary", darkDefined);
       expect(
-        value,
+        resolved,
         `--color-on-surface-tertiary missing in ${label}`
       ).toBeDefined();
-      const rgba = parseHexRgba(value!);
+      const parsed = parseOklch(resolved!);
       expect(
-        rgba,
-        `--color-on-surface-tertiary is not a hex literal in ${label}`
+        parsed,
+        `--color-on-surface-tertiary is not oklch() in ${label}: ${resolved}`
       ).not.toBeNull();
-      const chroma = oklabChroma(
-        srgbToOklab(compositedSrgb(rgba!, canvasOf(body)))
-      );
-      expect(chroma, `${label} tertiary`).toBeLessThan(0.02);
+      expect(parsed!.c, `${label} tertiary`).toBeLessThan(0.02);
     }
   });
 
@@ -1479,113 +1509,93 @@ describe("black theme — legacy hex tokens (D-02 composited-chroma sweep)", () 
 });
 
 /* ----------------------------------------------------------
-   Parity — the tokens.css relocation (#230 Phase 6).
-
-   Every `--nex-sys-*` name that still has a var() caller was
-   relocated to src/index.css as a flat twin (prefix stripped) or,
-   for elevation / z, kept canonical and moved here. VALUES do not
-   change: resolve(newName, theme) must equal the base literal the
-   old name resolved to in the BASE commit's tokens.css, for every
-   theme (dark, light, high-contrast).
-
-   PARITY_CASES is committed test data (src/test/parityMap.ts),
-   generated by resolving the BASE tokens.css per theme. Names are
-   not compared — only resolved literals.
+   Stage 13 — 5-Step Surface Elevation & Contrast Parity
+   (tokens-and-elevation-spec.md §1, §7.2, CFS-5).
    ---------------------------------------------------------- */
-describe("parity — tokens.css relocation (#230 Phase 6)", () => {
-  const css = readRepoFile("src/index.css").replace(/\/\*[\s\S]*?\*\//g, "");
-
-  function ruleBody(selector: RegExp, label: string): string {
-    // The selector may be followed by comma-separated co-selectors across
-    // lines before the opening brace (e.g. the high-contrast block), so
-    // allow anything between the selector name and `{`.
-    const match = new RegExp(
-      selector.source + "[\\s\\S]*?\\{([\\s\\S]*?)\\n\\}"
-    ).exec(css);
-    if (!match) throw new Error(`src/index.css: no block matching ${label}`);
-    return match[1];
-  }
-
-  function defsOf(body: string): Map<string, string> {
-    const out = new Map<string, string>();
-    for (const m of body.matchAll(/(--[a-z0-9-]+)\s*:\s*([\s\S]*?);/gi))
-      out.set(m[1], m[2].trim());
-    return out;
-  }
-
-  const DARK_BLOCK = ruleBody(
-    /:root,\s*:root\[data-theme="dark"\]/,
-    "dark/default theme block"
-  );
-  const LIGHT_BLOCK = ruleBody(
-    /:root\[data-theme="light"\]/,
-    "light theme block"
-  );
-  const HC_BLOCK = ruleBody(
-    /:root\[data-theme="high-contrast"\]/,
+describe("Stage 13 — 5-step surface ladder & WCAG AA parity", () => {
+  const hcBlock = ruleBody(
+    /:root\[data-theme="high-contrast"\],\s*\.nex-theme-high-contrast/,
     "high-contrast theme block"
   );
+  const hcDefined = definedVars(hcBlock);
 
-  const darkDefs = defsOf(DARK_BLOCK);
-  const lightDefs = new Map(darkDefs);
-  for (const [k, v] of defsOf(LIGHT_BLOCK)) lightDefs.set(k, v);
-  const hcDefs = new Map(darkDefs);
-  for (const [k, v] of defsOf(HC_BLOCK)) hcDefs.set(k, v);
+  const FIVE_SURFACES = [
+    "--bg-canvas",
+    "--bg-surface-1",
+    "--bg-surface-2",
+    "--bg-elevated",
+    "--bg-modal",
+  ] as const;
 
-  const THEMES: Array<{
-    label: string;
-    key: "dark" | "light" | "hc";
-    defs: Map<string, string>;
-  }> = [
-    { label: "dark/default", key: "dark", defs: darkDefs },
-    { label: "light", key: "light", defs: lightDefs },
-    { label: "high-contrast", key: "hc", defs: hcDefs },
-  ];
+  const TEXT_ROLES = [
+    "--foreground",
+    "--muted-foreground",
+    "--text-3",
+  ] as const;
 
-  /** Follow `var()` chains recursively, like the browser does. */
-  function resolve(
-    value: string,
-    defs: Map<string, string>,
-    seen = new Set<string>()
-  ): string {
-    return value.replace(
-      /var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([\s\S]*?))?\s*\)/g,
-      (match, name, fallback) => {
-        if (seen.has(name)) return fallback || "";
-        const def = defs.get(name);
-        if (def === undefined) return fallback || match;
-        seen.add(name);
-        const resolved = resolve(def, defs, seen);
-        seen.delete(name);
-        return resolved;
-      }
-    );
-  }
-
-  it("covers every old name that still has a var() caller, and every target exists", () => {
-    // Sanity on the committed data: no duplicate new names, every case
-    // has a base literal for all three themes.
-    const news = PARITY_CASES.map((c) => c.new);
-    expect([...new Set(news)].length).toBe(news.length);
-    for (const c of PARITY_CASES) {
-      expect(c.dark).toBeDefined();
-      expect(c.light).toBeDefined();
-      expect(c.hc).toBeDefined();
+  it("defines distinct 5-step monochrome surface ladders across Dark, Light, and High-Contrast", () => {
+    // Dark: monotonic rise from canvas -> surface-1 -> surface-2 -> elevated
+    const dCanvas = blockVar(darkDefined, "--bg-canvas", "dark");
+    const dS1 = blockVar(darkDefined, "--bg-surface-1", "dark");
+    const dS2 = blockVar(darkDefined, "--bg-surface-2", "dark");
+    const dElev = blockVar(darkDefined, "--bg-elevated", "dark");
+    const dModal = blockVar(darkDefined, "--bg-modal", "dark");
+    expect(dCanvas.l).toBeLessThan(dS1.l);
+    expect(dS1.l).toBeLessThan(dS2.l);
+    expect(dS2.l).toBeLessThan(dElev.l);
+    expect(dModal.l).toBeGreaterThan(dS1.l);
+    for (const s of [dCanvas, dS1, dS2, dElev, dModal]) {
+      expect(s.c).toBeLessThanOrEqual(0.008);
     }
+
+    // Light: recessed chrome (surface-2 < surface-1 < canvas < elevated/modal)
+    const lCanvas = blockVar(lightDefined, "--bg-canvas", "light", darkDefined);
+    const lS1 = blockVar(lightDefined, "--bg-surface-1", "light", darkDefined);
+    const lS2 = blockVar(lightDefined, "--bg-surface-2", "light", darkDefined);
+    const lElev = blockVar(lightDefined, "--bg-elevated", "light", darkDefined);
+    const lModal = blockVar(lightDefined, "--bg-modal", "light", darkDefined);
+    expect(lS2.l).toBeLessThan(lS1.l);
+    expect(lS1.l).toBeLessThan(lCanvas.l);
+    expect(lCanvas.l).toBeLessThan(lElev.l);
+    expect(lModal.l).toBe(1);
+    for (const s of [lCanvas, lS1, lS2, lElev, lModal]) {
+      expect(s.c).toBeLessThanOrEqual(0.008);
+    }
+
+    // High-Contrast: monotonic dark steps, zero shadows, 0px scrim blur
+    const hCanvas = blockVar(hcDefined, "--bg-canvas", "hc", darkDefined);
+    const hS1 = blockVar(hcDefined, "--bg-surface-1", "hc", darkDefined);
+    const hS2 = blockVar(hcDefined, "--bg-surface-2", "hc", darkDefined);
+    const hElev = blockVar(hcDefined, "--bg-elevated", "hc", darkDefined);
+    expect(hCanvas.l).toBeLessThan(hS1.l);
+    expect(hS1.l).toBeLessThan(hS2.l);
+    expect(hS2.l).toBeLessThan(hElev.l);
+    expect(hcDefined.get("--scrim-blur")).toBe("0px");
+    expect(hcDefined.get("--nex-sys-elevation-level1")).toBe("none");
+    expect(hcDefined.get("--nex-sys-elevation-level2")).toBe("none");
+    expect(darkDefined.get("--scrim-blur")).toBe("4px");
+    expect(lightDefined.get("--scrim-blur")).toBe("4px");
   });
 
-  const norm = (s: string) => s.replace(/\s+/g, " ").trim();
-  for (const c of PARITY_CASES) {
-    for (const theme of THEMES) {
-      it(`${c.old} -> ${c.new} resolves to the base literal in the ${theme.label} theme`, () => {
-        const value = theme.defs.get(c.new);
-        expect(
-          value,
-          `${c.new} is not defined in the ${theme.label} theme block`
-        ).toBeDefined();
-        const resolved = resolve(value!, theme.defs);
-        expect(norm(resolved)).toBe(norm(c[theme.key]));
-      });
+  it("clears WCAG AA (>= 4.5:1) for all 3 text roles on all 5 surfaces in Dark, Light, and High-Contrast", () => {
+    const themeSets = [
+      ["dark", darkDefined, undefined],
+      ["light", lightDefined, darkDefined],
+      ["high-contrast", hcDefined, darkDefined],
+    ] as const;
+
+    for (const [label, vars, fallback] of themeSets) {
+      for (const textName of TEXT_ROLES) {
+        const text = blockVar(vars, textName, label, fallback);
+        for (const surfaceName of FIVE_SURFACES) {
+          const surface = blockVar(vars, surfaceName, label, fallback);
+          const cr = contrastRatio(text, surface);
+          expect(
+            cr,
+            `${label}: ${textName} on ${surfaceName} (${cr.toFixed(2)}:1)`
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
     }
-  }
+  });
 });

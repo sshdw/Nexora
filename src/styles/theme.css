@@ -1,8 +1,9 @@
 /* ============================================================
-   Nexora Global Baselines — 0.2.1
+   Nexora Global Baselines — Stage 13
    Element resets and app-wide baselines only. All design tokens
-   live in tokens.css; motion tokens in motion.css. Surfaces here
-   are the canvas tier — element resets never invent a tone.
+   live in src/index.css; motion tokens in src/styles/motion.css.
+   Surfaces here are the canvas tier — element resets never
+   invent a tone.
    ============================================================ */
 
 /* ---- Box model ---- */

@@ -207,7 +207,7 @@ export default function ContextRing({
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        side="top"
+        side={layout.side}
         sideOffset={layout.sideOffset}
         collisionPadding={8}
         className="nex-composer-context-menu p-2 gap-1.5"

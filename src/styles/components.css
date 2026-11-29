@@ -703,8 +703,7 @@
   /* A normal `transition`, never a keyframe animation: the global
      reduced-motion gate in motion.css collapses every transition
      duration, and the selection stays legible from the final frame. */
-  transition: transform var(--nex-sys-motion-duration-short4)
-    var(--nex-sys-motion-easing-standard);
+  transition: transform var(--motion-duration-popover) var(--ease-in-out);
 }
 
 .nex-seg[data-ready="false"] .nex-seg-indicator,
@@ -1666,4 +1665,147 @@
   height: 100vh;
   background: var(--background);
   padding: var(--space-md);
+}
+
+/* ============================================================
+   STAGE 13 PRIMITIVE MOTION & ELEVATION (UI-PR 1)
+   Interruptible CSS transitions (GPU transform/opacity only),
+   --ease-out on enter & exit, @media (hover: hover) and
+   (pointer: fine) hover gating, and CFS-5 blurred modal scrim.
+   ============================================================ */
+
+/* ---- Portal-anchored PopoverContent (ui/popover.tsx) ---- */
+[data-slot="popover-content"] {
+  box-shadow: var(--surface-top-highlight), var(--nex-sys-elevation-level1);
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition:
+    opacity var(--motion-duration-popover) var(--ease-out),
+    transform var(--motion-duration-popover) var(--ease-out);
+}
+@starting-style {
+  [data-slot="popover-content"][data-state="open"] {
+    opacity: 0;
+    transform: scale(var(--motion-scale-popover))
+      translateY(var(--motion-travel-popover));
+  }
+}
+[data-slot="popover-content"][data-state="closed"] {
+  opacity: 0;
+  transform: scale(var(--motion-scale-modal)) translateY(var(--space-xxxs));
+  transition:
+    opacity var(--nex-sys-motion-popover-exit-duration) var(--ease-out),
+    transform var(--nex-sys-motion-popover-exit-duration) var(--ease-out);
+}
+[data-slot="popover-content"][data-instant="true"] {
+  transition-duration: var(--motion-duration-instant);
+}
+
+/* ---- ModalShell backdrop & card (Modal.tsx, CFS-5) ---- */
+.nex-modal-backdrop {
+  background: var(--scrim-backdrop);
+  backdrop-filter: blur(var(--scrim-blur, 4px));
+  opacity: 1;
+  transition: opacity var(--motion-duration-modal) var(--ease-out);
+}
+@starting-style {
+  .nex-modal-backdrop[data-state="open"] {
+    opacity: 0;
+  }
+}
+.nex-modal-backdrop[data-state="closed"] {
+  opacity: 0;
+  transition-duration: var(--nex-sys-motion-panel-exit-duration);
+}
+
+.nex-modal-card {
+  transform-origin: center;
+  box-shadow: var(--surface-top-highlight), var(--nex-sys-elevation-level2);
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity var(--motion-duration-modal) var(--ease-out),
+    transform var(--motion-duration-modal) var(--ease-out);
+}
+@starting-style {
+  .nex-modal-card[data-state="open"] {
+    opacity: 0;
+    transform: scale(var(--motion-scale-modal));
+  }
+}
+.nex-modal-card[data-state="closed"] {
+  opacity: 0;
+  transform: scale(0.98);
+  transition-duration: var(--nex-sys-motion-panel-exit-duration);
+}
+
+.nex-modal-sheet {
+  box-shadow: var(--nex-sys-elevation-level2);
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity var(--motion-duration-modal) var(--ease-drawer),
+    transform var(--motion-duration-modal) var(--ease-drawer);
+}
+@starting-style {
+  .nex-modal-sheet[data-state="open"] {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+.nex-modal-sheet[data-state="closed"] {
+  opacity: 0;
+  transform: translateX(100%);
+  transition:
+    opacity var(--nex-sys-motion-panel-exit-duration) var(--ease-out),
+    transform var(--nex-sys-motion-panel-exit-duration) var(--ease-out);
+}
+
+/* ---- Custom Tooltip (Tooltip.tsx, #29) ---- */
+.nex-tooltip-inline-bubble {
+  opacity: 0;
+  transform: scale(var(--motion-scale-press));
+  transition:
+    opacity var(--motion-duration-hover) var(--ease-out),
+    transform var(--motion-duration-hover) var(--ease-out);
+}
+.nex-tooltip-wrap:focus-within .nex-tooltip-inline-bubble {
+  opacity: 1;
+  transform: scale(1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .nex-tooltip-wrap:hover .nex-tooltip-inline-bubble {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.nex-tooltip-portal-bubble {
+  opacity: 1;
+  transition:
+    opacity var(--motion-duration-hover) var(--ease-out),
+    transform var(--motion-duration-hover) var(--ease-out);
+}
+@starting-style {
+  .nex-tooltip-portal-bubble[data-state="open"] {
+    opacity: 0;
+  }
+}
+.nex-tooltip-portal-bubble[data-instant="true"] {
+  transition-duration: var(--motion-duration-instant);
+}
+
+/* ---- Snackbar toast (Snackbar.tsx) ---- */
+.nex-snackbar-toast {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--motion-duration-modal) var(--ease-out),
+    transform var(--motion-duration-modal) var(--ease-out);
+}
+@starting-style {
+  .nex-snackbar-toast {
+    opacity: 0;
+    transform: translateY(100%);
+  }
 }

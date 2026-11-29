@@ -1,7 +1,12 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { CheckIcon, ChevronDownIcon } from "../icons";
-import { Popover, PopoverContent, PopoverTrigger } from "./popover";
+import {
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+  PopoverTrigger,
+} from "./popover";
 
 export interface SelectOption {
   value: string;
@@ -144,53 +149,57 @@ export function Select({
 
   return (
     <Popover open={open} onOpenChange={(next) => !disabled && setOpen(next)}>
-      <PopoverTrigger asChild>
-        <button
-          ref={triggerRef}
-          id={id}
-          type="button"
-          role="combobox"
-          aria-expanded={open}
-          aria-haspopup="listbox"
-          aria-controls={open ? listboxId : undefined}
-          aria-label={ariaLabel}
-          aria-labelledby={ariaLabelledBy}
-          aria-describedby={ariaDescribedBy}
-          disabled={disabled}
-          onKeyDown={handleKeyDown}
-          data-slot="select-trigger"
-          className={cn(
-            "inline-flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-card px-2.5 py-1.5 text-left text-sm text-foreground outline-none",
-            "transition-[border-color,background-color,color] duration-[var(--nex-sys-motion-duration-fast)] ease-[var(--nex-sys-motion-easing-standard)] motion-reduce:transition-none",
-            "hover:border-foreground/30 hover:bg-accent/40",
-            "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-            "disabled:cursor-not-allowed disabled:opacity-50",
-            className
-          )}
-        >
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate",
-              !selectedOption && "text-muted-foreground"
-            )}
-          >
-            {displayLabel}
-          </span>
-          <ChevronDownIcon
-            size={16}
-            aria-hidden="true"
-            className={cn(
-              "size-3.5 shrink-0 text-muted-foreground transition-transform duration-[var(--nex-sys-motion-duration-fast)] ease-[var(--nex-sys-motion-easing-standard)] motion-reduce:transition-none",
-              open && "rotate-180"
-            )}
-          />
-        </button>
-      </PopoverTrigger>
+      <PopoverAnchor asChild>
+        <span className="inline-flex w-full min-w-0">
+          <PopoverTrigger asChild>
+            <button
+              ref={triggerRef}
+              id={id}
+              type="button"
+              role="combobox"
+              aria-expanded={open}
+              aria-haspopup="listbox"
+              aria-controls={open ? listboxId : undefined}
+              aria-label={ariaLabel}
+              aria-labelledby={ariaLabelledBy}
+              aria-describedby={ariaDescribedBy}
+              disabled={disabled}
+              onKeyDown={handleKeyDown}
+              data-slot="select-trigger"
+              className={cn(
+                "inline-flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-card px-2.5 py-1 text-left text-sm text-foreground outline-none",
+                "transition-[border-color,background-color,color,transform] duration-[var(--nex-sys-motion-duration-hover)] ease-[var(--nex-sys-motion-easing-standard)] motion-reduce:transition-none",
+                "hover:border-foreground/30 hover:bg-accent/40 active:scale-[var(--nex-sys-motion-scale-press)] motion-reduce:active:scale-none",
+                "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                "disabled:cursor-not-allowed disabled:opacity-50",
+                className
+              )}
+            >
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate",
+                  !selectedOption && "text-muted-foreground"
+                )}
+              >
+                {displayLabel}
+              </span>
+              <ChevronDownIcon
+                size={16}
+                aria-hidden="true"
+                className={cn(
+                  "size-3.5 shrink-0 text-muted-foreground transition-transform duration-[var(--nex-sys-motion-duration-fast)] ease-[var(--nex-sys-motion-easing-standard)] motion-reduce:transition-none",
+                  open && "rotate-180"
+                )}
+              />
+            </button>
+          </PopoverTrigger>
+        </span>
+      </PopoverAnchor>
       <PopoverContent
         align="start"
-        sideOffset={4}
+        sideOffset={6}
         onKeyDown={handleKeyDown}
-        className="z-[var(--nex-sys-z-snackbar)] max-h-60 w-[var(--radix-popover-trigger-width)] min-w-[10rem] gap-0.5 overflow-y-auto p-1"
+        className="z-[var(--nex-sys-z-snackbar)] max-h-60 w-[var(--radix-popover-trigger-width)] min-w-[10rem] gap-0.5 overflow-y-auto p-1.5"
       >
         <div
           id={listboxId}

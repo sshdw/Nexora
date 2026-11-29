@@ -1,12 +1,10 @@
-//! Icon button (library primitive) — #230 Phase 0.
+//! Icon button (library primitive) — Stage 13.
 //!
-//! The canonical icon-only control, an adapter over the vendored
-//! `ui/button` (ghost variant, icon sizes). `label` is required: it
-//! becomes both the aria-label and the tooltip text, so icon-only
-//! controls always carry an accessible name with keyboard-focus
-//! parity. Sizes: sm 28 (in-row actions) · md 32 (headers) · lg 36.
-//! `danger` keeps the error tone on hover/focus only (never idle
-//! colour), matching the destructive-role discipline.
+//! The canonical icon-only control, an adapter over `ui/button`
+//! (ghost variant, icon sizes). `label` is required: it becomes
+//! `aria-label` and the custom `<Tooltip>` label. Native HTML `title`
+//! is intentionally omitted so OS browser tooltips never double-render
+//! on top of the custom Portal tooltip (#29).
 
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
@@ -15,9 +13,9 @@ import Tooltip from "./Tooltip";
 
 export interface IconButtonProps extends Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
-  "children"
+  "children" | "title"
 > {
-  /** Accessible name (required): aria-label + tooltip + title. */
+  /** Accessible name (required): aria-label + custom Tooltip label. */
   label: string;
   size?: "sm" | "md" | "lg";
   /** Error tone on hover/focus only (never idle colour). */
@@ -53,8 +51,8 @@ export default function IconButton({
         size={SIZE[size]}
         className={classes}
         aria-label={label}
-        title={label}
         {...rest}
+        title={undefined}
       >
         {children}
       </Button>
