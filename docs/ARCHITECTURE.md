@@ -583,3 +583,42 @@ Expose thin IPC commands (`list_run_checkpoints`, `revert_file_checkpoint`, `rev
 - `application/capabilities.rs` and `infrastructure/providers/metadata.rs` resolve `max_output_tokens` and capabilities via per-field cascade (`ManualOverride > Live API > BuiltInCatalog/FamilyRules > Unknown`), backed by secret-free `test_provider_connection` diagnostics.
 - Frontend runtime fixes standardize IPC error formatting (`formatIpcError(e)`), `<MessageMarkdown>` streaming, `48px` `isAtBottom` smart scroll, `PTY Terminal` `FitAddon` ↔ `ConPTY` resize sync, and normalized `ask_user_question` payloads.
 
+
+## Nexora CLI shared runtime and terminal adapter
+
+The [CLI requirements](SRS.md#20-nexora-cli-contract) define the behavior
+introduced across the CLI integration and parity PRs. The Stage 12 paths above
+describe the Desktop baseline before runtime extraction.
+
+- `crates/nexora-core` owns domain data, shared contracts and repositories.
+  Its dependencies and APIs remain free of Tokio and Desktop/terminal UI
+  assumptions.
+- `crates/nexora-runtime` owns shared application services and infrastructure,
+  including run orchestration, access policy, approval scopes, web tools,
+  model metadata and discovery, provider execution and credentials. Desktop
+  IPC and `apps/nexora-cli` call those services. Both hosts preserve Stage 12
+  policy behavior when modules move, with the subscription provider gated to
+  Desktop at the adapter boundary.
+- Tokio is scoped to provider HTTP transport in `crates/nexora-runtime` and the
+  dedicated HTTP host reactor in `apps/nexora-cli`. The runtime uses the
+  `AsyncSpawner` seam to schedule transport work. The CLI command layer,
+  agent loop, run and forwarding threads, and TUI use standard threads and
+  channels.
+- The runtime publishes typed status, approval, question and outcome data.
+  The CLI adapter owns terminal capability detection, input normalization,
+  focus/layout and rendering. The adapter displays only approval scopes
+  permitted for the live request and waits for the runtime result before
+  settling its state. Shared storage and the existing credential namespace
+  serve both hosts.
+- The CLI selects machine, plain or interactive output before acquiring the
+  terminal. Machine output, `TERM=dumb` and `--plain` have no terminal control
+  sequences. A nonempty `NO_COLOR` disables SGR and OSC-8 without preventing
+  supported fullscreen navigation. `--color always` is applied after these
+  checks. A terminal guard restores the modes it acquired, including
+  bracketed paste.
+- In the TUI, render neutral status tokens and reflow visible regions without
+  mutating session state. The inspector split requires at least 140×30 and
+  preserves the same selection when rendered as an overlay. Emit opt-in
+  OSC-8 at the backend boundary from validated display spans. Resolve paste
+  capability before enabling Enter submission and keep legacy F5/Send
+  submission available while Enter inserts a newline.
