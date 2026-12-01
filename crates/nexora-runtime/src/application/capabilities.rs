@@ -12,7 +12,6 @@ use nexora_core::config::MODEL_CAPABILITY_OVERRIDES_KEY;
 use nexora_core::provider::{ExecutorError, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 
-
 use crate::async_spawner::AsyncSpawner;
 use crate::infrastructure::database::Database;
 use crate::infrastructure::providers::catalog::gemini::GEMINI_LITE_MODELS;
@@ -1989,9 +1988,9 @@ mod desktop_contract_tests {
     };
     use crate::application::local_models::{clear_local_inventory_cache, local_base_url_key};
     use crate::application::settings::SettingsService;
+    use crate::async_spawner::test_spawner;
     use crate::infrastructure::database;
     use crate::infrastructure::database::Database;
-    use crate::async_spawner::test_spawner;
     use crate::infrastructure::providers::catalog::local::{
         LLAMACPP_NAME, LMSTUDIO_NAME, LOCAL_OPENAI_COMPAT_NAME, OLLAMA_NAME,
     };
@@ -2063,8 +2062,8 @@ mod desktop_contract_tests {
         SettingsService::new(&db)
             .write(&local_base_url_key(OLLAMA_NAME), Some(&ollama_url))
             .expect("save ollama url");
-        let refreshed =
-            refresh_connection_metadata(&db, OLLAMA_NAME, test_spawner()).expect("ollama refresh without api key");
+        let refreshed = refresh_connection_metadata(&db, OLLAMA_NAME, test_spawner())
+            .expect("ollama refresh without api key");
         assert_eq!(refreshed.len(), 1);
         assert_eq!(refreshed[0].model_id, "gemma4:latest");
         assert_eq!(refreshed[0].context_window, Some(16_384));

@@ -34,6 +34,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use nexora_core::catalog;
 use nexora_core::config as core_config;
 use nexora_core::error::{CliExitCode, CliRunOutcome, CoreErrorKind};
+use nexora_core::storage::repository::settings::SettingsRepository;
 use nexora_runtime::application::agent::approval::AutonomyMode;
 use nexora_runtime::application::agent::control::AgentRunEvent;
 use nexora_runtime::application::agent::service::{
@@ -854,34 +855,35 @@ impl RunHost for ScriptedRunHost {
 
 /// Resolve the provider from a validated CLI override, else from the shared
 /// settings store. Never writes settings: an override stays in this process.
-fn resolve_provider(launch: &LaunchSettings) -> Result<String, RunFailure> {
-    if let Some(provider) = &launch.provider {
-        return Ok(provider.clone());
-    }
-    match crate::store::read(core_config::SELECTED_PROVIDER_KEY) {
-        Ok(Some(provider)) if catalog::is_supported_provider(&provider) => Ok(provider),
-        _ => Err(RunFailure {
+fn resolve_provider(
+    launch: &LaunchSettings,
+    persisted_provider: Option<&str>,
+) -> Result<String, RunFailure> {
+    launch
+        .provider
+        .as_deref()
+        .or(persisted_provider)
+        .filter(|provider| catalog::is_cli_supported_provider(provider))
+        .map(str::to_owned)
+        .ok_or_else(|| RunFailure {
             kind: CoreErrorKind::InvalidInput,
             message: NO_PROVIDER_MESSAGE.to_string(),
-        }),
-    }
+        })
 }
 
 /// Resolve the model from a validated CLI override, else the persisted
 /// selection, else the provider's first catalog model. Never writes settings.
-fn resolve_model(launch: &LaunchSettings, provider: &str) -> Result<String, RunFailure> {
-    if let Some(model) = &launch.model {
-        return Ok(model.clone());
-    }
-    if let Ok(Some(model)) = crate::store::read(core_config::SELECTED_MODEL_KEY) {
-        if catalog::is_listed_model(&model)
-            || catalog::models_for_provider(provider)
-                .iter()
-                .any(|info| info.name == model)
-            || core_config::is_valid_custom_model_id(&model)
-        {
-            return Ok(model);
-        }
+fn resolve_model(
+    launch: &LaunchSettings,
+    provider: &str,
+    persisted_model: Option<String>,
+) -> Result<String, RunFailure> {
+    if let Some(model) = launch.model.clone().or_else(|| {
+        persisted_model.filter(|model| {
+            catalog::is_listed_model(model) || core_config::is_valid_custom_model_id(model)
+        })
+    }) {
+        return Ok(model);
     }
     catalog::models_for_provider(provider)
         .into_iter()
@@ -951,8 +953,18 @@ impl CliAgentHost {
             Some(db) => db,
             None => crate::store::open_run_db().map_err(|_| RunFailure::database())?,
         };
-        let provider = resolve_provider(launch)?;
-        let model = resolve_model(launch, &provider)?;
+        let settings = SettingsRepository::new(&db);
+        let persisted_provider = settings
+            .get(core_config::SELECTED_PROVIDER_KEY)
+            .ok()
+            .flatten();
+        let provider = resolve_provider(launch, persisted_provider.as_deref())?;
+        let persisted_model = persisted_provider
+            .as_deref()
+            .is_none_or(catalog::is_cli_supported_provider)
+            .then(|| settings.get(core_config::SELECTED_MODEL_KEY).ok().flatten())
+            .flatten();
+        let model = resolve_model(launch, &provider, persisted_model)?;
 
         let executor = match executor {
             Some(executor) => executor,
@@ -1272,7 +1284,6 @@ mod tests {
     use nexora_core::error::CliExitCode;
     use nexora_core::storage::database::in_memory_database;
     use nexora_core::storage::repository::agent_runs::AgentRunRepository;
-    use nexora_core::storage::repository::settings::SettingsRepository;
     use nexora_runtime::application::execution::{AiResponse, ExecutorError, TokenUsage, ToolCall};
 
     use super::*;
@@ -1932,6 +1943,59 @@ mod tests {
                 "CLI must not write {key}"
             );
         }
+    }
+
+    #[test]
+    fn real_host_ignores_a_desktop_only_saved_selection() {
+        let _serial = REAL_HOST_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = in_memory_database();
+        let settings = SettingsRepository::new(&db);
+        settings
+            .set(core_config::SELECTED_MODEL_KEY, "desktop-only-model")
+            .expect("save Desktop model");
+        let mut launch = real_launch("supervised", "use a CLI provider", None);
+        launch.model = None;
+        for provider in ["chatgpt_subscription", "ollama"] {
+            settings
+                .set(core_config::SELECTED_PROVIDER_KEY, provider)
+                .expect("save Desktop provider");
+            launch.provider = None;
+            let failure = CliAgentHost::start_real(
+                HostMode::NonInteractive,
+                &launch,
+                Some(db.clone()),
+                None,
+                None,
+            )
+            .expect_err("the CLI needs an available provider");
+            assert_eq!(failure.kind, CoreErrorKind::InvalidInput);
+            assert_eq!(failure.message, NO_PROVIDER_MESSAGE);
+        }
+
+        launch.provider = Some("openai".to_string());
+        let executor = Arc::new(ScriptedExecutor::new(vec![Ok(text_response("done"))]));
+        CliAgentHost::start_real(
+            HostMode::NonInteractive,
+            &launch,
+            Some(db.clone()),
+            Some(executor),
+            Some("stub".to_string()),
+        )
+        .expect("the CLI override uses its provider's default model");
+        let runs = AgentRunRepository::new(&db)
+            .list_runs_by_started_at_desc()
+            .expect("read runs");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].model, catalog::openai::SUPPORTED_MODELS[0]);
+        assert_eq!(
+            settings
+                .get(core_config::SELECTED_PROVIDER_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("ollama")
+        );
     }
 
     #[test]

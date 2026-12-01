@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use nexora_core::provider::{ExecutorError, SharedExecutor};
 
-use crate::infrastructure::database::Database;
 use crate::async_spawner::AsyncSpawner;
+use crate::infrastructure::database::Database;
 use crate::infrastructure::providers::catalog::local::{
     find_local_provider, is_local_provider, LLAMACPP_NAME, LMSTUDIO_NAME, LOCAL_OPENAI_COMPAT_NAME,
     OLLAMA_NAME,
@@ -396,8 +396,8 @@ mod tests {
 
     use crate::application::execution::{ExecutionSources, RequestError, RequestExecutionService};
     use crate::application::providers::ProviderService;
-    use crate::infrastructure::database;
     use crate::async_spawner::test_spawner;
+    use crate::infrastructure::database;
     use crate::infrastructure::providers::local::{
         is_valid_local_model_id, validate_local_endpoint, LocalEndpointError,
     };
@@ -856,6 +856,7 @@ mod tests {
         let remote_exec = OpenAiExecutor::compatible(
             "openai_compat",
             "https://api.example.com/v1/chat/completions".to_string(),
+            test_spawner(),
         );
         assert!(matches!(
             remote_exec.execute(&req, "", &CancellationToken::new()),

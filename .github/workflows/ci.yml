@@ -339,7 +339,7 @@ jobs:
         env:
           NEXORA_REQUIRE_NATIVE_SANDBOX: '1'
           NEXORA_TEST_LINUX_SANDBOX_MECHANISM: ${{ runner.os == 'Linux' && 'linux-bwrap-seccomp' || '' }}
-        run: cargo test --all
+        run: cargo test --all --all-features
 
       - name: Native Landlock and seccomp sandbox proof
         if: steps.changes.outputs.affected == 'true' && runner.os == 'Linux'

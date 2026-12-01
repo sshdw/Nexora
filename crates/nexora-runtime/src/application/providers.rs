@@ -26,10 +26,10 @@ use serde::Serialize;
 use crate::infrastructure::database::{Database, DatabaseError};
 #[cfg(feature = "desktop-subscription")]
 use crate::infrastructure::providers::chatgpt_oauth::ChatGptOAuthStore;
-use crate::infrastructure::providers::CHATGPT_SUBSCRIPTION_PROVIDER;
 use crate::infrastructure::providers::credentials::{CredentialError, CredentialStore};
 use crate::infrastructure::providers::is_retired_cli_provider;
 use crate::infrastructure::providers::openai::COMPAT_NAME;
+use crate::infrastructure::providers::CHATGPT_SUBSCRIPTION_PROVIDER;
 use crate::infrastructure::repository::providers::{Provider, ProviderRepository};
 
 /// Application-layer result shared by provider metadata operations, unifying

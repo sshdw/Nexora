@@ -239,11 +239,7 @@ fn clipboard_image_extension(bytes: &[u8]) -> Option<&'static str> {
 
 /// Validate clipboard-pasted image bytes (10 MiB cap + PNG/JPEG/WEBP/GIF magic
 /// bytes) and persist them under `<app_data_dir>/pasted-images/paste-<uuid>.<ext>`.
-pub fn save_clipboard_image(
-    app_data_dir: &Path,
-    bytes: &[u8],
-    mime_type: &str,
-) -> Result<String> {
+pub fn save_clipboard_image(app_data_dir: &Path, bytes: &[u8], mime_type: &str) -> Result<String> {
     if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
         return Err(AttachmentError::InvalidInput {
             field: "bytes",

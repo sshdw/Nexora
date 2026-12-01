@@ -926,6 +926,7 @@ mod real_source_tests {
                 checkpoints_available: false,
                 allow_for_run: false,
                 sensitive_write: true,
+                web_target_host: None,
                 shell: Some(ShellAnalysis {
                     category: ShellCategory::GeneralShell,
                     packages: Vec::new(),

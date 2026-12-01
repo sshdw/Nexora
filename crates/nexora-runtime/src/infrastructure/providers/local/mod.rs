@@ -32,11 +32,11 @@ use crate::application::mcp::url_safety::{
     is_explicit_localhost, validate_mcp_url, verify_resolved_host,
 };
 
-use crate::async_spawner::AsyncSpawner;
 use super::catalog::local::find_local_provider;
 use super::metadata::ApiModelMetadata;
 use super::openai::OpenAiExecutor;
 use super::transport::TransportProbeError;
+use crate::async_spawner::AsyncSpawner;
 
 /// Maximum accepted length of a local endpoint URL (bytes).
 pub(crate) const MAX_LOCAL_ENDPOINT_LEN: usize = 2_048;
@@ -139,9 +139,7 @@ impl std::error::Error for LocalEndpointError {}
 /// - Non-loopback hosts MUST use `https://` AND pass `validate_mcp_url` +
 ///   `verify_resolved_host` (preventing SSRF/DNS-rebinding to private/metadata IPs).
 /// - Userinfo (`user:pass@`) and fragments (`#...`) are always rejected.
-pub fn validate_local_endpoint(
-    raw: &str,
-) -> Result<ValidatedLocalEndpoint, LocalEndpointError> {
+pub fn validate_local_endpoint(raw: &str) -> Result<ValidatedLocalEndpoint, LocalEndpointError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_LOCAL_ENDPOINT_LEN {
         return Err(LocalEndpointError::EmptyOrTooLong);

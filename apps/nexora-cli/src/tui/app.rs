@@ -440,9 +440,15 @@ impl StatusSnapshot {
             .map_or_else(|| "workspace".to_string(), short_workspace);
         let git_branch = cwd.as_deref().and_then(detect_git_branch);
         let read = |key: &str| crate::store::read(key).ok().flatten().map(|v| sanitize(&v));
-        let provider = read(nexora_core::config::SELECTED_PROVIDER_KEY)
-            .filter(|provider| nexora_core::catalog::is_cli_supported_provider(provider));
-        let model = read(nexora_core::config::SELECTED_MODEL_KEY);
+        let mut provider = read(nexora_core::config::SELECTED_PROVIDER_KEY);
+        let mut model = read(nexora_core::config::SELECTED_MODEL_KEY);
+        if provider
+            .as_deref()
+            .is_some_and(|provider| !nexora_core::catalog::is_cli_supported_provider(provider))
+        {
+            provider = None;
+            model = None;
+        }
         let autonomy = read(nexora_core::config::AUTONOMY_KEY)
             .unwrap_or_else(|| nexora_core::catalog::DEFAULT_AUTONOMY.to_string());
         Self {
