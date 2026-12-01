@@ -182,6 +182,7 @@ const SNAPSHOT: readonly string[] = [
   "rootsList",
   "rootsRemove",
   "runNextWorkItem",
+  "saveClipboardImage",
   "saveScopedSetting",
   "saveWorkspaceProfile",
   "search",
@@ -406,5 +407,13 @@ it("routes Web Access IPC wrappers with camelCase arguments", async () => {
   await barrel.removeWebSearchCredential("exa");
   expect(invoke).toHaveBeenLastCalledWith("remove_web_search_credential", {
     backend: "exa",
+  });
+});
+
+it("routes saveClipboardImage with byte array and camelCase mimeType", async () => {
+  await barrel.saveClipboardImage(new Uint8Array([137, 80, 78, 71]), "image/png");
+  expect(invoke).toHaveBeenLastCalledWith("save_clipboard_image", {
+    bytes: [137, 80, 78, 71],
+    mimeType: "image/png",
   });
 });

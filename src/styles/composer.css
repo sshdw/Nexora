@@ -1324,6 +1324,7 @@
 .nex-composer-autonomy-menu {
   width: 340px;
   max-width: min(340px, calc(100vw - 2 * var(--space-xl)));
+  overflow-y: auto;
   padding: var(--space-1-5);
   gap: var(--space-xxs);
   border-radius: var(--radius-lg);
@@ -1520,6 +1521,7 @@
 .nex-composer-plus-menu {
   width: 210px;
   max-width: calc(100vw - var(--space-lg));
+  overflow-y: auto;
   padding: var(--space-1-5);
   gap: var(--space-xxs);
   background: var(--popover);

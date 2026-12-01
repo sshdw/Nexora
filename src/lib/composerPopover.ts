@@ -31,7 +31,7 @@ export const COMPOSER_POPOVER_GAP = 8;
 /** Keep the popover's outer edge this far from the viewport's edge. */
 export const COMPOSER_POPOVER_VIEWPORT_PADDING = 8;
 /** Minimum top space (`cardTop - headerBottom`) required to open above the card. */
-export const COMPOSER_POPOVER_MIN_TOP_SPACE = 180;
+export const COMPOSER_POPOVER_MIN_TOP_SPACE = 316;
 
 export type ComposerPopoverSide = "top" | "bottom";
 
@@ -107,8 +107,8 @@ export function popoverBottomMaxHeightFromCard(
 /**
  * Decide whether the popover opens above or below the composer card.
  * When the card sits near the top of the viewport (`cardTop - headerBottom`
- * < `COMPOSER_POPOVER_MIN_TOP_SPACE`), flip to `"bottom"` so the popover
- * never crushes against the header.
+ * < `COMPOSER_POPOVER_MIN_TOP_SPACE`) and more space is available below,
+ * flip to `"bottom"` so the popover never collides with the header.
  */
 export function composerPopoverPlacement(params: {
   triggerTop: number;
@@ -119,9 +119,12 @@ export function composerPopoverPlacement(params: {
   viewportHeight: number;
 }): ComposerPopoverPlacement {
   const availableTop = params.cardTop - params.headerBottom;
+  const availableBottom = params.viewportHeight - params.cardBottom;
   if (
     Number.isFinite(availableTop) &&
-    availableTop < COMPOSER_POPOVER_MIN_TOP_SPACE
+    Number.isFinite(availableBottom) &&
+    availableTop < COMPOSER_POPOVER_MIN_TOP_SPACE &&
+    availableBottom > availableTop
   ) {
     return {
       side: "bottom",

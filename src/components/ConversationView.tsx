@@ -116,6 +116,7 @@ export interface ConversationViewProps {
     content: string;
     agentMode: boolean;
     planMode: boolean;
+    attachmentIds?: number[];
   } | null;
   onInitialPromptConsumed?: () => void;
 }
@@ -706,11 +707,17 @@ export default function ConversationView({
   };
 
   const submitContent = useCallback(
-    async (content: string, useAgentMode: boolean, usePlanMode: boolean) => {
+    async (
+      content: string,
+      useAgentMode: boolean,
+      usePlanMode: boolean,
+      overrideAttachmentIds?: number[]
+    ) => {
       if (!content || !selectedProvider || !selectedModel) return;
       shouldAutoScrollRef.current = true;
       setShowScrollDown(false);
-      const attachmentIds = attachments.map((attachment) => attachment.id);
+      const attachmentIds =
+        overrideAttachmentIds ?? attachments.map((attachment) => attachment.id);
       const hasAutomaticSkills = Boolean(
         promptContext.references?.automatic_skills?.length
       );
@@ -799,7 +806,8 @@ export default function ConversationView({
     void submitContent(
       initialPrompt.content,
       initialPrompt.agentMode,
-      initialPrompt.planMode
+      initialPrompt.planMode,
+      initialPrompt.attachmentIds
     );
   }, [conversationId, initialPrompt, onInitialPromptConsumed, submitContent]);
 

@@ -69,6 +69,7 @@ pub fn run() {
             commands::attachments::attach_file,
             commands::attachments::list_attachments,
             commands::attachments::remove_attachment,
+            commands::attachments::save_clipboard_image,
             commands::providers::list_providers,
             commands::providers::supported_providers,
             commands::providers::list_available_providers,

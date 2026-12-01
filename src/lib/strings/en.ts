@@ -364,7 +364,7 @@ export const en = {
   "conv.slashAgentDesc": "Switch composer to Agent mode",
   "conv.slashPlanDesc": "Toggle Agent Plan mode",
   "conv.slashCompactDesc": "Compact older conversation context",
-  "conv.slashAttachDesc": "Attach files in Chat mode",
+  "conv.slashAttachDesc": "Attach files",
   "conv.slashClearDesc": "Clear the current draft",
   "conv.slashSettingsDesc": "Open Settings",
   "conv.mentionTriggerAria": "Mention context",

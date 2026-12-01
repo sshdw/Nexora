@@ -344,7 +344,7 @@ export const ru: Record<StringKey, string> = {
   "conv.slashAgentDesc": "Переключить ввод в режим агента",
   "conv.slashPlanDesc": "Переключить режим плана агента",
   "conv.slashCompactDesc": "Сжать ранний контекст разговора",
-  "conv.slashAttachDesc": "Прикрепить файлы в режиме чата",
+  "conv.slashAttachDesc": "Прикрепить файлы",
   "conv.slashClearDesc": "Очистить текущий черновик",
   "conv.slashSettingsDesc": "Открыть настройки",
   "conv.mentionTriggerAria": "Упомянуть контекст",

@@ -60,6 +60,23 @@ import type { WorkspaceStore } from "../lib/useWorkspace";
 import ComposerAutonomyHint from "./ComposerAutonomyHint";
 import Composer, { type ComposerProps } from "./Composer";
 
+const { tauriDragHandlers } = vi.hoisted(() => ({
+  tauriDragHandlers: new Set<(event: { payload: unknown }) => void>(),
+}));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: vi.fn(
+      async (handler: (event: { payload: unknown }) => void) => {
+        tauriDragHandlers.add(handler);
+        return () => {
+          tauriDragHandlers.delete(handler);
+        };
+      }
+    ),
+  }),
+}));
+
 vi.mock("../lib/tauri", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/tauri")>(),
   listPromptSkills: vi.fn().mockResolvedValue([]),
@@ -93,6 +110,7 @@ function mockReducedMotion(matches: boolean): void {
 
 afterEach(() => {
   cleanup();
+  tauriDragHandlers.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.mocked(listPromptSkills).mockReset().mockResolvedValue([]);
@@ -2426,5 +2444,152 @@ describe("composer — Stage 5 PR 5B: Plan toggle and / + @ triggers", () => {
       },
     });
     expect(onPasteFiles).toHaveBeenCalledWith([pastedShot]);
+  });
+
+  it("seeds / or @ from + handoff so typing filters instead of closing the menu", () => {
+    const { rerender } = render(<StatefulComposer />);
+    const field = screen.getByLabelText("Message") as HTMLTextAreaElement;
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+    expect(field).toHaveValue("/");
+
+    fireEvent.change(field, { target: { value: "/pl", selectionStart: 3 } });
+    const slashList = screen.getByRole("listbox", {
+      name: "Available slash commands",
+    });
+    expect(within(slashList).getByRole("option", { name: /\/plan/ })).toBeInTheDocument();
+    expect(within(slashList).queryByRole("option", { name: /\/chat/ })).toBeNull();
+
+    // Clear and test + -> Mentions handoff with workspace root.
+    fireEvent.change(field, { target: { value: "Check", selectionStart: 5 } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Mentions/ }));
+    expect(field).toHaveValue("Check @");
+
+    fireEvent.change(field, { target: { value: "Check @choose", selectionStart: 13 } });
+    expect(
+      screen.getByRole("listbox", { name: "Available context references" })
+    ).toBeInTheDocument();
+    rerender(<StatefulComposer />);
+  });
+
+  it("defaults activeSlashIndex to first enabled option and cleans /attach copy", () => {
+    render(<StatefulComposer />);
+    const field = screen.getByLabelText("Message");
+    fireEvent.change(field, { target: { value: "/", selectionStart: 1 } });
+
+    const list = screen.getByRole("listbox", { name: "Available slash commands" });
+    const agentOpt = within(list).getByRole("option", { name: /\/agent/ });
+    const chatOpt = within(list).getByRole("option", { name: /\/chat/ });
+    const attachOpt = within(list).getByRole("option", { name: /\/attach/ });
+    expect(agentOpt).toBeDisabled();
+    expect(agentOpt).toHaveAttribute("aria-selected", "false");
+    expect(chatOpt).toHaveAttribute("aria-selected", "true");
+    expect(attachOpt).toHaveTextContent("Attach files");
+    expect(attachOpt).not.toHaveTextContent("in Chat mode");
+  });
+
+  it("applies maxHeight on + and Access menus and suppresses radio focus on pointer open", () => {
+    const header = document.createElement("div");
+    header.className = "nex-tabstrip";
+    vi.spyOn(header, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 960, 40)
+    );
+    document.body.appendChild(header);
+
+    const { container } = renderComposer({ agentMode: true });
+    const shell = container.querySelector(".nex-composer-shell") as HTMLElement;
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(100, 308, 760, 86)
+    );
+    vi.stubGlobal("innerHeight", 720);
+
+    try {
+      const addTrigger = screen.getByRole("button", { name: "Add" });
+      fireEvent.click(addTrigger);
+      const plusMenu = document.querySelector(".nex-composer-plus-menu") as HTMLElement;
+      expect(plusMenu).not.toBeNull();
+      expect(plusMenu.style.maxHeight).toBe("310px");
+
+      const accessTrigger = screen.getByRole("button", { name: "Access profile" });
+      fireEvent.pointerDown(accessTrigger);
+      fireEvent.click(accessTrigger);
+      const accessGroup = screen.getByRole("radiogroup", {
+        name: "Access profile",
+      });
+      const accessMenu = accessGroup.closest(
+        '[data-slot="popover-content"]'
+      ) as HTMLElement;
+      expect(accessMenu.style.maxHeight).toBe("310px");
+      const checkedRadio = within(accessGroup).getByRole("radio", {
+        name: "Auto-approve safe",
+      });
+      expect(checkedRadio).not.toHaveFocus();
+    } finally {
+      header.remove();
+    }
+  });
+
+  it("ignores Tauri native drops outside shell, when hidden, or behind an open modal", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    const onDropPaths = vi.fn();
+    const { container } = renderComposer({
+      agentMode: true,
+      onDropPaths,
+    });
+    await waitFor(() => expect(tauriDragHandlers.size).toBe(1));
+
+    const shell = container.querySelector(".nex-composer-shell") as HTMLElement;
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(100, 300, 600, 90)
+    );
+    const emit = (payload: unknown) => {
+      for (const handler of tauriDragHandlers) {
+        handler({ payload });
+      }
+    };
+
+    // Outside shell bounds -> ignored.
+    emit({
+      type: "drop",
+      paths: ["D:/tmp/outside.png"],
+      position: { x: 20, y: 20 },
+    });
+    expect(onDropPaths).not.toHaveBeenCalled();
+
+    // Behind open modal -> ignored even when inside shell rect.
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    document.body.appendChild(modal);
+    try {
+      emit({
+        type: "drop",
+        paths: ["D:/tmp/under-modal.png"],
+        position: { x: 200, y: 340 },
+      });
+      expect(onDropPaths).not.toHaveBeenCalled();
+    } finally {
+      modal.remove();
+    }
+
+    // Hidden shell (overlay active) -> ignored.
+    shell.setAttribute("aria-hidden", "true");
+    emit({
+      type: "drop",
+      paths: ["D:/tmp/hidden.png"],
+      position: { x: 200, y: 340 },
+    });
+    expect(onDropPaths).not.toHaveBeenCalled();
+    shell.removeAttribute("aria-hidden");
+
+    // Inside visible shell with no modal -> accepted.
+    emit({
+      type: "drop",
+      paths: ["D:/tmp/inside.png"],
+      position: { x: 200, y: 340 },
+    });
+    expect(onDropPaths).toHaveBeenCalledWith(["D:/tmp/inside.png"]);
   });
 });

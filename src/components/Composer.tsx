@@ -336,6 +336,7 @@ export default function Composer({
   const handoffTargetRef = useRef<"slash" | "mention" | null>(null);
   const handoffGuardRef = useRef(false);
   const handoffRafRef = useRef<number | null>(null);
+  const accessPointerOpenRef = useRef(false);
 
   const hasLiveDraft = live && draft.trim() !== "";
   const liveTextOnlyBlocked =
@@ -377,32 +378,45 @@ export default function Composer({
       .then(({ getCurrentWebview }) =>
         getCurrentWebview().onDragDropEvent((event) => {
           if (cancelled) return;
+          const isShellDropTarget = (
+            pos: { x: number; y: number } | undefined
+          ): boolean => {
+            if (!canAttach) return false;
+            if (
+              document.querySelector('[role="dialog"][aria-modal="true"]') !==
+              null
+            ) {
+              return false;
+            }
+            const shell = shellRef.current;
+            if (!shell) return false;
+            if (shell.closest('[aria-hidden="true"], [inert]') !== null) {
+              return false;
+            }
+            const rect = shell.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return false;
+            if (!pos) return false;
+            const scale = window.devicePixelRatio || 1;
+            const x = pos.x / scale;
+            const y = pos.y / scale;
+            return (
+              x >= rect.left &&
+              x <= rect.right &&
+              y >= rect.top &&
+              y <= rect.bottom
+            );
+          };
           const payload = event.payload;
           if (payload.type === "enter" || payload.type === "over") {
-            if (!canAttach) {
-              setDragOver(false);
-              return;
-            }
-            const rect = shellRef.current?.getBoundingClientRect();
-            const pos = payload.position;
-            if (rect && pos) {
-              const scale = window.devicePixelRatio || 1;
-              const x = pos.x / scale;
-              const y = pos.y / scale;
-              const inside =
-                x >= rect.left &&
-                x <= rect.right &&
-                y >= rect.top &&
-                y <= rect.bottom;
-              setDragOver(inside);
-            } else {
-              setDragOver(true);
-            }
+            setDragOver(isShellDropTarget(payload.position));
           } else if (payload.type === "leave") {
             setDragOver(false);
           } else if (payload.type === "drop") {
             setDragOver(false);
-            if (canAttach && payload.paths.length > 0) {
+            if (
+              isShellDropTarget(payload.position) &&
+              payload.paths.length > 0
+            ) {
               onDropPaths(payload.paths);
             }
           }
@@ -419,29 +433,68 @@ export default function Composer({
     };
   }, [canAttach, onDropPaths]);
 
-  const handoffFromPlus = useCallback((target: "slash" | "mention") => {
-    handoffTargetRef.current = target;
-    handoffGuardRef.current = true;
-    setPlusOpen(false);
-    if (target === "slash") {
-      setMentionOpen(false);
-      setSlashHighlight(null);
-      setSlashOpen(true);
-    } else {
-      setSlashOpen(false);
-      setMentionHighlight(0);
-      setMentionOpen(true);
-    }
-    fieldRef.current?.focus();
-    if (handoffRafRef.current !== null) {
-      cancelAnimationFrame(handoffRafRef.current);
-    }
-    handoffRafRef.current = requestAnimationFrame(() => {
-      handoffRafRef.current = null;
-      handoffGuardRef.current = false;
-      fieldRef.current?.focus();
-    });
-  }, []);
+  const handoffFromPlus = useCallback(
+    (target: "slash" | "mention") => {
+      handoffTargetRef.current = target;
+      handoffGuardRef.current = true;
+      setPlusOpen(false);
+      const field = fieldRef.current;
+      const rawPos =
+        field && document.activeElement === field
+          ? field.selectionStart
+          : (caret ?? draft.length);
+      const pos = Math.max(0, Math.min(rawPos, draft.length));
+
+      if (target === "slash") {
+        if (draft.trim() === "") {
+          onDraftChange("/");
+          setCaret(1);
+          includedCaret.current = 1;
+        } else if (/^\/[^\s]*$/.test(draft)) {
+          setCaret(draft.length);
+          includedCaret.current = draft.length;
+        }
+        setMentionOpen(false);
+        setSlashHighlight(null);
+        setSlashOpen(true);
+      } else {
+        if (!mentionAt(draft, pos)) {
+          const prefix = pos > 0 && !/\s/.test(draft[pos - 1]) ? " @" : "@";
+          const nextDraft = draft.slice(0, pos) + prefix + draft.slice(pos);
+          const nextCaret = pos + prefix.length;
+          onDraftChange(nextDraft);
+          setCaret(nextCaret);
+          includedCaret.current = nextCaret;
+        } else {
+          setCaret(pos);
+          includedCaret.current = pos;
+        }
+        setSlashOpen(false);
+        setMentionHighlight(0);
+        setMentionOpen(true);
+      }
+
+      field?.focus();
+      if (handoffRafRef.current !== null) {
+        cancelAnimationFrame(handoffRafRef.current);
+      }
+      handoffRafRef.current = requestAnimationFrame(() => {
+        handoffRafRef.current = null;
+        handoffGuardRef.current = false;
+        const el = fieldRef.current;
+        el?.focus();
+        if (
+          el &&
+          includedCaret.current !== null &&
+          el.value.length >= includedCaret.current
+        ) {
+          el.setSelectionRange(includedCaret.current, includedCaret.current);
+          includedCaret.current = null;
+        }
+      });
+    },
+    [caret, draft, onDraftChange]
+  );
 
   const togglePlanMode = useCallback(() => {
     if (!agentMode) return;
@@ -625,7 +678,21 @@ export default function Composer({
     togglePlanMode,
   ]);
 
-  const activeSlashIndex = (slashHighlight ?? 0) % Math.max(1, slashItems.length);
+  const firstEnabledSlashIndex = slashItems.findIndex((item) => !item.disabled);
+  const defaultSlashIndex = firstEnabledSlashIndex >= 0 ? firstEnabledSlashIndex : 0;
+  const activeSlashIndex = (slashHighlight ?? defaultSlashIndex) % Math.max(1, slashItems.length);
+  const stepSlashIndex = useCallback(
+    (current: number, delta: 1 | -1): number => {
+      const len = slashItems.length;
+      if (len === 0) return 0;
+      for (let offset = 1; offset <= len; offset += 1) {
+        const candidate = (current + delta * offset + len) % len;
+        if (!slashItems[candidate]?.disabled) return candidate;
+      }
+      return (current + delta + len) % len;
+    },
+    [slashItems]
+  );
   const keepSlashOptionVisible = useCallback((option: HTMLButtonElement | null) => {
     const list = option?.closest("ul");
     if (!option || !list) return;
@@ -1236,12 +1303,16 @@ export default function Composer({
                   }
                   if (event.key === "ArrowDown" && slashItems.length > 0) {
                     event.preventDefault();
-                    setSlashHighlight((i) => ((i ?? 0) + 1) % slashItems.length);
+                    setSlashHighlight((i) =>
+                      stepSlashIndex(i ?? defaultSlashIndex, 1)
+                    );
                     return;
                   }
                   if (event.key === "ArrowUp" && slashItems.length > 0) {
                     event.preventDefault();
-                    setSlashHighlight((i) => ((i ?? 0) - 1 + slashItems.length) % slashItems.length);
+                    setSlashHighlight((i) =>
+                      stepSlashIndex(i ?? defaultSlashIndex, -1)
+                    );
                     return;
                   }
                   if (event.key === "Enter" && !event.shiftKey) {
@@ -1358,6 +1429,11 @@ export default function Composer({
                   side={plusLayout.side}
                   sideOffset={plusLayout.sideOffset}
                   collisionPadding={8}
+                  style={
+                    plusLayout.maxHeight === undefined
+                      ? undefined
+                      : { maxHeight: plusLayout.maxHeight }
+                  }
                   className="nex-composer-plus-menu"
                   onCloseAutoFocus={(event) => {
                     if (handoffTargetRef.current !== null) {
@@ -1455,6 +1531,7 @@ export default function Composer({
                 <Popover
                   onOpenChange={(next) => {
                     if (next) accessLayout.measure();
+                    else accessPointerOpenRef.current = false;
                   }}
                 >
                   <PopoverAnchor asChild>
@@ -1472,6 +1549,12 @@ export default function Composer({
                               : "nex-composer-autonomy-trigger"
                           }
                           aria-label={t("access.label")}
+                          onPointerDown={() => {
+                            accessPointerOpenRef.current = true;
+                          }}
+                          onKeyDown={() => {
+                            accessPointerOpenRef.current = false;
+                          }}
                         >
                           <AccessProfileIcon
                             profile={autonomy.access.profile}
@@ -1494,7 +1577,21 @@ export default function Composer({
                     side={accessLayout.side}
                     sideOffset={accessLayout.sideOffset}
                     collisionPadding={8}
+                    style={
+                      accessLayout.maxHeight === undefined
+                        ? undefined
+                        : { maxHeight: accessLayout.maxHeight }
+                    }
                     className="nex-composer-autonomy-menu"
+                    onOpenAutoFocus={(event) => {
+                      if (accessPointerOpenRef.current) {
+                        accessPointerOpenRef.current = false;
+                        event.preventDefault();
+                        (event.currentTarget as HTMLElement).focus({
+                          preventScroll: true,
+                        });
+                      }
+                    }}
                   >
                     <AccessProfileControl
                       store={autonomy.access}

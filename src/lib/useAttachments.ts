@@ -26,8 +26,11 @@ import {
   attachFile,
   listAttachments,
   removeAttachment,
+  saveClipboardImage,
 } from "./tauri";
 import { getLocale, tr } from "./strings";
+
+const MAX_CLIPBOARD_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export interface AttachmentsStore {
   /** The conversation's draft attachments (backend order). */
@@ -58,6 +61,7 @@ export function useAttachments(
   // Guards against stale responses after rapid conversation switching: only
   // results for the currently selected conversation may update state.
   const activeConversationRef = useRef<number | null>(null);
+  const nextStagedIdRef = useRef<number>(-1);
 
   const refresh = useCallback(async (): Promise<void> => {
     const requestedId = conversationId;
@@ -86,7 +90,31 @@ export function useAttachments(
 
   const attachPaths = useCallback(
     async (paths: readonly string[]): Promise<void> => {
-      if (conversationId === null || paths.length === 0) return;
+      if (paths.length === 0) return;
+      if (conversationId === null) {
+        setError(null);
+        const staged: Attachment[] = [];
+        for (const filePath of paths) {
+          const trimmed = filePath.trim();
+          if (!trimmed) continue;
+          const fileName = baseName(trimmed);
+          const id = nextStagedIdRef.current;
+          nextStagedIdRef.current -= 1;
+          staged.push({
+            id,
+            conversation_id: 0,
+            message_id: null,
+            file_name: fileName,
+            file_path: trimmed,
+            file_size_bytes: null,
+            mime_type: guessMimeType(fileName),
+          });
+        }
+        if (staged.length > 0) {
+          setAttachments((prev) => [...prev, ...staged]);
+        }
+        return;
+      }
       setError(null);
       setBusy(true);
       try {
@@ -120,21 +148,54 @@ export function useAttachments(
 
   const attachFiles = useCallback(
     async (files: readonly File[]): Promise<void> => {
-      if (conversationId === null || files.length === 0) return;
+      if (files.length === 0) return;
+      const requestedId = conversationId;
       const paths: string[] = [];
-      let sawPathless = false;
-      for (const file of files) {
-        const nativePath = (file as File & { path?: unknown }).path;
-        if (typeof nativePath === "string" && nativePath.trim() !== "") {
-          paths.push(nativePath.trim());
-        } else {
-          sawPathless = true;
+      let sawUnsupportedPathless = false;
+      let imageFailure: CommandError | null = null;
+      setError(null);
+      setBusy(true);
+      try {
+        for (const file of files) {
+          const nativePath = (file as File & { path?: unknown }).path;
+          if (typeof nativePath === "string" && nativePath.trim() !== "") {
+            paths.push(nativePath.trim());
+          } else if (file.type.startsWith("image/")) {
+            if (file.size > MAX_CLIPBOARD_IMAGE_BYTES) {
+              imageFailure = {
+                kind: "invalid_input",
+                message: tr(getLocale(), "conv.pasteImageNeedsFile"),
+              };
+              continue;
+            }
+            try {
+              const buf =
+                typeof file.arrayBuffer === "function"
+                  ? await file.arrayBuffer()
+                  : await new Response(file).arrayBuffer();
+              const savedPath = await saveClipboardImage(
+                new Uint8Array(buf),
+                file.type
+              );
+              if (activeConversationRef.current !== requestedId) return;
+              paths.push(savedPath);
+            } catch (e) {
+              imageFailure = toCommandError(e);
+            }
+          } else {
+            sawUnsupportedPathless = true;
+          }
         }
+      } finally {
+        setBusy(false);
       }
+      if (activeConversationRef.current !== requestedId) return;
       if (paths.length > 0) {
         await attachPaths(paths);
       }
-      if (sawPathless && paths.length === 0) {
+      if (imageFailure && paths.length === 0) {
+        setError(imageFailure);
+      } else if (sawUnsupportedPathless && paths.length === 0) {
         setError({
           kind: "invalid_input",
           message: tr(getLocale(), "conv.pasteImageNeedsFile"),
@@ -145,7 +206,6 @@ export function useAttachments(
   );
 
   const pickAndAttach = useCallback(async (): Promise<void> => {
-    if (conversationId === null) return;
     setError(null);
     let selection: string | string[] | null = null;
     try {
@@ -163,10 +223,15 @@ export function useAttachments(
 
     const paths = Array.isArray(selection) ? selection : [selection];
     await attachPaths(paths);
-  }, [attachPaths, conversationId]);
+  }, [attachPaths]);
 
   const remove = useCallback(
     async (id: number): Promise<void> => {
+      if (conversationId === null) {
+        setError(null);
+        setAttachments((prev) => prev.filter((item) => item.id !== id));
+        return;
+      }
       setError(null);
       setBusy(true);
       try {
@@ -178,7 +243,7 @@ export function useAttachments(
         setBusy(false);
       }
     },
-    [refresh]
+    [conversationId, refresh]
   );
 
   return {

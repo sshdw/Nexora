@@ -10,6 +10,7 @@
 //! Files are admitted through bounded, no-follow reads and copied to the app-owned
 //! store before the draft row is committed. User originals are never mutated.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::managed_attachments::{self, AttachmentStore, MAX_FILES, MAX_TOTAL_BYTES};
@@ -217,6 +218,69 @@ fn io_error() -> AttachmentError {
         field: "file_path",
         reason: "file unavailable, changed, or exceeds the 20 MiB limit",
     }
+}
+
+/// Maximum size for a clipboard-pasted image (10 MiB).
+pub(crate) const MAX_CLIPBOARD_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+fn clipboard_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("jpg")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else {
+        None
+    }
+}
+
+/// Validate clipboard-pasted image bytes (10 MiB cap + PNG/JPEG/WEBP/GIF magic
+/// bytes) and persist them under `<app_data_dir>/pasted-images/paste-<uuid>.<ext>`.
+pub(crate) fn save_clipboard_image(
+    app_data_dir: &Path,
+    bytes: &[u8],
+    mime_type: &str,
+) -> Result<String> {
+    if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err(AttachmentError::InvalidInput {
+            field: "bytes",
+            reason: "must be non-empty and at most 10 MiB",
+        });
+    }
+    if mime_type.chars().count() > 127 {
+        return Err(AttachmentError::InvalidInput {
+            field: "mime_type",
+            reason: "must be at most 127 characters",
+        });
+    }
+    let ext = clipboard_image_extension(bytes).ok_or(AttachmentError::InvalidInput {
+        field: "bytes",
+        reason: "supported image format (PNG, JPEG, WEBP, GIF) required",
+    })?;
+    let dir = app_data_dir.join("pasted-images");
+    std::fs::create_dir_all(&dir).map_err(|_| AttachmentError::InvalidInput {
+        field: "file_path",
+        reason: "clipboard image could not be saved",
+    })?;
+    let dest = dir.join(format!("paste-{}.{ext}", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+        .map_err(|_| AttachmentError::InvalidInput {
+            field: "file_path",
+            reason: "clipboard image could not be saved",
+        })?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| AttachmentError::InvalidInput {
+            field: "file_path",
+            reason: "clipboard image could not be saved",
+        })?;
+    Ok(dest.to_string_lossy().into_owned())
 }
 
 /// Derive the representation from bytes and a supported text/code suffix;
@@ -1656,5 +1720,63 @@ mod tests {
         assert!(!reason.contains("id_blocklist_test"));
 
         let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    fn save_clipboard_image_validates_magic_bytes_size_and_writes_under_app_data() {
+        let id = FILE_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let app_data = std::env::temp_dir().join(format!(
+            "nexora-clipboard-img-{}-{id}.d",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&app_data).expect("create temp app_data");
+
+        let png = b"\x89PNG\r\n\x1a\nfake-png-body";
+        let saved = save_clipboard_image(&app_data, png, "image/png").expect("save png");
+        let saved_path = Path::new(&saved);
+        assert!(saved_path.starts_with(app_data.join("pasted-images")));
+        assert_eq!(saved_path.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(std::fs::read(saved_path).expect("read saved png"), png);
+
+        let jpg = b"\xff\xd8\xff\xe0jpeg";
+        let saved_jpg = save_clipboard_image(&app_data, jpg, "image/jpeg").expect("save jpg");
+        assert!(Path::new(&saved_jpg)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg")));
+
+        let webp = b"RIFF\x00\x00\x00\x00WEBPbody";
+        let saved_webp = save_clipboard_image(&app_data, webp, "image/webp").expect("save webp");
+        assert!(Path::new(&saved_webp)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("webp")));
+
+        let gif = b"GIF89a...";
+        let saved_gif = save_clipboard_image(&app_data, gif, "image/gif").expect("save gif");
+        assert!(Path::new(&saved_gif)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gif")));
+
+        // Invalid magic bytes rejected without leaking paths.
+        let bad = save_clipboard_image(&app_data, b"not-an-image", "image/png");
+        assert!(matches!(
+            bad,
+            Err(AttachmentError::InvalidInput { field: "bytes", .. })
+        ));
+
+        // Empty and > 10 MiB rejected.
+        let empty = save_clipboard_image(&app_data, b"", "image/png");
+        assert!(matches!(
+            empty,
+            Err(AttachmentError::InvalidInput { field: "bytes", .. })
+        ));
+        let mut oversized = vec![0_u8; MAX_CLIPBOARD_IMAGE_BYTES + 1];
+        oversized[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        let too_big = save_clipboard_image(&app_data, &oversized, "image/png");
+        assert!(matches!(
+            too_big,
+            Err(AttachmentError::InvalidInput { field: "bytes", .. })
+        ));
+
+        let _ = std::fs::remove_dir_all(&app_data);
     }
 }

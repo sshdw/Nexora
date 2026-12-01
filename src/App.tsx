@@ -46,6 +46,7 @@ import {
   matchesCombo,
 } from "./lib/shortcuts";
 import { useAppearance } from "./lib/useAppearance";
+import { useAttachments } from "./lib/useAttachments";
 import { useAutonomy } from "./lib/useAutonomy";
 import { LocaleProvider, useLocale, useStrings } from "./lib/useLocale";
 import { useConversations } from "./lib/useConversations";
@@ -55,7 +56,7 @@ import { useImportExport } from "./lib/useImportExport";
 import { useOnboarding } from "./lib/useOnboarding";
 import { readLastSession, rememberSession } from "./lib/lastSession";
 import { useOverlayRouter } from "./lib/useOverlayRouter";
-import type { ConnectionModelCapabilities } from "./lib/tauri";
+import { attachFile, type ConnectionModelCapabilities } from "./lib/tauri";
 import {
   formatLocalGroupName,
   isLocalProvider,
@@ -172,11 +173,13 @@ function AppShell() {
   const [draftThreadAgentMode, setDraftThreadAgentMode] = useState(true);
   const [draftThreadPlanMode, setDraftThreadPlanMode] = useState(false);
   const [draftThreadCreating, setDraftThreadCreating] = useState(false);
+  const draftAttachments = useAttachments(null);
   const [pendingInitialPrompt, setPendingInitialPrompt] = useState<{
     conversationId: number;
     content: string;
     agentMode: boolean;
     planMode: boolean;
+    attachmentIds?: number[];
   } | null>(null);
   const [promptDrafts, setPromptDrafts] = useState<Record<number, ComposerPromptDraft>>({});
   const reviewingTabs = useRef(new Set<number>());
@@ -516,11 +519,23 @@ function AppShell() {
     try {
       const id = await create();
       if (id !== null) {
+        const attachmentIds: number[] = [];
+        for (const staged of draftAttachments.attachments) {
+          const attached = await attachFile(
+            id,
+            staged.file_name,
+            staged.file_path,
+            staged.mime_type
+          );
+          attachmentIds.push(attached.id);
+        }
+        await draftAttachments.refresh();
         setPendingInitialPrompt({
           conversationId: id,
           content,
           agentMode: draftThreadAgentMode,
           planMode: draftThreadAgentMode && draftThreadPlanMode,
+          attachmentIds,
         });
         setDraftThreadText("");
         tabs.open(id);
@@ -910,22 +925,30 @@ function AppShell() {
           <div className="nex-pane-body">
             <div className="nex-main-conversation is-empty">
               <div className="nex-thread" aria-hidden="true" />
+              {draftAttachments.error && (
+                <div className="nex-composer-strip-error nex-fade-in" role="alert">
+                  {draftAttachments.error.message}
+                </div>
+              )}
               <Composer
                 draft={draftThreadText}
                 onDraftChange={setDraftThreadText}
                 onSubmit={() => void handleDraftThreadSubmit()}
                 sending={draftThreadCreating}
                 agentBusy={false}
-                attachmentsBusy={false}
+                attachmentsBusy={draftAttachments.busy}
                 canSend={Boolean(
                   draftThreadText.trim() &&
                     providers.selectedProvider &&
                     providers.selectedModel &&
-                    !draftThreadCreating
+                    !draftThreadCreating &&
+                    !draftAttachments.busy
                 )}
-                attachments={[]}
-                onPickFiles={() => {}}
-                onRemoveAttachment={() => {}}
+                attachments={draftAttachments.attachments}
+                onPickFiles={() => void draftAttachments.pickAndAttach()}
+                onDropPaths={(paths) => void draftAttachments.attachPaths(paths)}
+                onPasteFiles={(files) => void draftAttachments.attachFiles(files)}
+                onRemoveAttachment={(id) => void draftAttachments.remove(id)}
                 agentMode={draftThreadAgentMode}
                 onAgentModeChange={setDraftThreadAgentMode}
                 planMode={draftThreadAgentMode ? draftThreadPlanMode : false}
