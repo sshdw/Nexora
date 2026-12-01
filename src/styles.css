@@ -11,18 +11,18 @@
    live in components.css.
    ============================================================ */
 
-/* ---- App shell: single column (Dock is a fixed overlay) ----
-   The navigation rail is gone: App.tsx renders the Dock as a fixed
-   overlay outside this grid, so `.nex-main` is the only in-flow child
-   and a single track is the honest structure. A second column would
-   auto-place `.nex-main` into it and leave an empty `1fr` beside it. */
+/* ---- App shell: flex row (<LeftSidebar /> + .nex-main) ----
+   Unified collapsible left sidebar sits in flow as a flex child
+   (256px expanded at >= 1180px, 52px collapsed rail). Below 1180px,
+   expanding renders an overlay drawer while a 52px rail spacer holds
+   stage geometry steady so .nex-main never reflows. */
 .nex-app {
-  display: grid;
-  grid-template-columns: 1fr;
+  display: flex;
+  flex-direction: row;
   width: 100vw;
   height: 100vh;
-  background: var(--color-surface-canvas);
-  color: var(--color-on-surface);
+  background: var(--bg-canvas);
+  color: var(--foreground);
   font-family: var(--type-family);
   font-size: var(--type-size-body-medium);
   font-weight: var(--type-weight-regular);

@@ -217,7 +217,7 @@ describe("Sidebar migrated surface (#230 Phase 1)", () => {
     const shell = readRepoFile("src/styles.css");
     const appRule = /^\.nex-app \{[\s\S]*?\n\}/m.exec(shell)?.[0] ?? "";
     expect(appRule).not.toMatch(/--nex-sys-layout-sidebar-width/);
-    expect(appRule).toMatch(/grid-template-columns:\s*1fr\s*;/);
+    expect(appRule).toMatch(/display:\s*flex;\s*flex-direction:\s*row;/);
   });
 
   it("keeps the row's title truncating and its date out of that box", () => {

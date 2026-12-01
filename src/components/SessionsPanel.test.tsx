@@ -63,7 +63,7 @@ function renderPanel(overrides: Partial<SessionsPanelProps> = {}) {
 const filter = () => screen.getByRole("searchbox", { name: "Filter sessions" });
 
 describe("sessions panel — list", () => {
-  it("lists every conversation with its title", () => {
+  it("lists active conversations by default and collapses Archived (N) behind a disclosure toggle", () => {
     renderPanel();
     expect(
       screen.getByRole("button", { name: /Alpha thread/ })
@@ -72,16 +72,27 @@ describe("sessions panel — list", () => {
       screen.getByRole("button", { name: /Beta thread/ })
     ).toBeInTheDocument();
     expect(
+      screen.queryByRole("button", { name: /Old alpha notes/ })
+    ).toBeNull();
+
+    const archivedToggle = screen.getByRole("button", {
+      name: "Archived (1)",
+    });
+    expect(archivedToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(archivedToggle);
+    expect(archivedToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
       screen.getByRole("button", { name: /Old alpha notes/ })
     ).toBeInTheDocument();
   });
 
-  it("groups active and archived without re-sorting", () => {
+  it("groups active and archived without re-sorting when Archived is expanded", () => {
     const { container } = renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
     const groups = [...container.querySelectorAll(".nex-dock-panel-group")].map(
       (node) => node.textContent
     );
-    expect(groups).toEqual(["Active", "Archived"]);
+    expect(groups).toEqual(["Active"]);
     // The store is already `updated_at DESC`; the partition keeps that order.
     const rows = [...container.querySelectorAll(".nex-sessions-row-title")].map(
       (node) => node.textContent
@@ -354,12 +365,14 @@ describe("sessions panel — archive and restore", () => {
     expect(onArchive).toHaveBeenCalledWith(1);
     expect(onRestore).not.toHaveBeenCalled();
 
+    fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
     fireEvent.click(action("Old alpha notes", "Restore conversation"));
     expect(onRestore).toHaveBeenCalledWith(3);
   });
 
   it("offers only the action the row's own status allows", () => {
     renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
     expect(
       within(rowActions("Alpha thread")).queryByRole("button", {
         name: "Restore conversation",
@@ -445,13 +458,21 @@ describe("sessions panel — action reveal", () => {
     expect(body).not.toMatch(/display:\s*none/);
     expect(body).not.toMatch(/visibility:\s*hidden/);
 
-    const reveal = sheet.slice(
-      sheet.indexOf(".nex-sessions-item:hover .nex-sessions-row-actions,")
+    const focusRevealStart = sheet.indexOf(
+      ".nex-sessions-item:focus-within .nex-sessions-row-actions {"
     );
-    expect(reveal.slice(0, reveal.indexOf("}"))).toMatch(/opacity:\s*1/);
-    expect(reveal).toContain(
-      ".nex-sessions-item:focus-within .nex-sessions-row-actions"
+    expect(focusRevealStart).toBeGreaterThan(-1);
+    expect(
+      sheet.slice(focusRevealStart, sheet.indexOf("}", focusRevealStart))
+    ).toMatch(/opacity:\s*1/);
+
+    const hoverRevealStart = sheet.indexOf(
+      ".nex-sessions-item:hover .nex-sessions-row-actions {"
     );
+    expect(hoverRevealStart).toBeGreaterThan(-1);
+    expect(
+      sheet.slice(hoverRevealStart, sheet.indexOf("}", hoverRevealStart))
+    ).toMatch(/opacity:\s*1/);
   });
 
   it("fades the viewport's bottom edge into the panel surface", () => {
@@ -520,6 +541,9 @@ describe("sessions panel — export", () => {
     "exports exact inactive row %i without navigation or mutation",
     (id, title) => {
       const props = renderPanel({ activeId: 1 });
+      if (id === 3) {
+        fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
+      }
       const button = action(title, "Export conversation");
       button.focus();
       fireEvent.click(button);
@@ -540,7 +564,11 @@ describe("sessions panel — export", () => {
         [...props.container.querySelectorAll(".nex-sessions-row-title")].map(
           (row) => row.textContent
         )
-      ).toEqual(["Alpha thread", "Beta thread", "Old alpha notes"]);
+      ).toEqual(
+        id === 3
+          ? ["Alpha thread", "Beta thread", "Old alpha notes"]
+          : ["Alpha thread", "Beta thread"]
+      );
     }
   );
 
@@ -568,11 +596,54 @@ describe("sessions panel — export", () => {
     window.localStorage.setItem("nexora.locale", "ru");
     try {
       renderPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Архив (1)" }));
       expect(
         screen.getAllByRole("button", { name: "Экспортировать разговор" })
       ).toHaveLength(3);
     } finally {
       window.localStorage.removeItem("nexora.locale");
     }
+  });
+});
+
+describe("sessions panel — Stage 13 live indicators and search polish (#29, #33)", () => {
+  it("renders a monochrome Spinner for running rows and a --state-warn dot + Approval label for parked rows", () => {
+    renderPanel({
+      liveStatuses: {
+        1: "running",
+        2: "approval",
+      },
+    });
+    const alphaRow = screen.getByRole("button", { name: /Alpha thread/ });
+    expect(
+      alphaRow.querySelector(".nex-sessions-status-spinner")
+    ).not.toBeNull();
+    expect(alphaRow).toHaveTextContent("Running");
+
+    const betaRow = screen.getByRole("button", { name: /Beta thread/ });
+    expect(
+      betaRow.querySelector(".nex-sessions-status-dot.is-approval")
+    ).not.toBeNull();
+    expect(betaRow).toHaveTextContent("Approval");
+  });
+
+  it("centers the search magnifier as an inline flex child and omits native title tooltips", () => {
+    const { container } = renderPanel();
+    const field = container.querySelector(".nex-sessions-search-field");
+    expect(field).not.toBeNull();
+    expect(field?.querySelector(".nex-sessions-search-icon")).not.toBeNull();
+    expect(field?.querySelector(".nex-sessions-search-input")).not.toBeNull();
+
+    // Zero native title attributes on rows or action buttons (#29).
+    expect(container.querySelector("[title]")).toBeNull();
+
+    // Unclipped 2px × 16px active tick inset at 4px (--space-xxs).
+    const sheet = readRepoFile("src/styles/dockPanels.css");
+    const tickStart = sheet.indexOf(".nex-sessions-row.is-current::before {");
+    expect(tickStart).toBeGreaterThan(-1);
+    const tickBody = sheet.slice(tickStart, sheet.indexOf("}", tickStart));
+    expect(tickBody).toMatch(/inset-inline-start:\s*var\(--space-xxs\)/);
+    expect(tickBody).toMatch(/width:\s*var\(--space-xxxs\)/);
+    expect(tickBody).toMatch(/height:\s*var\(--space-md\)/);
   });
 });

@@ -645,6 +645,9 @@ describe("App — Stage5 PR5A shell integration", () => {
       render(<App />);
       await screen.findByRole("textbox", { name: "Message" });
       fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+      if (id === 3) {
+        fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
+      }
       const actions = await screen.findByRole("toolbar", {
         name: `Actions for ${title}`,
       });
@@ -701,10 +704,13 @@ describe("App — Stage5 PR5A shell integration", () => {
     [3, "Archived session"],
   ] as const)(
     "restores the exact row %i export invoker after pointer cancellation",
-    async (_id, title) => {
+    async (id, title) => {
       render(<App />);
       await screen.findByRole("textbox", { name: "Message" });
       clickWithPointer(screen.getByRole("button", { name: "Sessions" }));
+      if (id === 3) {
+        clickWithPointer(screen.getByRole("button", { name: "Archived (1)" }));
+      }
       const actions = await screen.findByRole("toolbar", {
         name: `Actions for ${title}`,
       });
@@ -732,9 +738,12 @@ describe("App — Stage5 PR5A shell integration", () => {
         expect.anything()
       );
       // Modal ownership is temporary: normal outside pointer dismissal resumes.
-      const sessions = screen.getByRole("dialog", { name: "Sessions" });
+      const sidebar = screen.getByRole("complementary", { name: "Dock" });
+      expect(sidebar).toHaveAttribute("data-sidebar-state", "overlay");
       clickWithPointer(screen.getByRole("textbox", { name: "Message" }));
-      expect(sessions.isConnected).toBe(false);
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "collapsed");
     }
   );
 
@@ -786,6 +795,7 @@ describe("App — Stage5 PR5A shell integration", () => {
     expect(document.querySelector(".nex-split")).toBeNull();
     fireEvent.change(primary, { target: { value: "Primary draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
     fireEvent.click(
       await screen.findByRole("button", { name: /Archived session/ })
     );
@@ -816,5 +826,75 @@ describe("App — Stage5 PR5A shell integration", () => {
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
       "Primary draft"
     );
+  });
+
+  it("toggles unified left sidebar with Ctrl+B and persists nexora.sidebarExpanded at >= 1180px", async () => {
+    const prevWidth = window.innerWidth;
+    window.localStorage.removeItem("nexora.sidebarExpanded");
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 1440,
+    });
+    try {
+      render(<App />);
+      await screen.findByRole("textbox", { name: "Message" });
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "expanded");
+
+      fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "collapsed");
+      expect(window.localStorage.getItem("nexora.sidebarExpanded")).toBe(
+        "false"
+      );
+
+      fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "expanded");
+      expect(window.localStorage.getItem("nexora.sidebarExpanded")).toBe(
+        "true"
+      );
+    } finally {
+      window.localStorage.removeItem("nexora.sidebarExpanded");
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: prevWidth,
+      });
+    }
+  });
+
+  it("defaults collapsed below 1180px, expands as overlay, and auto-collapses on conversation select", async () => {
+    const prevWidth = window.innerWidth;
+    window.localStorage.setItem("nexora.sidebarExpanded", "true");
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 960,
+    });
+    try {
+      render(<App />);
+      await screen.findByRole("textbox", { name: "Message" });
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "collapsed");
+
+      fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "overlay");
+
+      fireEvent.click(await screen.findByText("Inactive session"));
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "collapsed");
+    } finally {
+      window.localStorage.removeItem("nexora.sidebarExpanded");
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: prevWidth,
+      });
+    }
   });
 });

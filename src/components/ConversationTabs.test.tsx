@@ -301,6 +301,47 @@ describe("tab strip grammar (MAP row 4)", () => {
       "Обзор миграции схемы (open in split pane)"
     );
   });
+
+  it("renders lifecycle badges for running, approval, and background unread tabs", () => {
+    tabStrip({
+      activeId: 1,
+      tabs: [
+        { id: 1, title: "Active run", archived: false, liveStatus: "running" },
+        {
+          id: 2,
+          title: "Needs approval",
+          archived: false,
+          liveStatus: "approval",
+        },
+        { id: 3, title: "Finished bg", archived: false, liveStatus: "unread" },
+      ],
+    });
+    const [runningTab, approvalTab, unreadTab] = screen.getAllByRole("tab");
+    expect(runningTab).toHaveAccessibleName("Active run (running)");
+    expect(runningTab?.querySelector(".nex-tab-status-spinner")).not.toBeNull();
+
+    expect(approvalTab).toHaveAccessibleName("Needs approval (needs approval)");
+    expect(
+      approvalTab?.querySelector(".nex-tab-status-dot.is-approval")
+    ).not.toBeNull();
+
+    expect(unreadTab).toHaveAccessibleName("Finished bg (completed)");
+    expect(
+      unreadTab?.querySelector(".nex-tab-status-dot.is-unread")
+    ).not.toBeNull();
+  });
+
+  it("aligns Split and Terminal controls in the trailing action group without native title", () => {
+    const onToggleTerminal = vi.fn();
+    tabStrip({ onToggleTerminal, terminalOpen: true });
+    const splitBtn = screen.getByRole("button", { name: "Split" });
+    const termBtn = screen.getByRole("button", { name: "Terminal" });
+    expect(splitBtn).not.toHaveAttribute("title");
+    expect(termBtn).not.toHaveAttribute("title");
+    expect(termBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(termBtn);
+    expect(onToggleTerminal).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("quiet control tone — no control takes the UA's `buttontext` (Defect A)", () => {

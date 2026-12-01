@@ -180,40 +180,20 @@ describe("P2 chrome — token discipline in the tabs + pane-header sheet", () =>
     expect(tab).not.toMatch(/background/);
     const active = /\.nex-tab\.is-active \{([\s\S]*?)\}/.exec(css)?.[1] ?? "";
     expect(active).not.toMatch(/background/);
-    // The tick: bottom-anchored and 2px (--nex-sys-space-xxxs).
+    // The tick: bottom-anchored and 2px (--space-xxxs) on canonical `--tick`.
     const tick =
       /\.nex-tab\.is-active::after \{([\s\S]*?)\}/.exec(css)?.[1] ?? "";
     expect(tick).toMatch(/bottom:\s*0/);
     expect(tick).toMatch(/height:\s*var\(--space-xxxs\)/);
-    // …AND its indicator colour, which is what this test was blind
-    // to for months. Nothing watched the hue, so a role-shaped alias
-    // that resolves to a hue shipped green: `--nex-sys-color-
-    // accent-indicator` READS like a role and IS a role — it just
-    // aliases the legacy amber primary. A bare "has a background"
-    // check would sail straight past it, so the value is pinned whole.
-    expect(declaration(tick, "background")).toBe("var(--color-tick)");
-    // Named explicitly, because this is the specific way back: any
-    // other amber-bearing alias (`--nex-sys-color-primary` direct)
-    // fails the pin above, but the alias that started it should not
-    // be able to come back through a door this file can see. `css`
-    // has comments stripped, so the sheet's prose ABOUT this alias
-    // cannot satisfy or trip it — only a declaration can.
+    expect(declaration(tick, "background")).toBe("var(--tick)");
     expect(tick).not.toMatch(/--nex-sys-color-accent-indicator/);
   });
 
   it("keeps the strip's tone tier to one declaration per role", () => {
-    // Tab labels: the quiet role, and `inherit` on the label BUTTON so
-    // the row's own token wins over anything a `<button>` would take on
-    // its own (Defect A did not have to touch the tabs; this is why).
     const tab = /\.nex-tab \{([\s\S]*?)\}/.exec(css)?.[1] ?? "";
-    expect(declaration(tab, "color")).toBe("var(--color-on-surface-variant)");
+    expect(declaration(tab, "color")).toBe("var(--muted-foreground)");
     const label = /\.nex-tab-label \{([\s\S]*?)\}/.exec(css)?.[1] ?? "";
     expect(declaration(label, "color")).toBe("inherit");
-    // The action group does NOT restate the tone it shares with the
-    // tabs: the one base-layer control-text fallback in src/index.css
-    // owns it (theme.test.ts pins that rule, its layer and its missing
-    // `!important`). A second declaration here would be the same
-    // one-role-two-sources mistake the amber tick alias was.
     const actions =
       /\.nex-tabstrip-actions \{([\s\S]*?)\}/.exec(css)?.[1] ?? "";
     expect(actions).not.toMatch(/\bcolor\s*:/);
