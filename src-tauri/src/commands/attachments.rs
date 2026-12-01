@@ -11,7 +11,7 @@
 // value here is a framework requirement, not a review defect.
 #![allow(clippy::needless_pass_by_value)]
 
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::application::attachments::{AttachmentService, AttachmentView};
 use crate::application::managed_attachments::AttachmentStore;
@@ -78,4 +78,31 @@ pub(crate) fn remove_attachment(
     AttachmentService::with_store(db.inner(), store.inner().clone())
         .remove(id)
         .map_err(Into::into)
+}
+
+/// Validate and persist clipboard-pasted image bytes under
+/// `<app_data_dir>/pasted-images/paste-<uuid>.<ext>`, returning the saved path.
+#[tauri::command]
+pub(crate) async fn save_clipboard_image(
+    bytes: Vec<u8>,
+    mime_type: String,
+    app: AppHandle,
+) -> Result<String, CommandError> {
+    let app_data_dir = app.path().app_data_dir().map_err(|_| {
+        CommandError::new(
+            super::error::ErrorKind::Io,
+            "the application data directory is unavailable",
+        )
+    })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::application::attachments::save_clipboard_image(&app_data_dir, &bytes, &mime_type)
+            .map_err(CommandError::from)
+    })
+    .await
+    .map_err(|_| {
+        CommandError::new(
+            super::error::ErrorKind::Io,
+            "clipboard image could not be saved",
+        )
+    })?
 }

@@ -51,3 +51,15 @@ export function listAttachments(conversationId: number): Promise<Attachment[]> {
 export function removeAttachment(id: number): Promise<void> {
   return invoke<void>("remove_attachment", { id });
 }
+
+/** Validate and persist clipboard-pasted image bytes under app data via
+ * `save_clipboard_image`, returning the saved local file path. */
+export function saveClipboardImage(
+  bytes: Uint8Array | readonly number[],
+  mimeType: string
+): Promise<string> {
+  return invoke<string>("save_clipboard_image", {
+    bytes: Array.isArray(bytes) ? bytes : Array.from(bytes),
+    mimeType,
+  });
+}

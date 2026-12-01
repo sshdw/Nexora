@@ -58,6 +58,21 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
     pendingTurn: null as Promise<void> | null,
     pendingRevert: null as Promise<void> | null,
     undoFixture: false,
+    extraConversations: [] as Array<{
+      id: number;
+      title: string;
+      status: string;
+      created_at: number;
+      updated_at: number;
+      workspace_root: string | null;
+    }>,
+    nextConversationId: 100,
+    onSaveClipboardImage: null as
+      | ((args?: Record<string, unknown>) => Promise<string>)
+      | null,
+    onAttachFile: null as
+      | ((args?: Record<string, unknown>) => Promise<unknown>)
+      | null,
   };
   const mockListen = vi.fn(async () => () => {});
   const mockInvoke = vi.fn(
@@ -65,6 +80,7 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
       switch (command) {
         case "list_conversations":
           return [
+            ...state.extraConversations,
             ...[2, 3].map((id) => ({
               id,
               title: id === 2 ? "Inactive session" : "Archived session",
@@ -82,6 +98,34 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
               workspace_root: null,
             },
           ];
+        case "create_conversation": {
+          const id = state.nextConversationId++;
+          state.extraConversations.unshift({
+            id,
+            title: String(args?.title ?? "New conversation"),
+            status: "active",
+            created_at: 1_700_000_200,
+            updated_at: 1_700_000_200,
+            workspace_root: null,
+          });
+          return id;
+        }
+        case "save_clipboard_image":
+          return state.onSaveClipboardImage
+            ? await state.onSaveClipboardImage(args)
+            : "C:/app/pasted-images/paste-1.png";
+        case "attach_file":
+          return state.onAttachFile
+            ? await state.onAttachFile(args)
+            : {
+                id: 501,
+                conversation_id: Number(args?.conversationId ?? 1),
+                message_id: null,
+                file_name: String(args?.fileName ?? "file.txt"),
+                file_path: String(args?.filePath ?? "D:/tmp/file.txt"),
+                file_size_bytes: 12,
+                mime_type: (args?.mimeType as string | null) ?? null,
+              };
         case "supported_providers":
           return JSON.parse(JSON.stringify(state.supported));
         case "list_providers":
@@ -232,6 +276,10 @@ beforeEach(() => {
   state.pendingTurn = null;
   state.pendingRevert = null;
   state.undoFixture = false;
+  state.extraConversations = [];
+  state.nextConversationId = 100;
+  state.onSaveClipboardImage = null;
+  state.onAttachFile = null;
   window.localStorage.setItem("nexora.onboarding.completed", "1");
   rememberSession(1);
   state.settings = new Map<string, string | null>([
@@ -540,7 +588,9 @@ describe("App — Stage5 PR5A shell integration", () => {
     render(<App />);
     const firstField = await screen.findByRole("textbox", { name: "Message" });
     if (mode === "Chat") {
-      fireEvent.click(screen.getByRole("radio", { name: "Chat mode — one answer per message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+      fireEvent.click(screen.getByRole("option", { name: /\/chat/ }));
     }
 
     async function stageFile(field: HTMLElement, path: string, text: string) {
@@ -896,5 +946,163 @@ describe("App — Stage5 PR5A shell integration", () => {
         value: prevWidth,
       });
     }
+  });
+
+  it("blocks Enter submit on the draft thread while a clipboard image paste is in flight", async () => {
+    let resolvePaste!: (path: string) => void;
+    state.onSaveClipboardImage = () =>
+      new Promise<string>((resolve) => {
+        resolvePaste = resolve;
+      });
+
+    render(<App />);
+    await screen.findByRole("textbox", { name: "Message" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close Test conversation" })
+    );
+    const draftBox = screen.getByRole("textbox", { name: "Message" });
+
+    const shot = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+      type: "image/png",
+    });
+    fireEvent.paste(draftBox, {
+      clipboardData: { files: [shot], items: [], getData: () => "" },
+    });
+    fireEvent.change(draftBox, { target: { value: "Explain this screenshot" } });
+
+    await waitFor(() => {
+      expect(
+        mockInvoke.mock.calls.some(([cmd]) => cmd === "save_clipboard_image")
+      ).toBe(true);
+    });
+
+    // Pressing Enter while save_clipboard_image is still in flight must NOT
+    // create a conversation or send without the pasted image.
+    fireEvent.keyDown(draftBox, { key: "Enter" });
+    await act(async () => {});
+    expect(
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === "create_conversation")
+    ).toHaveLength(0);
+
+    // Once the paste finishes, pressing Enter creates the conversation and
+    // attaches the saved clipboard image before sending.
+    await act(async () => {
+      resolvePaste("C:/app/pasted-images/paste-draft.png");
+    });
+    await screen.findByText("paste-draft.png");
+
+    fireEvent.keyDown(draftBox, { key: "Enter" });
+    await waitFor(() => {
+      expect(
+        mockInvoke.mock.calls.filter(([cmd]) => cmd === "create_conversation")
+      ).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "attach_file",
+        expect.objectContaining({
+          conversationId: 100,
+          fileName: "paste-draft.png",
+          filePath: "C:/app/pasted-images/paste-draft.png",
+        })
+      );
+    });
+  });
+
+  it("surfaces attachFile errors on draft submit and reuses the created conversation id across retries without duplicating admitted files", async () => {
+    const attachedCalls: Array<{ conversationId: number; fileName: string }> =
+      [];
+    state.onAttachFile = async (args) => {
+      const conversationId = Number(args?.conversationId ?? 0);
+      const fileName = String(args?.fileName ?? "");
+      attachedCalls.push({ conversationId, fileName });
+      if (fileName === "bad.exe") {
+        throw {
+          kind: "invalid_input",
+          message: "Unsupported file type: bad.exe",
+        };
+      }
+      return {
+        id: 701,
+        conversation_id: conversationId,
+        message_id: null,
+        file_name: fileName,
+        file_path: String(args?.filePath ?? ""),
+        file_size_bytes: 24,
+        mime_type: "text/plain",
+      };
+    };
+
+    render(<App />);
+    await screen.findByRole("textbox", { name: "Message" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close Test conversation" })
+    );
+    const draftBox = screen.getByRole("textbox", { name: "Message" });
+
+    const goodFile = new File(["ok"], "good.txt", { type: "text/plain" });
+    Object.defineProperty(goodFile, "path", { value: "D:/tmp/good.txt" });
+    const badFile = new File(["nope"], "bad.exe", {
+      type: "application/octet-stream",
+    });
+    Object.defineProperty(badFile, "path", { value: "D:/tmp/bad.exe" });
+
+    fireEvent.paste(draftBox, {
+      clipboardData: { files: [goodFile, badFile], items: [], getData: () => "" },
+    });
+    await screen.findByText("good.txt");
+    await screen.findByText("bad.exe");
+
+    fireEvent.change(draftBox, { target: { value: "Check these files" } });
+    fireEvent.keyDown(draftBox, { key: "Enter" });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Unsupported file type: bad.exe");
+    expect(
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === "create_conversation")
+    ).toHaveLength(1);
+    expect(attachedCalls).toEqual([
+      { conversationId: 100, fileName: "good.txt" },
+      { conversationId: 100, fileName: "bad.exe" },
+    ]);
+    // Already-admitted good.txt was removed from the staged list; bad.exe remains.
+    expect(screen.queryByText("good.txt")).toBeNull();
+    expect(screen.getByText("bad.exe")).toBeInTheDocument();
+
+    // Retry before removing bad.exe: must reuse conversation 100 (no orphan
+    // conversation created) and must NOT re-attach good.txt.
+    fireEvent.keyDown(draftBox, { key: "Enter" });
+    await waitFor(() => {
+      expect(attachedCalls).toHaveLength(3);
+    });
+    expect(
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === "create_conversation")
+    ).toHaveLength(1);
+    expect(attachedCalls[2]).toEqual({
+      conversationId: 100,
+      fileName: "bad.exe",
+    });
+
+    // Remove bad.exe and retry: still reuses conversation 100 and forwards the
+    // already-admitted attachment id [701] to the initial prompt send.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove bad.exe" })
+    );
+    expect(screen.queryByText("bad.exe")).toBeNull();
+
+    fireEvent.keyDown(draftBox, { key: "Enter" });
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "start_agent_run",
+        expect.objectContaining({
+          conversationId: 100,
+          content: "Check these files",
+          attachmentIds: [701],
+        })
+      );
+    });
+    expect(
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === "create_conversation")
+    ).toHaveLength(1);
   });
 });

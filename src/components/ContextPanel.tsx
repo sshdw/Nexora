@@ -302,7 +302,9 @@ export default function ContextPanel({
         ]
       : [];
 
-  const providerValue = stats.provider_display ?? stats.provider;
+  // Session title, Provider, and Model are omitted here because they are
+  // already visible on the active tab and right beside the ContextRing
+  // trigger in the Composer toolbar (Stage 13 #8 / #13).
   const rows: Array<{
     label: string;
     value: string;
@@ -310,7 +312,6 @@ export default function ContextPanel({
     spanFull?: boolean;
     muted?: boolean;
   }> = [
-    { label: t("ctx.labelSession"), value: stats.title, spanFull: true },
     { label: t("ctx.labelMessages"), value: formatCount(stats.message_count) },
     {
       label: t("ctx.labelContextLimit"),
@@ -320,12 +321,6 @@ export default function ContextPanel({
           : formatCount(resolvedWindow),
       muted: resolvedWindow === null,
     },
-    ...(providerValue
-      ? [{ label: t("ctx.labelProvider"), value: providerValue }]
-      : []),
-    ...(stats.model
-      ? [{ label: t("ctx.labelModel"), value: stats.model }]
-      : []),
     ...(!windowUnknown && stats.has_token_data
       ? [
           {

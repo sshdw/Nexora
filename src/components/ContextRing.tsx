@@ -31,6 +31,7 @@ import ContextPanel from "./ContextPanel";
 import { Button } from "./ui/button";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverHeader,
   PopoverTitle,
@@ -192,19 +193,21 @@ export default function ContextRing({
         if (next) layout.measure();
       }}
     >
-      <PopoverTrigger asChild>
-        <Button
-          ref={layout.triggerRef}
-          variant="ghost"
-          size="icon-sm"
-          className="nex-composer-context-trigger"
-          aria-label={label}
-          title={t("conv.contextWindow")}
-          data-context={known ? "value" : windowUnknown ? "unknown" : "na"}
-        >
-          <ContextRingIcon percent={percent} size={16} />
-        </Button>
-      </PopoverTrigger>
+      <PopoverAnchor asChild>
+        <span ref={layout.anchorRef} className="nex-composer-anchor-wrap">
+          <PopoverTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="nex-composer-context-trigger"
+              aria-label={label}
+              data-context={known ? "value" : windowUnknown ? "unknown" : "na"}
+            >
+              <ContextRingIcon percent={percent} size={16} />
+            </Button>
+          </PopoverTrigger>
+        </span>
+      </PopoverAnchor>
       <PopoverContent
         align="end"
         side={layout.side}

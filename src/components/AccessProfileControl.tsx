@@ -18,10 +18,20 @@ const ACCESS_PROFILES: readonly AccessProfile[] = [
   "full_access",
 ];
 
-function AccessProfileIcon({ profile }: { profile: AccessProfile }) {
-  if (profile === "supervised") return <HandIcon size={16} />;
-  if (profile === "standard") return <ShieldCheckIcon size={16} />;
-  return <ShieldAlertIcon size={16} />;
+export function AccessProfileIcon({
+  profile,
+  className,
+}: {
+  profile: AccessProfile;
+  className?: string;
+}) {
+  if (profile === "supervised") {
+    return <HandIcon size={16} className={className} />;
+  }
+  if (profile === "standard") {
+    return <ShieldCheckIcon size={16} className={className} />;
+  }
+  return <ShieldAlertIcon size={16} className={className} />;
 }
 
 export default function AccessProfileControl({
@@ -84,6 +94,7 @@ export default function AccessProfileControl({
 
     return (
       <div className="nex-access-list-wrap" aria-busy={disabled}>
+        <p className="nex-access-list-header">{t("access.menuHeading")}</p>
         <div
           className="nex-access-list"
           role="radiogroup"
@@ -141,11 +152,7 @@ export default function AccessProfileControl({
                 </span>
                 <span className="nex-access-option-body">
                   <span className="nex-access-option-title">{title}</span>
-                  <span
-                    id={descId}
-                    className="nex-access-option-desc"
-                    title={desc}
-                  >
+                  <span id={descId} className="nex-access-option-desc">
                     {desc}
                   </span>
                 </span>

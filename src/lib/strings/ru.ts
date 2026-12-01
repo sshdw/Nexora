@@ -19,6 +19,7 @@ export const ru: Record<StringKey, string> = {
 
   "access.legacyAutonomy": "Прежняя настройка автономности",
   "access.label": "Профиль доступа",
+  "access.menuHeading": "Как подтверждать действия?",
   "access.supervised": "Запрашивать разрешения",
   "access.standard": "Автоодобрение безопасных",
   "access.full_access": "Полный доступ",
@@ -286,9 +287,13 @@ export const ru: Record<StringKey, string> = {
     "Режим плана активен — планирование без выполнения правок",
   "conv.plusMenuAria": "Добавить",
   "conv.plusMenuTitle": "Прикрепить файлы, команды или контекст",
+  "conv.plusMenuHeader": "Добавить контекст",
   "conv.plusMenuAttach": "Прикрепить файлы",
   "conv.plusMenuCommands": "Команды",
   "conv.plusMenuMentions": "Упоминания",
+  "conv.dropFilesHint": "Перетащите файлы для прикрепления",
+  "conv.pasteImageNeedsFile":
+    "Сначала сохраните скриншот в файл, затем перетащите его сюда или выберите «Прикрепить файлы».",
   "prompt.skills": "Навыки",
   "prompt.noSkills": "В личной папке и папке проекта нет навыков.",
   "prompt.unavailable": "Не удалось загрузить контекст запроса.",
@@ -339,7 +344,7 @@ export const ru: Record<StringKey, string> = {
   "conv.slashAgentDesc": "Переключить ввод в режим агента",
   "conv.slashPlanDesc": "Переключить режим плана агента",
   "conv.slashCompactDesc": "Сжать ранний контекст разговора",
-  "conv.slashAttachDesc": "Прикрепить файлы в режиме чата",
+  "conv.slashAttachDesc": "Прикрепить файлы",
   "conv.slashClearDesc": "Очистить текущий черновик",
   "conv.slashSettingsDesc": "Открыть настройки",
   "conv.mentionTriggerAria": "Упомянуть контекст",
@@ -1894,6 +1899,7 @@ export const ru: Record<StringKey, string> = {
     "Выберите вариант или введите ответ перед отправкой.",
 
   "composer.clarifyNow": "Уточнить сейчас",
+  "composer.clarifySendAria": "Отправить уточнение",
   "composer.clarifySent": "Уточнение отправлено в активный запуск.",
   "composer.queuePrompt": "В очередь",
   "composer.livePlaceholder":

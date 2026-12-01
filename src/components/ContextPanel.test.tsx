@@ -367,7 +367,7 @@ describe("context panel — budget slider", () => {
     const dotStart = sheet.indexOf(".nex-context-dot {");
     expect(dotStart).toBeGreaterThan(-1);
     const dot = sheet.slice(dotStart, sheet.indexOf("}", dotStart));
-    expect(dot).toMatch(/border-radius:\s*var\(--shape-extra-small\)/);
+    expect(dot).toMatch(/border-radius:\s*var\(--radius-xs\)/);
 
     const valueStart = sheet.indexOf(".nex-context-value {");
     const value = sheet.slice(valueStart, sheet.indexOf("}", valueStart));
@@ -399,12 +399,9 @@ describe("context popover — the ring's stats, not a second fetch", () => {
     expect(conversationContextStats).not.toHaveBeenCalled();
   });
 
-  it("carries every reading the old Context view showed", async () => {
+  it("carries token and message readings without duplicating Session, Provider, or Model (#8 / #13)", async () => {
     await renderPanel();
     for (const value of [
-      "Designing the composer",
-      "Gemini",
-      "gemini-3.6-flash",
       "128 000",
       "25%",
       "32 000",
@@ -414,6 +411,12 @@ describe("context popover — the ring's stats, not a second fetch", () => {
     ]) {
       expect(screen.getAllByText(value).length).toBeGreaterThan(0);
     }
+    expect(screen.queryByText("Session")).toBeNull();
+    expect(screen.queryByText("Designing the composer")).toBeNull();
+    expect(screen.queryByText("Provider")).toBeNull();
+    expect(screen.queryByText("Gemini")).toBeNull();
+    expect(screen.queryByText("Model")).toBeNull();
+    expect(screen.queryByText("gemini-3.6-flash")).toBeNull();
   });
 });
 

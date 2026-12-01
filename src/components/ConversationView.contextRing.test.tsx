@@ -246,10 +246,16 @@ describe("context ring — Chat-mode revision", () => {
       await screen.findByRole("button", { name: "Context window: n/a" })
     ).toBeInTheDocument();
 
-    // The finding's scenario: Chat mode, no run ever starts, so only the
-    // message store can move the revision.
+    // The finding's scenario: Chat mode (switched via /chat slash command),
+    // no run ever starts, so only the message store can move the revision.
     await act(async () => {
-      fireEvent.click(screen.getByRole("radio", { name: /Chat mode/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { name: /\/chat/ }));
     });
     expect(mockStats).toHaveBeenCalledTimes(1);
 

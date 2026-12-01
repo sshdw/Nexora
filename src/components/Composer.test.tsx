@@ -60,6 +60,23 @@ import type { WorkspaceStore } from "../lib/useWorkspace";
 import ComposerAutonomyHint from "./ComposerAutonomyHint";
 import Composer, { type ComposerProps } from "./Composer";
 
+const { tauriDragHandlers } = vi.hoisted(() => ({
+  tauriDragHandlers: new Set<(event: { payload: unknown }) => void>(),
+}));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: vi.fn(
+      async (handler: (event: { payload: unknown }) => void) => {
+        tauriDragHandlers.add(handler);
+        return () => {
+          tauriDragHandlers.delete(handler);
+        };
+      }
+    ),
+  }),
+}));
+
 vi.mock("../lib/tauri", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/tauri")>(),
   listPromptSkills: vi.fn().mockResolvedValue([]),
@@ -93,6 +110,7 @@ function mockReducedMotion(matches: boolean): void {
 
 afterEach(() => {
   cleanup();
+  tauriDragHandlers.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.mocked(listPromptSkills).mockReset().mockResolvedValue([]);
@@ -762,8 +780,8 @@ describe("composer — the one action (D2 / R5-07)", () => {
   });
 });
 
-describe("composer — context ring placement (D4)", () => {
-  it("puts the ring before the model trigger, inside the one trailing group", () => {
+describe("composer — context ring placement (D4 / Stage 13 #31)", () => {
+  it("puts the ring before the model trigger, inside static PopoverAnchor slots in one trailing group", () => {
     const { container } = renderComposer();
     const trailing = container.querySelector(".nex-composer-bar-trailing");
     expect(trailing).not.toBeNull();
@@ -773,9 +791,20 @@ describe("composer — context ring placement (D4)", () => {
     const model = screen.getByRole("button", { name: "Agent mode and model" });
     const send = screen.getByRole("button", { name: "Send message" });
 
-    // The group is ONE flex item: ring, model and Send still wrap together
-    // in a split pane. Autonomy keeps its place at the head of the group.
-    expect([...trailing!.children]).toEqual([autonomy, ring, model, send]);
+    // Trigger-anchored popovers sit inside non-scaling static PopoverAnchor wrappers (#31).
+    const autonomySlot = autonomy.closest('[data-slot="popover-anchor"]');
+    const ringSlot = ring.closest('[data-slot="popover-anchor"]');
+    const modelSlot = model.closest('[data-slot="popover-anchor"]');
+    expect(autonomySlot).not.toBeNull();
+    expect(ringSlot).not.toBeNull();
+    expect(modelSlot).not.toBeNull();
+
+    expect([...trailing!.children]).toEqual([
+      autonomySlot,
+      ringSlot,
+      modelSlot,
+      send,
+    ]);
 
     // Reference order in the row: ring → model → Send.
     expect(
@@ -794,39 +823,31 @@ describe("composer — context ring placement (D4)", () => {
     const ring = screen.getByRole("button", { name: "Context window: n/a" });
     const model = screen.getByRole("button", { name: "Agent mode and model" });
     const send = screen.getByRole("button", { name: "Send message" });
-    expect([...trailing!.children]).toEqual([ring, model, send]);
+    expect([...trailing!.children]).toEqual([
+      ring.closest('[data-slot="popover-anchor"]'),
+      model.closest('[data-slot="popover-anchor"]'),
+      send,
+    ]);
   });
 });
 
-describe("composer — modes", () => {
-  it("opens in Agent, with the segmented control saying so", () => {
-    // R4-02: Agent is the mode the pane opens on. The composer is
-    // controlled — the pane owns the value — so what this pins is
-    // that the control and the rows follow the prop with no
-    // composer-local mirror of their own.
+describe("composer — modes (Stage 13 #10 / #26)", () => {
+  it("opens in Agent mode without Chat|Agent toolbar pills and renders mode icon on Access trigger", () => {
     renderComposer();
-    const group = screen.getByRole("radiogroup", { name: "Agent mode" });
-    expect(within(group).getByRole("radio", { name: "Agent" })).toHaveAttribute(
-      "aria-checked",
-      "true"
-    );
     expect(
-      within(group).getByRole("radio", {
-        name: "Chat mode — one answer per message",
-      })
-    ).toHaveAttribute("aria-checked", "false");
-    // Autonomy is reachable from the Agent pane, but it is a popover now
-    // (D-03): the control row carries one trigger naming the live mode, and
-    // the three choices exist only while it is open.
-    expect(
-      screen.getByRole("button", { name: "Access profile" })
-    ).toHaveTextContent("Auto-approve safe");
+      screen.queryByRole("radiogroup", { name: "Agent mode" })
+    ).toBeNull();
+    const accessBtn = screen.getByRole("button", { name: "Access profile" });
+    expect(accessBtn).toHaveTextContent("Auto-approve safe");
+    // Mode icon replaces the retired bullet dot (#10, #26).
+    expect(accessBtn.querySelector(".nex-composer-autonomy-dot")).toBeNull();
+    expect(accessBtn.querySelector("svg")).not.toBeNull();
     expect(
       screen.queryByRole("radiogroup", { name: "Access profile" })
     ).not.toBeInTheDocument();
   });
 
-  it("keeps the typed draft through a Chat → Agent round trip, and sends nothing", () => {
+  it("keeps the typed draft through a /chat → /agent round trip via slash menu, and sends nothing", () => {
     const onSubmit = vi.fn();
     render(
       <StatefulComposer
@@ -837,65 +858,57 @@ describe("composer — modes", () => {
     expect(field).toHaveValue("half a thought");
     expect(field).toBeEnabled();
 
-    fireEvent.click(
-      screen.getByRole("radio", { name: "Chat mode — one answer per message" })
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+    fireEvent.click(screen.getByRole("option", { name: /\/chat/ }));
     expect(field).toHaveValue("half a thought");
-    expect(field).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Access profile" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("radio", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+    fireEvent.click(screen.getByRole("option", { name: /\/agent/ }));
     expect(field).toHaveValue("half a thought");
-    expect(field).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Access profile" })
+    ).toBeInTheDocument();
 
-    // A mode switch is not a send: nothing was dispatched, nothing was
-    // cleared. Only the user's send clears the draft.
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it("exposes the two primary modes as one radio group", () => {
-    renderComposer({ agentMode: false });
-    const group = screen.getByRole("radiogroup", { name: "Agent mode" });
-    const chat = within(group).getByRole("radio", {
-      name: "Chat mode — one answer per message",
-    });
-    const agent = within(group).getByRole("radio", { name: "Agent" });
-
-    expect(chat).toHaveAttribute("aria-checked", "true");
-    expect(agent).toHaveAttribute("aria-checked", "false");
+  it("shows mode icons for all three access profiles and warning tint for Full access (#26)", () => {
+    for (const profile of ["supervised", "standard", "full_access"] as const) {
+      const { unmount } = renderComposer({
+        agentMode: true,
+        autonomy: autonomyStub({
+          access: {
+            profile,
+            loading: false,
+            saving: false,
+            error: null,
+            reload: vi.fn(async () => {}),
+            setProfile: vi.fn(async () => null),
+          },
+        }),
+      });
+      const trigger = screen.getByRole("button", { name: "Access profile" });
+      expect(trigger.querySelector(".nex-composer-autonomy-dot")).toBeNull();
+      expect(trigger.querySelectorAll("svg").length).toBeGreaterThanOrEqual(2);
+      if (profile === "full_access") {
+        expect(trigger).toHaveClass("is-full-access");
+      } else {
+        expect(trigger).not.toHaveClass("is-full-access");
+      }
+      unmount();
+    }
   });
 
-  it("keeps its visible mode labels as Chat / Agent", () => {
-    // Defect B (round-4 visual QA): the stage's view chip and these two
-    // mode pills both read "Chat" in the same chip grammar, one above
-    // the other. THE VIEW SWITCH is gone now (R6-05) — the context ring's
-    // popover carries what the second view showed — and this pair stays
-    // byte-identical to what shipped.
-    renderComposer({ agentMode: false });
-    const group = screen.getByRole("radiogroup", { name: "Agent mode" });
-    const labels = within(group)
-      .getAllByRole("radio")
-      .map((radio) => radio.textContent);
-    expect(labels).toEqual(["Chat", "Agent"]);
-    expect(within(group).queryByText("Conversation")).toBeNull();
-
-    // Byte-identical in both locales, hard-coded rather than read back from
-    // the catalog: a sweep that renamed one key and not the other would keep
-    // a key-to-key comparison green. (The stage's own view switch, whose
-    // labels this pair used to have to tell apart, is gone — R6-05.)
-    expect(tr("en", "conv.modeChat")).toBe("Chat");
-    expect(tr("en", "conv.agentToggle")).toBe("Agent");
-    expect(tr("ru", "conv.modeChat")).toBe("Чат");
-    expect(tr("ru", "conv.agentToggle")).toBe("Агент");
-  });
-
-  it("switches agent mode from the pills", () => {
+  it("switches agent mode via /chat and /agent slash commands", () => {
     const onAgentModeChange = vi.fn();
     renderComposer({ onAgentModeChange, agentMode: false });
-    fireEvent.click(screen.getByRole("radio", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+    fireEvent.click(screen.getByRole("option", { name: /\/agent/ }));
     expect(onAgentModeChange).toHaveBeenCalledWith(true);
-
-    fireEvent.click(screen.getByRole("radio", { name: /Chat mode/ }));
-    expect(onAgentModeChange).toHaveBeenCalledWith(false);
   });
 
   it("shows the access profile trigger in agent mode only, opens choices without legacy autonomy", () => {
@@ -1015,12 +1028,23 @@ describe("composer — attachment policy (R4-02 / G-20)", () => {
   it("keeps attachment-bearing live drafts visible and blocks text-only live actions", () => {
     const onClarifyNow = vi.fn();
     const onQueuePrompt = vi.fn();
-    renderComposer({ attachments: [attachmentStub({ availability: "missing" })], draft: "next task", liveRunId: 4, onClarifyNow, onQueuePrompt });
+    const onStop = vi.fn();
+    renderComposer({
+      attachments: [attachmentStub({ availability: "missing" })],
+      draft: "next task",
+      liveRunId: 4,
+      onClarifyNow,
+      onQueuePrompt,
+      onStop,
+    });
     expect(screen.getByText("Missing")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Clarify now" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Clarify now" })).toBeNull();
+    // Primary button stays Stop while attachments block live steering.
+    const stopBtn = screen.getByRole("button", { name: "Stop agent run" });
+    expect(stopBtn).toHaveAttribute("data-state", "stop");
     expect(screen.getByRole("button", { name: "Queue" })).toBeDisabled();
     expect(screen.getByRole("status")).toHaveTextContent("Attachments stay in this draft");
-    fireEvent.click(screen.getByRole("button", { name: "Clarify now" }));
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
     fireEvent.click(screen.getByRole("button", { name: "Queue" }));
     expect(onClarifyNow).not.toHaveBeenCalled();
     expect(onQueuePrompt).not.toHaveBeenCalled();
@@ -1652,8 +1676,8 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
     const defined = new Set(
       [...dark.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1])
     );
-    // `--radius-*` steps and the motion vars come from the Tailwind
-    // theme mapping / src/styles/motion.css, not the colour block.
+    // `--radius-*` steps, Radix anchor width, and motion vars come from the
+    // Tailwind theme mapping / Radix Popper / src/styles/motion.css.
     const known = new Set([
       ...defined,
       "--radius-sm",
@@ -1663,9 +1687,7 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
       "--radius-2xl",
       "--radius-3xl",
       "--radius-4xl",
-      // D-10 (review 06): the sheet consumes the canonical
-      // --nex-sys-motion-* names after the call-site rename; they
-      // resolve through the same aliases in motion.css.
+      "--radix-popover-trigger-width",
       "--nex-sys-motion-duration-fast",
       "--nex-sys-motion-easing-standard",
     ]);
@@ -1692,32 +1714,23 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
     }
   });
 
-  it("keeps the mode groups on the segmented primitive, never the model list", () => {
-    // R6-02: the model list stopped being a segmented group. Its
-    // `inline-grid` root resolved its implicit column to max-content and
-    // grew past the popover. The two MODE groups still use the primitive,
-    // so the opt-out is local to the list (pinned in its own describe).
-    for (const hook of ["nex-composer-pills", "nex-composer-autonomy"]) {
-      expect(code).toMatch(new RegExp(`\\.${hook}\\.nex-seg`));
-    }
+  it("keeps the autonomy group on the segmented primitive, never the model list", () => {
+    expect(code).toMatch(/\.nex-composer-autonomy\.nex-seg/);
+    expect(code).not.toMatch(/\.nex-composer-pills\.nex-seg/);
     expect(code).not.toMatch(/\.nex-composer-model-list\.nex-seg/);
   });
 
-  it("lets each popover sheet own its width", () => {
-    // The primitive used to ship `w-72`, and a utilities-layer width
-    // outranks every `layer(base)` width — so all three composer popovers
-    // silently rendered at 288px while their sheets said 300/320/340. The
-    // primitive now carries no width; these are the declarations that
-    // actually paint.
+  it("lets each popover sheet own its width and spans / & @ menus to 100% of shell", () => {
     const primitive = readRepoFile("src/components/ui/popover.tsx").replace(
       /\/\*[\s\S]*?\*\//g,
       ""
     );
     expect(primitive).not.toMatch(/\bw-72\b/);
     for (const [selector, width] of [
-      [".nex-composer-model-menu", "300px"],
+      [".nex-composer-model-menu", "320px"],
       [".nex-composer-workspace-menu", "320px"],
-      [".nex-composer-context-menu", "min(420px, calc(100vw - 32px))"],
+      [".nex-composer-context-menu", "min(320px, calc(100vw - 32px))"],
+      [".nex-composer-trigger-menu", "var(--radix-popover-trigger-width, 100%)"],
     ] as const) {
       const start = code.indexOf(`${selector} {`);
       expect(start, `${selector} has no rule`).toBeGreaterThan(-1);
@@ -1727,51 +1740,25 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
   });
 
   it("leaves the selected segment's fill to the one shared pill", () => {
-    // A `background` on the selected segment paints a second, opaque
-    // pill over the primitive's indicator — same tone, different
-    // radius, and the slide underneath disappears. The pill is the
-    // fill; these rules may only carry what the pill cannot.
-    for (const selector of [
-      ".nex-composer-pills.nex-seg button.is-active",
-      ".nex-composer-autonomy.nex-seg button.is-active",
-    ]) {
-      const block = ruleBody(selector);
-      expect(block).toContain("color: var(--foreground)");
-      expect(block).not.toContain("background");
-    }
+    const block = ruleBody(".nex-composer-autonomy.nex-seg button.is-active");
+    expect(block).toContain("color: var(--foreground)");
+    expect(block).not.toContain("background");
   });
 
   it("gives the pill and its seat ONE radius, re-pointed on the group", () => {
-    // G-18: the primitive's pill and the segment it covers both consume
-    // `--seg-radius` (components.css), so the composer re-points that
-    // ONE property on its two pill groups. Neither shape may declare a
-    // `border-radius` of its own: a pill-only radius is exactly how the
-    // pill drifted off its segment in Phase C (6px over 4.8px).
     const radiusRules = [
       ...code.matchAll(/([^{}]*)\{\s*--seg-radius:\s*([^;]+);/g),
     ];
     expect(radiusRules).toHaveLength(1);
     const [, selector = "", value = ""] = radiusRules[0]!;
-    expect(selector).toContain(".nex-composer-pills.nex-seg");
     expect(selector).toContain(".nex-composer-autonomy.nex-seg");
     expect(value.trim()).toBe("calc(var(--radius-lg) - 2px)");
 
-    // The seat keeps no radius declaration of its own — the primitive's
-    // `.nex-seg:not(.nex-seg-connected) button` rule applies it.
-    for (const seatSelector of [
-      ".nex-composer-pills.nex-seg button",
-      ".nex-composer-autonomy.nex-seg button",
-    ]) {
-      expect(ruleBody(seatSelector)).not.toMatch(/border-radius/);
-    }
-
-    // And the pill keeps none: the composer sheet does not paint the
-    // indicator at all, because its corners are the seat's by
-    // construction. A rule here is a second radius waiting to drift.
+    expect(ruleBody(".nex-composer-autonomy.nex-seg button")).not.toMatch(
+      /border-radius/
+    );
     expect(code).not.toMatch(/\.nex-seg-indicator/);
 
-    // The derivation is real only if the primitive consumes that token
-    // on both shapes: one re-point here moves the pill and the seat.
     const primitive = readRepoFile("src/styles/components.css").replace(
       /\/\*[\s\S]*?\*\//g,
       ""
@@ -1786,47 +1773,28 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
     expect(seat).toContain("border-radius: var(--seg-radius)");
   });
 
-  it("stacks the field above its teaching legend, and paints nothing over the placeholder", () => {
-    // The regression QA caught: `.nex-composer-teach` was `position:
-    // absolute` at the textarea's first line with `background: var(--card)`,
-    // which covered the placeholder — the field's only affordance, because
-    // it has no background or border of its own. The legend is in flow now.
+  it("keeps the compact field unobstructed and stacked in normal flow (#10)", () => {
     const fieldBlock = ruleBody(".nex-composer-field");
     expect(fieldBlock).toContain("display: flex");
     expect(fieldBlock).toContain("flex-direction: column");
     expect(fieldBlock).not.toContain("position: absolute");
-    // The legend's row is reserved, so hiding the legend on the first
-    // keystroke cannot collapse the card under the pointer.
-    expect(fieldBlock).toMatch(/min-height:\s*\d+px/);
+    expect(fieldBlock).toMatch(/min-height:\s*32px/);
 
     const teachBlock = ruleBody(".nex-composer-teach");
     expect(teachBlock.length).toBeGreaterThan(0);
     expect(teachBlock).not.toContain("position: absolute");
-    // No fill: an opaque legend is exactly the occluder.
     expect(teachBlock).not.toMatch(/background/);
-    // No absolute inset and no clamp that could cut a wrapped line.
     expect(teachBlock).not.toMatch(/\b(top|left|right)\s*:/);
     expect(teachBlock).not.toContain("max-height");
 
-    // The field keeps the height that makes its line reachable.
     const inputBlock = ruleBody(".nex-composer-shell .nex-composer-input");
-    expect(inputBlock).toContain("min-height: 40px");
+    expect(inputBlock).toContain("min-height: 32px");
   });
 
   it("paints the model id, which no rule used to colour at all", () => {
-    // The model id carried NO colour: on a <button> the UA's
-    // `color: buttontext` beats inheritance, and with no `color-scheme`
-    // declared that is black — ~1.1:1 on `--card`, the dimmest string in
-    // the composer. It now takes the same quiet-secondary tone as the
-    // metadata around it, so the assertion compares it to that tone
-    // rather than restating a literal.
     const trigger = ruleBody(".nex-composer-model-trigger");
     expect(trigger).toContain("color: var(--muted-foreground)");
 
-    const unselectedMode = ruleBody(".nex-composer-pills.nex-seg button");
-    expect(unselectedMode).toContain("color: var(--muted-foreground)");
-
-    // The other bare ghost button in the same popover had the same hole.
     expect(ruleBody(".nex-composer-model-footer button")).toContain(
       "color: var(--muted-foreground)"
     );
@@ -1891,15 +1859,8 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
   };
 
   it("puts ONE inner inset on the container and none on the rows", () => {
-    // Phase C round 4: the four rows inside the card each spelled their own
-    // horizontal padding (2 / 14 / 14 / 8px), so one card had three different
-    // left edges. The inset lives on the shell now, once, and every row
-    // inherits it — which is only true while no row adds one.
     const shell = ruleBody(".nex-composer-shell");
-    // Both steps from the spacing scale: `--space-md` inline is the composer
-    // region's own horizontal padding, `--space-sm` on the block axis keeps
-    // the autonomy track off the card's top border (it was flush: 0px).
-    expect(shell).toMatch(/padding:\s*var\(--space-sm\)\s+var\(--space-md\)/);
+    expect(shell).toMatch(/padding:\s*var\(--space-xs\)\s+var\(--space-sm\)/);
 
     // THE TRAP (Phase C round 5). `.nex-composer-input` is a SHARED class,
     // and its rule in conversation.css declares an inline padding. Omitting
@@ -2096,16 +2057,8 @@ describe("shared-class scope — the failure strip stays shared", () => {
     }
   });
 
-  it("re-points the two shared M3E primitives only through descendants", () => {
-    // `.nex-seg` and `.nex-chip` are shared with every other
-    // surface, so the composer can only re-point them through a
-    // selector that cannot match anywhere else. Both carry a second
-    // class for exactly that reason. The model list is NOT in this
-    // set any more: it is a plain listbox (R6-02), not a segmented
-    // primitive, so there is no `.nex-seg` there to re-point.
-    for (const hook of ["nex-composer-pills", "nex-composer-autonomy"]) {
-      expect(composerSheet).toMatch(new RegExp(`\\.${hook}\\.nex-seg`));
-    }
+  it("re-points the shared M3E primitives only through descendants", () => {
+    expect(composerSheet).toMatch(/\.nex-composer-autonomy\.nex-seg/);
     expect(composerSheet).toMatch(/\.nex-composer-attachments \.nex-chip/);
     expect(composerSheet).toMatch(
       /\.nex-composer \.nex-seg button:focus-visible/
@@ -2322,32 +2275,68 @@ describe("composer — Stage 5 PR 5B: Plan toggle and / + @ triggers", () => {
     expect(tooltipBubble).toHaveAttribute("data-side", "top");
   });
 
-  it("renders Clarify now and Queue buttons while a run is live without breaking Stop", () => {
+  it("morphs ■ <-> ↑ during live runs, removes Clarify now, and steers on click or Enter (#19)", () => {
     const onStop = vi.fn();
     const onClarifyNow = vi.fn();
     const onQueuePrompt = vi.fn();
-    renderComposer({
+    const { rerender, props } = renderComposer({
       agentMode: true,
       ready: true,
       liveRunId: 42,
-      draft: "Focus on unit tests",
+      draft: "",
       onStop,
       onClarifyNow,
       onQueuePrompt,
     });
 
-    const clarifyBtn = screen.getByRole("button", { name: "Clarify now" });
-    const queueBtn = screen.getByRole("button", { name: "Queue" });
+    // Empty live draft: ■ Stop is shown, zero Clarify now / Queue buttons.
+    expect(screen.queryByRole("button", { name: "Clarify now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
     const stopBtn = screen.getByRole("button", { name: "Stop agent run" });
-
-    fireEvent.click(clarifyBtn);
-    expect(onClarifyNow).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(queueBtn);
-    expect(onQueuePrompt).toHaveBeenCalledTimes(1);
-
+    expect(stopBtn).toHaveAttribute("data-state", "stop");
+    expect(stopBtn.querySelector('[data-icon="stop"]')).toHaveAttribute(
+      "data-visible",
+      "true"
+    );
+    expect(stopBtn.querySelector('[data-icon="send"]')).toHaveAttribute(
+      "data-visible",
+      "false"
+    );
     fireEvent.click(stopBtn);
     expect(onStop).toHaveBeenCalledTimes(1);
+
+    // Non-empty live draft: morphs to ↑ Steer (Send clarification), Enter steers, Alt+Enter queues.
+    rerender(
+      <LocaleProvider>
+        <Composer {...props} draft="Focus on unit tests" />
+      </LocaleProvider>
+    );
+    expect(screen.queryByRole("button", { name: "Clarify now" })).toBeNull();
+    const steerBtn = screen.getByRole("button", { name: "Send clarification" });
+    expect(steerBtn).toHaveAttribute("data-state", "steer");
+    expect(steerBtn.querySelector('[data-icon="send"]')).toHaveAttribute(
+      "data-visible",
+      "true"
+    );
+    expect(steerBtn.querySelector('[data-icon="stop"]')).toHaveAttribute(
+      "data-visible",
+      "false"
+    );
+
+    fireEvent.click(steerBtn);
+    expect(onClarifyNow).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    expect(onClarifyNow).toHaveBeenCalledTimes(2);
+
+    fireEvent.keyDown(screen.getByLabelText("Message"), {
+      key: "Enter",
+      altKey: true,
+    });
+    expect(onQueuePrompt).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    expect(onQueuePrompt).toHaveBeenCalledTimes(2);
   });
 
   it("displays ChatGPT plan usage notice and Manage usage link at the composer only when ChatGPT subscription is active", () => {
@@ -2381,21 +2370,226 @@ describe("composer — Stage 5 PR 5B: Plan toggle and / + @ triggers", () => {
     );
   });
 
-  it("keeps Slash and Mention popovers open when opened from the + menu", async () => {
+  it("keeps Slash and Mention popovers open with instant 0ms appearance and textarea focus from + menu (#6, #18, #30)", async () => {
     renderComposer();
+    const field = screen.getByLabelText("Message");
 
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
 
+    const slashList = screen.getByRole("listbox", {
+      name: "Available slash commands",
+    });
+    expect(slashList).toBeInTheDocument();
     expect(
-      screen.getByRole("listbox", { name: "Available slash commands" })
-    ).toBeInTheDocument();
+      slashList.closest('[data-slot="popover-content"]')
+    ).toHaveAttribute("data-instant", "true");
+    expect(field).toHaveFocus();
 
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Mentions/ }));
 
+    const mentionList = screen.getByRole("listbox", {
+      name: "Available context references",
+    });
+    expect(mentionList).toBeInTheDocument();
+    expect(
+      mentionList.closest('[data-slot="popover-content"]')
+    ).toHaveAttribute("data-instant", "true");
+    expect(field).toHaveFocus();
+  });
+
+  it("supports drag-and-drop files/images and Ctrl+V screenshot paste in Agent mode", () => {
+    const onDropPaths = vi.fn();
+    const onPasteFiles = vi.fn();
+    const { container } = renderComposer({
+      agentMode: true,
+      onDropPaths,
+      onPasteFiles,
+    });
+    const shell = container.querySelector(".nex-composer-shell")!;
+    const field = screen.getByLabelText("Message");
+
+    // Drag enter highlights shell; drop dispatches native path or blob file.
+    const fileWithPath = Object.assign(
+      new File(["png"], "shot.png", { type: "image/png" }),
+      { path: "D:/tmp/shot.png" }
+    );
+    fireEvent.dragEnter(shell, {
+      dataTransfer: { types: ["Files"], files: [fileWithPath] },
+    });
+    expect(shell).toHaveAttribute("data-drag-over", "true");
+
+    fireEvent.drop(shell, {
+      dataTransfer: { types: ["Files"], files: [fileWithPath] },
+    });
+    expect(shell).not.toHaveAttribute("data-drag-over");
+    expect(onDropPaths).toHaveBeenCalledWith(["D:/tmp/shot.png"]);
+
+    // Ctrl+V screenshot paste dispatches onPasteFiles.
+    const pastedShot = new File(["img"], "clipboard.png", {
+      type: "image/png",
+    });
+    fireEvent.paste(field, {
+      clipboardData: {
+        items: [
+          {
+            kind: "file",
+            type: "image/png",
+            getAsFile: () => pastedShot,
+          },
+        ],
+        files: [pastedShot],
+        getData: () => "",
+      },
+    });
+    expect(onPasteFiles).toHaveBeenCalledWith([pastedShot]);
+  });
+
+  it("seeds / or @ from + handoff so typing filters instead of closing the menu", () => {
+    const { rerender } = render(<StatefulComposer />);
+    const field = screen.getByLabelText("Message") as HTMLTextAreaElement;
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+    expect(field).toHaveValue("/");
+
+    fireEvent.change(field, { target: { value: "/pl", selectionStart: 3 } });
+    const slashList = screen.getByRole("listbox", {
+      name: "Available slash commands",
+    });
+    expect(within(slashList).getByRole("option", { name: /\/plan/ })).toBeInTheDocument();
+    expect(within(slashList).queryByRole("option", { name: /\/chat/ })).toBeNull();
+
+    // Clear and test + -> Mentions handoff with workspace root.
+    fireEvent.change(field, { target: { value: "Check", selectionStart: 5 } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Mentions/ }));
+    expect(field).toHaveValue("Check @");
+
+    fireEvent.change(field, { target: { value: "Check @choose", selectionStart: 13 } });
     expect(
       screen.getByRole("listbox", { name: "Available context references" })
     ).toBeInTheDocument();
+    rerender(<StatefulComposer />);
+  });
+
+  it("defaults activeSlashIndex to first enabled option and cleans /attach copy", () => {
+    render(<StatefulComposer />);
+    const field = screen.getByLabelText("Message");
+    fireEvent.change(field, { target: { value: "/", selectionStart: 1 } });
+
+    const list = screen.getByRole("listbox", { name: "Available slash commands" });
+    const agentOpt = within(list).getByRole("option", { name: /\/agent/ });
+    const chatOpt = within(list).getByRole("option", { name: /\/chat/ });
+    const attachOpt = within(list).getByRole("option", { name: /\/attach/ });
+    expect(agentOpt).toBeDisabled();
+    expect(agentOpt).toHaveAttribute("aria-selected", "false");
+    expect(chatOpt).toHaveAttribute("aria-selected", "true");
+    expect(attachOpt).toHaveTextContent("Attach files");
+    expect(attachOpt).not.toHaveTextContent("in Chat mode");
+  });
+
+  it("applies maxHeight on + and Access menus and suppresses radio focus on pointer open", () => {
+    const header = document.createElement("div");
+    header.className = "nex-tabstrip";
+    vi.spyOn(header, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 960, 40)
+    );
+    document.body.appendChild(header);
+
+    const { container } = renderComposer({ agentMode: true });
+    const shell = container.querySelector(".nex-composer-shell") as HTMLElement;
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(100, 308, 760, 86)
+    );
+    vi.stubGlobal("innerHeight", 720);
+
+    try {
+      const addTrigger = screen.getByRole("button", { name: "Add" });
+      fireEvent.click(addTrigger);
+      const plusMenu = document.querySelector(".nex-composer-plus-menu") as HTMLElement;
+      expect(plusMenu).not.toBeNull();
+      expect(plusMenu.style.maxHeight).toBe("310px");
+
+      const accessTrigger = screen.getByRole("button", { name: "Access profile" });
+      fireEvent.pointerDown(accessTrigger);
+      fireEvent.click(accessTrigger);
+      const accessGroup = screen.getByRole("radiogroup", {
+        name: "Access profile",
+      });
+      const accessMenu = accessGroup.closest(
+        '[data-slot="popover-content"]'
+      ) as HTMLElement;
+      expect(accessMenu.style.maxHeight).toBe("310px");
+      const checkedRadio = within(accessGroup).getByRole("radio", {
+        name: "Auto-approve safe",
+      });
+      expect(checkedRadio).not.toHaveFocus();
+    } finally {
+      header.remove();
+    }
+  });
+
+  it("ignores Tauri native drops outside shell, when hidden, or behind an open modal", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    const onDropPaths = vi.fn();
+    const { container } = renderComposer({
+      agentMode: true,
+      onDropPaths,
+    });
+    await waitFor(() => expect(tauriDragHandlers.size).toBe(1));
+
+    const shell = container.querySelector(".nex-composer-shell") as HTMLElement;
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(100, 300, 600, 90)
+    );
+    const emit = (payload: unknown) => {
+      for (const handler of tauriDragHandlers) {
+        handler({ payload });
+      }
+    };
+
+    // Outside shell bounds -> ignored.
+    emit({
+      type: "drop",
+      paths: ["D:/tmp/outside.png"],
+      position: { x: 20, y: 20 },
+    });
+    expect(onDropPaths).not.toHaveBeenCalled();
+
+    // Behind open modal -> ignored even when inside shell rect.
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    document.body.appendChild(modal);
+    try {
+      emit({
+        type: "drop",
+        paths: ["D:/tmp/under-modal.png"],
+        position: { x: 200, y: 340 },
+      });
+      expect(onDropPaths).not.toHaveBeenCalled();
+    } finally {
+      modal.remove();
+    }
+
+    // Hidden shell (overlay active) -> ignored.
+    shell.setAttribute("aria-hidden", "true");
+    emit({
+      type: "drop",
+      paths: ["D:/tmp/hidden.png"],
+      position: { x: 200, y: 340 },
+    });
+    expect(onDropPaths).not.toHaveBeenCalled();
+    shell.removeAttribute("aria-hidden");
+
+    // Inside visible shell with no modal -> accepted.
+    emit({
+      type: "drop",
+      paths: ["D:/tmp/inside.png"],
+      position: { x: 200, y: 340 },
+    });
+    expect(onDropPaths).toHaveBeenCalledWith(["D:/tmp/inside.png"]);
   });
 });

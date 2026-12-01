@@ -125,13 +125,13 @@
      whose default `align-items: stretch` made this button 760 px wide.
      The chevron then sat at the card's trailing edge, reading as a
      control for the whole card. Shrink to the label; the left padding
-     still puts the folder glyph on the composer's text axis, and the
-     popover stays anchored to this row (`align="start"`). */
+     puts the folder glyph on the composer's text axis (`--space-sm` + 1px),
+     and the popover stays anchored to this row (`align="start"`). */
   align-self: flex-start;
   max-width: 100%;
   min-width: 0;
   margin: 0;
-  padding: 0 calc(var(--space-md) + 1px);
+  padding: 0 calc(var(--space-sm) + 1px);
   border: none;
   background: transparent;
   color: var(--muted-foreground);
@@ -202,7 +202,7 @@
 }
 
 .nex-composer-context-sep {
-  color: var(--color-on-surface-faint);
+  color: var(--text-3);
 }
 
 /* ---- Workspace menu (R6-03) -------------------------------------------
@@ -403,12 +403,26 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: var(--space-sm) var(--space-md);
-  border-radius: var(--radius-2xl);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-xl);
   background: var(--card);
   border: 1px solid var(--border);
-  transition: border-color var(--nex-sys-motion-duration-fast)
-    var(--nex-sys-motion-easing-standard);
+  box-shadow: var(--surface-top-highlight);
+  transition:
+    border-color var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard),
+    background-color var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard);
+}
+
+:root[data-theme="light"] .nex-composer-shell {
+  background: var(--bg-elevated);
+}
+
+.nex-composer-shell.is-drag-over {
+  border-style: dashed;
+  border-color: color-mix(in oklch, var(--ring) 70%, transparent);
+  background: var(--bg-surface-2);
 }
 
 .nex-composer-top-anchor {
@@ -420,6 +434,15 @@
   pointer-events: none;
 }
 
+/* Non-scaling static wrapper for Radix `<PopoverAnchor asChild>`:
+   isolates popover measurement from trigger `:active scale(0.97)` (#31). */
+.nex-composer-anchor-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 /* Focus-within lifts the seam to the light hairline — a tone
    step, not a colour. The keyboard ring itself is the 2px white
    ring with offset on the focused control (below). */
@@ -427,31 +450,12 @@
   border-color: color-mix(in oklch, var(--ring) 55%, transparent);
 }
 
-/* ---- Field + inline shortcut teaching ---------------------------------
-   STACKED, NEVER OVERLAID. The field is a column: the editable line
-   first, the teaching legend under it, both in normal flow.
-
-   Why this changed (visual QA, Phase C round 2): the legend used to be
-   absolutely positioned at the textarea's FIRST text line and filled
-   with `--card`, so it painted OVER the native placeholder. The field
-   itself has no chrome — transparent background, no border, because the
-   shell is the control — which makes the placeholder the only thing
-   marking where typing begins. Under an opaque legend an empty composer
-   read as a band of chrome with no field at all: no placeholder, no
-   caret, nothing, under copy that says "write your first message
-   below". Nothing may be painted over the placeholder; the legend sits
-   below it. src/components/Composer.test.tsx pins both the stacking and
-   the absence of an absolute / opaque legend. */
 .nex-composer-field {
   display: flex;
   flex-direction: column;
-  /* The legend's row is RESERVED, so the card keeps its height when the
-     draft hides the legend on the first keystroke: a 26px collapse there
-     would move this card's top edge — and the thread above it — at
-     exactly the moment typing starts. 40px editable line + 26px legend
-     strip (0.8125rem × 1.5 line-height + 6px bottom padding, both set on
-     `.nex-composer-teach` below). */
-  min-height: 66px;
+  /* Stage 13 compact shell (~84-88px 1-line height): drops the retired 26px
+     teaching-row reserve so empty and active states stay taut (#10). */
+  min-height: 32px;
 }
 
 /* `.nex-composer-shell` is what scopes these: the field class is
@@ -463,35 +467,16 @@
   display: block;
   width: 100%;
   resize: none;
-  min-height: 40px;
-  max-height: 160px;
-  /* BLOCK ONLY, AND THE INLINE HALF EXPLICITLY DROPPED. The shell owns the
-     inline inset (see the container rule above), so this field adds none:
-     its text has to start on the same edge as the autonomy row, the
-     teaching row and the bar.
-
-     `padding-inline: 0` is not redundant with `padding-block` — it is the
-     whole point. `.nex-composer-input` is a SHARED class, and its rule in
-     conversation.css:35 declares `padding: var(--space-sm) var(--space-md)
-     var(--space-xxs)`. A block-only override here wins the block axis and
-     leaves that 16px inline padding standing, which double-counts the
-     shell's own 16px: measured on the round-5 frame, the placeholder's ink
-     sat at 318 PNG while the teaching row's `Ctrl+K` border sat at 296 and
-     the shared content edge is 296 — 22 PNG ≈ 17.6 CSS of phantom indent,
-     the one ragged edge left in the card. Reset it here, explicitly, so the
-     field's inline start is 0 *by declaration* rather than by inheritance
-     accident. The Version Control commit box keeps the shared padding: this
-     rule only reaches fields inside the composer shell.
-     src/components/Composer.test.tsx resolves both rules and asserts the
-     resulting inline start is the same as the rows that declare nothing. */
-  padding-block: 12px 4px;
+  min-height: 32px;
+  max-height: 180px;
+  padding-block: 4px 4px;
   padding-inline: 0;
   border: none;
-  border-radius: var(--radius-2xl);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--foreground);
   font-family: inherit;
-  font-size: var(--type-size-body-large);
+  font-size: var(--type-size-body-medium);
   line-height: 1.5;
   outline: none;
 }
@@ -617,70 +602,6 @@
     0 0 0 4px var(--ring);
 }
 
-/* The two primary modes (Chat / Agent) as pill buttons. Same
-   `M3SegmentedGroup` primitive and the same radio semantics as
-   every other segmented group in the app — only the paint is
-   re-pointed at the black theme, and only inside the composer
-   (the selector carries two classes, so `.nex-seg` in
-   components.css still wins everywhere else). */
-.nex-composer-pills.nex-seg {
-  align-self: auto;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-lg);
-  background: var(--muted);
-}
-
-.nex-composer-pills.nex-seg button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  /* D-08 (2026-11-07): inline 10px → 12px (6px grid). */
-  padding: 4px 12px;
-  font-size: var(--type-size-body-small);
-  color: var(--muted-foreground);
-  transition:
-    background-color var(--nex-sys-motion-duration-fast)
-      var(--nex-sys-motion-easing-standard),
-    color var(--nex-sys-motion-duration-fast)
-      var(--nex-sys-motion-easing-standard);
-}
-
-/* Hover is for the segment the pill is NOT under: painting `--accent`
-   on the selected one would cover the shared indicator and read as
-   "nothing is selected" for as long as the pointer rests on it. */
-.nex-composer-pills.nex-seg button:hover:not(.is-active) {
-  background: var(--accent);
-  color: var(--foreground);
-}
-
-/* Selection is the pill's fill now, not the segment's. The primitive
-   paints ONE shared indicator behind the selected segment; a
-   `background` here would paint a second, opaque pill on top of it
-   (same tone, different radius), hiding the slide and stacking two
-   shapes where the sheet promises one. What is left is what the pill
-   cannot carry: the label tone and the weight. */
-.nex-composer-pills.nex-seg button.is-active {
-  color: var(--foreground);
-  font-weight: 500;
-}
-
-/* The selected mode carries the theme's one thin light tick
-   instead of a colour fill: at rest the composer stays
-   near-black and only one mark is light. */
-.nex-composer-pill-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: var(--radius-3xl);
-  background: var(--border);
-  flex-shrink: 0;
-}
-
-.nex-composer-pills.nex-seg button.is-active .nex-composer-pill-dot {
-  background: var(--tick);
-}
-
 /* ---- Mode / model picker ----------------------------------------------
    The model id is the one piece of state the composer exists to show, so
    it may be quiet — it may not be invisible.
@@ -758,51 +679,54 @@
    separated by the same hairline. The trigger's own
    open-state ring comes from the primitive. */
 .nex-composer-model-menu {
-  width: 300px;
-  max-width: min(300px, calc(100vw - 2 * var(--space-xl)));
-  padding: 8px;
-  gap: 6px;
+  width: 320px;
+  max-width: min(320px, calc(100vw - 2 * var(--space-xl)));
+  max-height: 360px;
+  padding: var(--space-1-5);
+  gap: var(--space-1-5);
   border-radius: var(--radius-lg);
   background: var(--popover);
   border: 1px solid var(--border);
-  /* The structural half of R6-02: the old segmented root was an
-     `inline-grid` whose implicit column resolved to max-content, so the
-     list grew past the popover and the UA painted a horizontal bar. The
-     list below is a block list and this box refuses sideways overflow.
-     If the card-relative height cap is shorter than the menu, the menu
-     scrolls rather than leaving the viewport. */
   overflow-x: hidden;
   overflow-y: auto;
 }
 
 .nex-composer-model-search {
-  position: relative;
   display: flex;
   align-items: center;
+  gap: var(--space-xs);
+  height: 32px;
+  padding: 0 var(--space-xs);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  transition: border-color var(--nex-sys-motion-duration-fast)
+    var(--nex-sys-motion-easing-standard);
+}
+
+.nex-composer-model-search:focus-within {
+  border-color: var(--ring);
 }
 
 .nex-composer-model-search-icon {
-  position: absolute;
-  inset-inline-start: 8px;
+  flex: none;
   width: 14px;
   height: 14px;
-  color: var(--muted-foreground);
+  color: var(--text-3);
   pointer-events: none;
 }
 
 .nex-composer-model-search input {
-  width: 100%;
-  height: 30px;
-  /* D-08 (2026-11-07): inline-start 28px → 30px, the nearest 6-multiple:
-     8px icon inset + 14px glyph + 8px clearance — the same air the
-     inline-end keeps (24px would leave only 2px past the glyph). */
-  padding: 0 8px 0 30px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--background);
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
   color: var(--foreground);
   font-family: var(--font-sans);
   font-size: var(--type-size-label-medium);
+  outline: none;
 }
 
 .nex-composer-model-search input::placeholder {
@@ -818,19 +742,15 @@
 }
 
 .nex-composer-model-search input:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
+  outline: none;
 }
 
-/* Context-window popover (D4 / R6-05). It carries the stats the stage's
-   Context view used to show. The component caps its height to the space
-   above the composer card (the inline max-height measured on open); this
-   fallback is only for a measurement that could not run. The body scrolls
-   inside the popover, so the header and the usage summary stay put. */
+/* Context-window popover (Stage 13 #8 / #13): compact summary anchored cleanly
+   above its trigger without duplicating Session/Model metadata. */
 .nex-composer-context-menu {
-  width: min(420px, calc(100vw - 32px));
-  max-width: min(420px, calc(100vw - 32px));
-  max-height: min(560px, calc(100vh - 2 * var(--space-2xl)));
+  width: min(320px, calc(100vw - 32px));
+  max-width: min(320px, calc(100vw - 32px));
+  max-height: min(460px, calc(100vh - 2 * var(--space-2xl)));
   padding: var(--space-xs);
   gap: var(--space-xxs);
   border-radius: var(--radius-lg);
@@ -1008,6 +928,47 @@
   min-height: 28px;
 }
 
+/* Stage 13 #19: ■ <-> ↑ icon morphing crossfade (150ms --ease-out + subtle
+   blur mask; collapses to instant swap under prefers-reduced-motion). */
+.nex-composer-send-morph {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+}
+
+.nex-composer-send-icon {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: scale(0.88);
+  filter: blur(1.5px);
+  pointer-events: none;
+  transition:
+    opacity var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard),
+    transform var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard),
+    filter var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard);
+}
+
+.nex-composer-send-icon.is-visible {
+  opacity: 1;
+  transform: scale(1);
+  filter: blur(0);
+}
+
+.nex-composer-queue-btn {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+
 /* ---- Attachments -------------------------------------------------------- */
 .nex-composer-attachments {
   list-style: none;
@@ -1122,7 +1083,6 @@
    larger than the primitive's `--radius-sm`. Neither shape declares a
    `border-radius` of its own: a pill-only radius is exactly how the
    pill drifted off its segment in Phase C (G-18). */
-.nex-composer-pills.nex-seg,
 .nex-composer-autonomy.nex-seg {
   --seg-radius: calc(var(--radius-lg) - 2px);
 }
@@ -1321,7 +1281,11 @@
    ============================================================ */
 
 .nex-composer-autonomy-trigger {
-  gap: 6px;
+  gap: var(--space-1-5);
+  height: var(--control-h-compact);
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
   color: var(--muted-foreground);
   font-size: var(--type-size-body-small);
 }
@@ -1332,10 +1296,19 @@
 
 .nex-composer-autonomy-trigger.is-full-access {
   color: var(--state-warn);
+  background: color-mix(in oklch, var(--state-warn) 12%, transparent);
+  border-color: color-mix(in oklch, var(--state-warn) 32%, transparent);
 }
 
 .nex-composer-autonomy-trigger.is-full-access:hover {
   color: var(--state-warn);
+  background: color-mix(in oklch, var(--state-warn) 18%, transparent);
+}
+
+.nex-composer-autonomy-icon {
+  display: inline-flex;
+  flex: none;
+  color: currentColor;
 }
 
 .nex-composer-autonomy-warn-icon {
@@ -1344,25 +1317,16 @@
   color: var(--state-warn);
 }
 
-/* The dot is a mode marker, not a status light: three modes, one
-   achromatic dot, filled by the label beside it. No hue (D-08). */
-.nex-composer-autonomy-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-  opacity: 0.55;
-}
-
 .nex-composer-autonomy-name {
   white-space: nowrap;
 }
 
 .nex-composer-autonomy-menu {
-  width: 312px;
-  max-width: min(312px, calc(100vw - 2 * var(--space-xl)));
-  padding: 6px;
-  gap: 4px;
+  width: 340px;
+  max-width: min(340px, calc(100vw - 2 * var(--space-xl)));
+  overflow-y: auto;
+  padding: var(--space-1-5);
+  gap: var(--space-xxs);
   border-radius: var(--radius-lg);
   background: var(--popover);
   border: 1px solid var(--border);
@@ -1375,21 +1339,29 @@
   min-width: 0;
 }
 
+.nex-access-list-header {
+  margin: 0;
+  padding: var(--space-xxs) var(--space-xs);
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  color: var(--muted-foreground);
+}
+
 .nex-access-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxxs);
   min-width: 0;
 }
 
 .nex-access-option {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: flex-start;
+  gap: var(--space-xs);
   width: 100%;
   min-width: 0;
-  padding: 6px 8px;
-  border-radius: var(--radius-md);
+  padding: var(--space-xs);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--foreground);
   text-align: start;
@@ -1400,7 +1372,7 @@
 
 .nex-access-option:hover:not(:disabled),
 .nex-access-option[aria-checked="true"] {
-  background: var(--accent);
+  background: var(--bg-surface-2);
 }
 
 .nex-access-option:focus-visible {
@@ -1418,6 +1390,7 @@
   align-items: center;
   justify-content: center;
   flex: none;
+  margin-top: 2px;
   color: var(--muted-foreground);
 }
 
@@ -1426,14 +1399,19 @@
 }
 
 .nex-access-option-warn .nex-access-option-icon,
-.nex-access-option-warn[aria-checked="true"] .nex-access-option-icon {
+.nex-access-option-warn[aria-checked="true"] .nex-access-option-icon,
+.nex-access-option-warn .nex-access-option-title {
   color: var(--state-warn);
+}
+
+.nex-access-option-warn .nex-access-option-desc {
+  color: color-mix(in oklch, var(--state-warn) 82%, transparent);
 }
 
 .nex-access-option-body {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--space-xxxs);
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -1443,28 +1421,23 @@
   font-weight: var(--type-weight-medium);
   line-height: 1.3;
   color: var(--foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .nex-access-option-desc {
   font-size: var(--type-size-label-small);
-  line-height: 1.3;
+  line-height: 1.35;
   color: var(--muted-foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .nex-access-option-check {
   display: inline-flex;
   align-items: center;
   flex: none;
+  margin-top: 2px;
   color: var(--tick);
 }
 
-/* The trailing control group - context ring, autonomy, model, send - as ONE
+/* The trailing control group - access, context ring, model, send - as ONE
    flex item. In a split pane the bar wraps; loose items used to split across
    the break, leaving the model name stranded on the first line and Send alone
    on the second. As a group it moves together, and `margin-inline-start: auto`
@@ -1472,94 +1445,16 @@
 .nex-composer-bar-trailing {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   min-width: 0;
   margin-inline-start: auto;
 }
 
-.nex-composer-model-effort-pill {
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--secondary);
-  color: var(--muted-foreground);
-  font-size: var(--type-size-label-small);
-  line-height: 1.4;
-  white-space: nowrap;
-}
-
 .nex-composer-model-group-header {
-  padding: 8px 8px 4px;
+  padding: var(--space-xs) var(--space-xs) var(--space-xxs);
   font-size: var(--type-size-label-medium);
-  font-weight: 500;
-  color: var(--muted-foreground);
-}
-
-.nex-composer-model-effort {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 4px 4px;
-  border-top: 1px solid var(--border);
-}
-
-.nex-composer-model-effort-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.nex-composer-model-effort-title {
-  font-size: var(--type-size-label-medium);
-  font-weight: 500;
-  color: var(--foreground);
-}
-
-.nex-composer-model-provenance {
-  font-size: var(--type-size-label-small);
-  color: var(--muted-foreground);
-}
-
-.nex-composer-model-effort-unsupported,
-.nex-composer-model-override-note {
-  margin: 0;
-  font-size: var(--type-size-label-small);
-  color: var(--muted-foreground);
-}
-
-.nex-composer-model-effort-steps {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.nex-composer-effort-step {
-  flex: 1 1 0;
-  min-height: 26px;
-  padding: 2px 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--background);
-  color: var(--muted-foreground);
-  font-size: var(--type-size-label-small);
-  cursor: pointer;
-}
-
-.nex-composer-effort-step:hover:not(:disabled) {
-  background: var(--accent);
-  color: var(--foreground);
-}
-
-.nex-composer-effort-step.is-active {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-foreground);
-  font-weight: 500;
-}
-
-.nex-composer-effort-step:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
+  font-weight: var(--type-weight-medium);
+  color: var(--text-3);
 }
 
 /* ---- Stage 5 PR 5B: Plan toggle + / and @ triggers (shadcn tokens only) ---- */
@@ -1626,17 +1521,27 @@
 .nex-composer-plus-menu {
   width: 210px;
   max-width: calc(100vw - var(--space-lg));
-  padding: var(--space-xs);
+  overflow-y: auto;
+  padding: var(--space-1-5);
+  gap: var(--space-xxs);
   background: var(--popover);
   color: var(--popover-foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
 }
 
+.nex-composer-plus-header {
+  margin: 0;
+  padding: var(--space-xxs) var(--space-xs);
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  color: var(--text-3);
+}
+
 .nex-composer-plus-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xxs);
+  gap: var(--space-xxxs);
 }
 
 .nex-composer-plus-label {
@@ -1649,10 +1554,12 @@
   font-size: var(--type-size-body-small);
 }
 
+/* Stage 13 #6 / #18: `/` and `@` menus span 100% of `.nex-composer-shell`
+   width (up to 760px) with 0ms instant open/close (`instant` prop). */
 .nex-composer-trigger-menu {
-  width: 340px;
-  max-width: calc(100vw - var(--space-lg));
-  padding: 4px;
+  width: var(--radix-popover-trigger-width, 100%);
+  max-width: min(760px, calc(100vw - 2 * var(--space-md)));
+  padding: var(--space-1-5);
   background: var(--popover);
   color: var(--popover-foreground);
   border: 1px solid var(--border);
@@ -1662,11 +1569,11 @@
 .nex-composer-trigger-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-xxxs);
   margin: 0;
   padding: 0;
   list-style: none;
-  max-height: 260px;
+  max-height: 240px;
   overflow-y: auto;
 }
 
@@ -1674,11 +1581,11 @@
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 8px;
+  gap: var(--space-xs);
   width: 100%;
   min-width: 0;
-  min-height: 28px;
-  padding: 4px 8px;
+  min-height: 32px;
+  padding: var(--space-xxs) var(--space-xs);
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--popover-foreground);
@@ -1692,8 +1599,8 @@
 
 .nex-composer-trigger-option:hover:not(:disabled),
 .nex-composer-trigger-option.is-highlighted:not(:disabled) {
-  background: var(--accent);
-  color: var(--accent-foreground);
+  background: var(--bg-surface-2);
+  color: var(--foreground);
 }
 
 .nex-composer-trigger-option:disabled {
@@ -2054,6 +1961,11 @@
   border-radius: var(--radius-sm);
   background: var(--background);
   color: var(--foreground);
+}
+
+.nex-prompt-sheet-field:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
 }
 
 .nex-prompt-skills {

@@ -57,7 +57,7 @@ describe("composer popover — height cap", () => {
 });
 
 describe("composer popover — placement flip", () => {
-  it("opens above the card when top space is >= 180px", () => {
+  it("opens above the card when top space is >= 316px", () => {
     const placement = composerPopoverPlacement({
       triggerTop: 447,
       triggerBottom: 475,
@@ -70,6 +70,38 @@ describe("composer popover — placement flip", () => {
       side: "top",
       sideOffset: 76,
       maxHeight: 307,
+    });
+  });
+
+  it("flips below the card when top space is < 316px and more space is available below (960x720 centered)", () => {
+    const placement = composerPopoverPlacement({
+      triggerTop: 360,
+      triggerBottom: 386,
+      cardTop: 308,
+      cardBottom: 394,
+      headerBottom: 40,
+      viewportHeight: 720,
+    });
+    expect(placement).toEqual({
+      side: "bottom",
+      sideOffset: 16,
+      maxHeight: 310,
+    });
+  });
+
+  it("stays above the card when top space is < 316px but bottom space is even smaller", () => {
+    const placement = composerPopoverPlacement({
+      triggerTop: 312,
+      triggerBottom: 338,
+      cardTop: 260,
+      cardBottom: 346,
+      headerBottom: 40,
+      viewportHeight: 450,
+    });
+    expect(placement).toEqual({
+      side: "top",
+      sideOffset: 60,
+      maxHeight: 204,
     });
   });
 

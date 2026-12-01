@@ -1,14 +1,15 @@
-//! Model picker (R6-02) + connection grouping & Effort slider (M06 / P10, P11, P29).
+//! Model picker (R6-02 / Stage 13 UI-PR 3).
 //!
 //! Behaviour:
+//!   - clean provider-grouped model list only (Effort slider & step buttons
+//!     removed per Stage 13 #31);
 //!   - the search field filters model ids (and connection names) case-insensitively;
 //!   - ArrowUp/Down/Home/End move the active option (the input keeps
 //!     focus and `aria-activedescendant` names the row);
 //!   - Enter picks the active row, Escape closes;
 //!   - clicking a row picks it and closes;
-//!   - when capability metadata is provided, displays ONLY the effort levels
-//!     supported by the active `(connection_id, model_id)` (hidden/disabled with
-//!     an honest indicator when unsupported, unless manually overridden).
+//!   - Portal-anchored via a static non-scaling `<PopoverAnchor>` wrapper so
+//!     trigger `:active scale(0.97)` never wobbles the popover (#31).
 
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 
@@ -20,12 +21,12 @@ import { formatCompactTokens } from "./ContextRing";
 import { Button } from "./ui/button";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
 } from "./ui/popover";
-import { Slider } from "./ui/slider";
 import { CheckIcon, ChevronDownIcon, SearchIcon } from "./icons";
 
 export interface ModelConnectionGroup {
@@ -81,10 +82,7 @@ export default function ModelPicker({
   connectionGroups,
   selectedConnectionId = null,
   onSelectConnectionModel,
-  capabilities = null,
   capabilitiesByKey,
-  selectedEffort = null,
-  onSelectEffort,
   modelError = null,
   onOpenSettings,
 }: ModelPickerProps) {
@@ -149,31 +147,6 @@ export default function ModelPicker({
           entry.connectionName.toLowerCase().includes(needle))
     );
   }, [entries, query]);
-
-  const activeCapabilities = useMemo(() => {
-    if (capabilities !== null) return capabilities;
-    if (selectedConnectionId && selectedModel && capabilitiesByKey) {
-      return (
-        capabilitiesByKey.get(`${selectedConnectionId}::${selectedModel}`) ??
-        null
-      );
-    }
-    return null;
-  }, [capabilities, capabilitiesByKey, selectedConnectionId, selectedModel]);
-
-  const supportedEfforts = useMemo(
-    () => activeCapabilities?.supported_efforts ?? [],
-    [activeCapabilities]
-  );
-
-  const effectiveEffort = useMemo(() => {
-    if (supportedEfforts.length === 0) return null;
-    if (selectedEffort && supportedEfforts.includes(selectedEffort)) {
-      return selectedEffort;
-    }
-    if (supportedEfforts.includes("medium")) return "medium";
-    return supportedEfforts[0] ?? null;
-  }, [supportedEfforts, selectedEffort]);
 
   // Opening (or changing the query) puts the active row on the current
   // selection when it survives the filter, otherwise on the first row.
@@ -250,68 +223,36 @@ export default function ModelPicker({
   const noModels = entries.length === 0;
   const noMatch = !noModels && filtered.length === 0;
 
-  const formatEffortLabel = (level: string): string => {
-    switch (level) {
-      case "low":
-        return t("conv.effortLevel.low");
-      case "medium":
-        return t("conv.effortLevel.medium");
-      case "high":
-        return t("conv.effortLevel.high");
-      case "xhigh":
-        return t("conv.effortLevel.xhigh");
-      default:
-        return level;
-    }
-  };
-
-  const formatProvenance = (
-    provenance: ConnectionModelCapabilities["provenance"]
-  ): string => {
-    switch (provenance) {
-      case "manual_override":
-        return t("conv.provenance.manual_override");
-      case "api_metadata":
-        return t("conv.provenance.api_metadata");
-      case "built_in_catalog":
-        return t("conv.provenance.built_in_catalog");
-      default:
-        return t("conv.provenance.unknown");
-    }
-  };
-
-  const currentEffortIndex =
-    effectiveEffort !== null ? supportedEfforts.indexOf(effectiveEffort) : -1;
-
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <Button
-          ref={layout.triggerRef}
-          variant="ghost"
-          size="sm"
-          /* `shrink` is load-bearing, not decorative: see Composer.test.tsx. */
-          className="nex-composer-model-trigger shrink"
-          aria-label={t("conv.modePickerAria")}
-          title={selectedModelLabel ?? t("conv.modelTagTitle")}
+      <PopoverAnchor asChild>
+        <span
+          ref={layout.anchorRef}
+          className="nex-composer-anchor-wrap shrink min-w-0"
         >
-          <span
-            className={
-              selectedModel === null
-                ? "nex-composer-model-name is-placeholder"
-                : "nex-composer-model-name"
-            }
-          >
-            {selectedModelLabel ?? t("conv.modelNone")}
-          </span>
-          {effectiveEffort && (
-            <span className="nex-composer-model-effort-pill" aria-hidden="true">
-              {formatEffortLabel(effectiveEffort)}
-            </span>
-          )}
-          <ChevronDownIcon />
-        </Button>
-      </PopoverTrigger>
+          <PopoverTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              /* `shrink` is load-bearing, not decorative: see Composer.test.tsx. */
+              className="nex-composer-model-trigger shrink"
+              aria-label={t("conv.modePickerAria")}
+              title={selectedModelLabel ?? t("conv.modelTagTitle")}
+            >
+              <span
+                className={
+                  selectedModel === null
+                    ? "nex-composer-model-name is-placeholder"
+                    : "nex-composer-model-name"
+                }
+              >
+                {selectedModelLabel ?? t("conv.modelNone")}
+              </span>
+              <ChevronDownIcon />
+            </Button>
+          </PopoverTrigger>
+        </span>
+      </PopoverAnchor>
       <PopoverContent
         align="end"
         side={layout.side}
@@ -451,86 +392,6 @@ export default function ModelPicker({
               );
             })}
           </ul>
-        )}
-
-        {selectedModel !== null && activeCapabilities !== null && (
-          <div
-            className="nex-composer-model-effort"
-            data-effort-supported={
-              supportedEfforts.length > 0 ? "true" : "false"
-            }
-            data-supported-efforts={supportedEfforts.join(",")}
-          >
-            <div className="nex-composer-model-effort-header">
-              <span className="nex-composer-model-effort-title">
-                {t("conv.effortLabel")}
-              </span>
-              <span className="nex-composer-model-provenance">
-                {formatProvenance(activeCapabilities.provenance)}
-              </span>
-            </div>
-
-            {supportedEfforts.length === 0 ? (
-              <p
-                className="nex-composer-model-effort-unsupported"
-                data-testid="effort-unsupported"
-              >
-                {t("conv.effortUnsupported")}
-              </p>
-            ) : (
-              <>
-                {supportedEfforts.length > 1 && currentEffortIndex >= 0 && (
-                  <Slider
-                    min={0}
-                    max={supportedEfforts.length - 1}
-                    step={1}
-                    value={[currentEffortIndex]}
-                    disabled={!onSelectEffort}
-                    thumbProps={{ "aria-label": t("conv.effortLabel") }}
-                    onValueChange={([nextIndex]) => {
-                      const nextLevel =
-                        nextIndex !== undefined
-                          ? supportedEfforts[nextIndex]
-                          : undefined;
-                      if (nextLevel && onSelectEffort) {
-                        onSelectEffort(nextLevel);
-                      }
-                    }}
-                  />
-                )}
-                <div
-                  className="nex-composer-model-effort-steps"
-                  role="group"
-                  aria-label={t("conv.effortLabel")}
-                >
-                  {supportedEfforts.map((level) => {
-                    const activeStep = level === effectiveEffort;
-                    return (
-                      <button
-                        key={level}
-                        type="button"
-                        className={
-                          activeStep
-                            ? "nex-composer-effort-step is-active"
-                            : "nex-composer-effort-step"
-                        }
-                        aria-pressed={activeStep}
-                        disabled={!onSelectEffort}
-                        onClick={() => onSelectEffort?.(level)}
-                      >
-                        {formatEffortLabel(level)}
-                      </button>
-                    );
-                  })}
-                </div>
-                {activeCapabilities.has_manual_override && (
-                  <span className="nex-composer-model-override-note">
-                    {t("conv.effortOverrideHint")}
-                  </span>
-                )}
-              </>
-            )}
-          </div>
         )}
 
         {modelError && (
