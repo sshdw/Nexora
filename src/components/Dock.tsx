@@ -62,6 +62,8 @@ interface RailButtonProps {
   isActive?: boolean;
   isExpandedTrigger?: boolean;
   hasAttention?: boolean;
+  dataSidebarToggle?: "expand" | "collapse";
+  dataDockTrigger?: DockPanel;
   onClick?: () => void;
 }
 
@@ -73,6 +75,8 @@ function RailButton({
   isActive = false,
   isExpandedTrigger = false,
   hasAttention = false,
+  dataSidebarToggle,
+  dataDockTrigger,
   onClick,
 }: RailButtonProps) {
   const button = (
@@ -80,6 +84,8 @@ function RailButton({
       type="button"
       aria-expanded={isExpandedTrigger ? isActive : undefined}
       aria-label={label}
+      data-sidebar-toggle={dataSidebarToggle}
+      data-dock-trigger={dataDockTrigger}
       className={cn(
         "relative flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-transparent outline-none [&_svg]:pointer-events-none [&_svg]:shrink-0",
         "transition-[transform,background-color,color,border-color] [transition-duration:var(--motion-duration-hover)] [transition-timing-function:var(--ease-out)]",
@@ -253,6 +259,8 @@ export function LeftSidebar({
             isExpandedTrigger
             isActive={false}
             hasAttention={hasAttention}
+            dataSidebarToggle="expand"
+            dataDockTrigger="sessions"
             onClick={handleToggle}
           />
         </div>
@@ -298,6 +306,7 @@ export function LeftSidebar({
           tooltipSide="bottom"
           tooltipAlign="end"
           aria-expanded={true}
+          data-sidebar-toggle="collapse"
           onClick={handleToggle}
         >
           <SidebarLeftIcon size={16} />
