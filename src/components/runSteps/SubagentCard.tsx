@@ -1,16 +1,24 @@
-//! Expandable visible subagent card rendered inside `AgentRunSteps` (`M19`).
+//! Compact clickable subagent row inside `AgentRunSteps` (`#25`, Stage 13 UI-PR 4).
+//!
+//! Replaces the pill-stuffed inline card with a single scannable row
+//! (`[Icon] Title · Status · N steps ›`). When `onInspectSubagent` is wired
+//! (UI-PR 5 Right Overview Panel -> Subagents), clicking opens that subagent
+//! in the inspector; otherwise falls back to a clean inline disclosure.
 
 import { memo, useId, useState } from "react";
 
 import type { SubagentView } from "../../lib/useAgentRun";
-import { tr } from "../../lib/strings";
+import { tp, tr } from "../../lib/strings";
 import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
+import { ChevronRightIcon, RobotIcon } from "../icons";
 
 export interface SubagentCardProps {
   runId: number;
   subagent: SubagentView;
   onKillSubagent?: (runId: number, subagentId: string) => void;
+  /** Ready to hook into UI-PR 5 Right Overview Panel -> Subagents. */
+  onInspectSubagent?: (runId: number, subagentId: string) => void;
 }
 
 function subagentStatusKey(status: string):
@@ -33,28 +41,26 @@ function subagentStatusKey(status: string):
   }
 }
 
-function subagentAccessKey(access: string):
-  | "agent.subagentAccessReadOnly"
-  | "agent.subagentAccessWorkspaceWrite"
-  | "agent.subagentAccessFullAccess" {
-  switch (access) {
-    case "workspace_write":
-      return "agent.subagentAccessWorkspaceWrite";
-    case "full_access":
-      return "agent.subagentAccessFullAccess";
-    default:
-      return "agent.subagentAccessReadOnly";
-  }
-}
-
-function SubagentCard({ runId, subagent, onKillSubagent }: SubagentCardProps) {
+function SubagentCard({
+  runId,
+  subagent,
+  onKillSubagent,
+  onInspectSubagent,
+}: SubagentCardProps) {
   const { locale, t } = useStrings();
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const isRunning = subagent.status === "running";
-  const modelLabel = subagent.effort
-    ? `${subagent.model} · ${subagent.effort}`
-    : subagent.model;
+  const statusText = t(subagentStatusKey(subagent.status));
+  const stepsText = tp(locale, "steps", subagent.steps_taken);
+
+  const handleRowClick = () => {
+    if (onInspectSubagent) {
+      onInspectSubagent(runId, subagent.subagent_id);
+      return;
+    }
+    setExpanded((prev) => !prev);
+  };
 
   return (
     <article
@@ -66,43 +72,45 @@ function SubagentCard({ runId, subagent, onKillSubagent }: SubagentCardProps) {
         <button
           type="button"
           className="nex-subagent-toggle"
-          aria-expanded={expanded}
-          aria-controls={bodyId}
-          onClick={() => setExpanded((prev) => !prev)}
+          aria-label={
+            onInspectSubagent
+              ? tr(locale, "agent.subagentInspectAria", {
+                  title: subagent.title,
+                })
+              : undefined
+          }
+          aria-expanded={onInspectSubagent ? undefined : expanded}
+          aria-controls={onInspectSubagent ? undefined : bodyId}
+          onClick={handleRowClick}
         >
+          {isRunning ? (
+            <span
+              className="nex-spinner nex-subagent-spinner"
+              aria-hidden="true"
+            />
+          ) : (
+            <RobotIcon size={16} className="nex-subagent-icon" />
+          )}
+          <span className="nex-subagent-title">{subagent.title}</span>
+          <span className="nex-subagent-meta">
+            <span>{statusText}</span>
+            <span aria-hidden="true">·</span>
+            <span>{stepsText}</span>
+            {subagent.patch_conflict && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="nex-subagent-conflict-text">
+                  {t("agent.subagentPatchConflict")}
+                </span>
+              </>
+            )}
+          </span>
           <span
             className="nex-subagent-chevron"
             aria-hidden="true"
-            data-expanded={expanded ? "true" : "false"}
+            data-expanded={!onInspectSubagent && expanded ? "true" : "false"}
           >
-            {expanded ? "▾" : "▸"}
-          </span>
-          <span className="nex-subagent-title">{subagent.title}</span>
-          <span className="nex-tag">
-            {t(subagentStatusKey(subagent.status))}
-          </span>
-          <span className="nex-tag nex-tag-mono">{modelLabel}</span>
-          <span className="nex-tag">
-            {t(subagentAccessKey(subagent.access))}
-          </span>
-          {subagent.worktree_isolated && (
-            <span className="nex-tag nex-tag-mono">
-              {t("agent.subagentWorktree")}
-            </span>
-          )}
-          {subagent.patch_applied && (
-            <span className="nex-tag">{t("agent.subagentPatchApplied")}</span>
-          )}
-          {subagent.patch_conflict && (
-            <span className="nex-tag nex-subagent-badge-conflict">
-              {t("agent.subagentPatchConflict")}
-            </span>
-          )}
-          <span className="nex-subagent-turns">
-            {tr(locale, "agent.subagentStepsCount", {
-              taken: subagent.steps_taken,
-              max: subagent.max_turns,
-            })}
+            <ChevronRightIcon size={16} />
           </span>
         </button>
 
@@ -122,7 +130,7 @@ function SubagentCard({ runId, subagent, onKillSubagent }: SubagentCardProps) {
         )}
       </div>
 
-      {expanded && (
+      {!onInspectSubagent && expanded && (
         <div id={bodyId} className="nex-subagent-body">
           {subagent.steps.length > 0 ? (
             <ol className="nex-subagent-steps">

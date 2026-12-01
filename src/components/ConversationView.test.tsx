@@ -814,3 +814,134 @@ describe("Stage 12 PR 1: streaming Markdown, smart scroll, and IPC error formatt
     expect(alert.textContent).not.toContain("[object Object]");
   });
 });
+
+describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover actions, Ctrl+F, Scrubber", () => {
+  it("removes You/Assistant/model headers, renders right user bubble + bare left assistant with Copy & Retry", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(window.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    try {
+      conversationMessages = [
+        {
+          id: 10,
+          conversation_id: 1,
+          role: "user",
+          content: "Explain the thread layout",
+          provider_id: null,
+          model_name: null,
+          created_at: 1_700_000_000,
+        },
+        {
+          id: 11,
+          conversation_id: 1,
+          role: "assistant",
+          content: "Here is the layout summary.",
+          provider_id: 1,
+          model_name: "gemini-3.6-flash",
+          created_at: 1_700_000_060,
+        },
+      ];
+
+      const { container } = render(pane());
+
+      // No noisy You / Assistant / model_name headers in thread (#9, #14).
+      expect(container.querySelector(".nex-message-meta")).toBeNull();
+      expect(screen.queryByText("You")).toBeNull();
+      expect(screen.queryByText("Assistant")).toBeNull();
+
+      // User message is wrapped in a monochrome bubble; assistant is bare canvas.
+      const userArticle = container.querySelector(
+        'article[data-message-id="10"]'
+      )!;
+      expect(userArticle).toHaveClass("nex-message-user");
+      expect(userArticle.querySelector(".nex-message-bubble")).not.toBeNull();
+
+      const assistantArticle = container.querySelector(
+        'article[data-message-id="11"]'
+      )!;
+      expect(assistantArticle).toHaveClass("nex-message-assistant");
+      expect(assistantArticle.querySelector(".nex-message-bubble")).toBeNull();
+
+      // Copy works on user and assistant turns.
+      fireEvent.click(
+        within(userArticle as HTMLElement).getByRole("button", {
+          name: "Copy message",
+        })
+      );
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith("Explain the thread layout")
+      );
+
+      // Retry / Regenerate re-submits the preceding user prompt.
+      fireEvent.click(
+        within(assistantArticle as HTMLElement).getByRole("button", {
+          name: "Retry",
+        })
+      );
+      await waitFor(() =>
+        expect(startAgentRunMock).toHaveBeenCalledWith(
+          1,
+          "Explain the thread layout",
+          "gemini",
+          "gemini-3.6-flash",
+          null,
+          false,
+          []
+        )
+      );
+    } finally {
+      delete (window.navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it("opens Ctrl+F find-in-thread bar instantly, counts & steps matches, and closes on Escape", () => {
+    conversationMessages = [
+      {
+        id: 20,
+        conversation_id: 1,
+        role: "user",
+        content: "Check alpha token once",
+        provider_id: null,
+        model_name: null,
+        created_at: 1_700_000_000,
+      },
+      {
+        id: 21,
+        conversation_id: 1,
+        role: "assistant",
+        content: "Found alpha and another alpha here.",
+        provider_id: 1,
+        model_name: "gemini-3.6-flash",
+        created_at: 1_700_000_060,
+      },
+    ];
+
+    render(pane());
+    expect(screen.queryByRole("search", { name: "Find in conversation" })).toBeNull();
+
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const searchBar = screen.getByRole("search", {
+      name: "Find in conversation",
+    });
+    const input = within(searchBar).getByRole("searchbox");
+    expect(input).toHaveFocus();
+
+    fireEvent.change(input, { target: { value: "alpha" } });
+    expect(within(searchBar).getByRole("status")).toHaveTextContent("1/3");
+
+    fireEvent.click(
+      within(searchBar).getByRole("button", { name: "Next match" })
+    );
+    expect(within(searchBar).getByRole("status")).toHaveTextContent("2/3");
+
+    fireEvent.click(
+      within(searchBar).getByRole("button", { name: "Previous match" })
+    );
+    expect(within(searchBar).getByRole("status")).toHaveTextContent("1/3");
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("search", { name: "Find in conversation" })).toBeNull();
+  });
+});

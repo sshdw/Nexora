@@ -407,8 +407,13 @@ export function formatStepArguments(
             : null
       : null;
   const entries: Array<{ key: string; value: string }> = [];
+  const skipInternal =
+    step.tool_name === "ask_user_question"
+      ? new Set(["allow_free_text", "multi_select", "options"])
+      : null;
   for (const [key, raw] of Object.entries(args)) {
     if (key === primaryKey) continue;
+    if (skipInternal?.has(key)) continue;
     if (raw === null || raw === undefined) continue;
     const value = formatArgValue(raw).trim();
     if (!value) continue;

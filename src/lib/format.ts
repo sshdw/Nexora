@@ -78,6 +78,16 @@ export function formatRelativeTime(
   });
 }
 
+/** Format a Unix-seconds timestamp as a compact 24h `HH:MM` clock label
+ *  for thread hover timestamps and the right-edge Message Scrubber preview. */
+export function formatClockTime(seconds: number): string {
+  const date = new Date(seconds * SECOND_MS);
+  if (Number.isNaN(date.getTime())) return "";
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
 /** Format a byte count as a compact human label ("1.2 MB"); returns null for
  * unknown sizes so callers can omit the line entirely. */
 export function formatBytes(bytes: number | null): string | null {

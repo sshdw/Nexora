@@ -278,24 +278,25 @@ describe("links never render as anchors (§4.2 req 3; open per §4.2.3/§6.1)", 
 });
 
 describe("external open affordance (§4.2.3/§6.1 — the one navigation sink)", () => {
-  it("renders the Open affordance as a BUTTON; the body carries ZERO model-authored hrefs", () => {
+  it("renders safe http(s) links as inline BUTTONs; the body carries ZERO model-authored hrefs", () => {
     const { container } = md(
       "read the [docs](https://example.com/a?b=1) first"
     );
 
     // The owner decision's sink assertion, over the whole rendered body:
-    // no anchor element, no href attribute — the URL exists only as text.
+    // no anchor element, no href attribute — the URL never enters a DOM sink.
     expect(container.querySelector("a[href]")).toBeNull();
     expect(container.querySelector("a")).toBeNull();
 
-    const open = screen.getByRole("button", { name: "Open" });
+    const open = screen.getByRole("button", { name: "docs" });
     expect(open.tagName).toBe("BUTTON");
+    expect(open).toHaveClass("nex-md-link-inline");
   });
 
   it("click invokes open_external_url with the exact URL as the camelCase `url` arg", () => {
     md("[x](https://example.com/a?b=1)");
 
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "x" }));
 
     // Casing rule (AGENTS.md): invoke args are camelCase — `url` is a single
     // word, so it maps to the Rust param verbatim.
@@ -314,7 +315,7 @@ describe("external open affordance (§4.2.3/§6.1 — the one navigation sink)",
     );
     md("[x](https://example.com)");
 
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "x" }));
 
     expect(
       await screen.findByText("only http and https links can be opened")
@@ -322,17 +323,73 @@ describe("external open affordance (§4.2.3/§6.1 — the one navigation sink)",
   });
 
   it("a rejection that is not a CommandError falls back to the catalog string", async () => {
-    // A STRING rejection: it carries no `.message` field, so the renderer
-    // cannot surface it as a CommandError and must fall back. (An `Error`
-    // instance would not exercise the fallback — it has a message.)
     invokeMock.mockImplementation(() => Promise.reject("ipc failure"));
     md("[x](https://example.com)");
 
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "x" }));
 
     expect(
       await screen.findByText("The link could not be opened.")
     ).toBeInTheDocument();
+  });
+});
+
+describe("Stage 13 UI-PR 4: fenced code Copy and workspace file chips", () => {
+  it("adds a language header and Copy button to every fenced code block", async () => {
+    const writeText = stubClipboard();
+    const { container } = md("```rust\nfn main() {}\n```");
+
+    expect(container.querySelector(".nex-md-fence-lang")?.textContent).toBe(
+      "rust"
+    );
+    const copyBtn = screen.getByRole("button", { name: "Copy" });
+    fireEvent.click(copyBtn);
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("fn main() {}\n")
+    );
+    expect(
+      await screen.findByRole("button", { name: "Copied" })
+    ).toBeInTheDocument();
+  });
+
+  it("renders workspace file paths in inline code and file:// links as clickable .nex-md-file-chip buttons", () => {
+    const onOpenFile = vi.fn();
+    const { container } = render(
+      <LocaleProvider>
+        <MessageMarkdown
+          messageId={99}
+          content={
+            "Check `src/components/Composer.tsx#L42` and [App.tsx](file:///d:/projects/nx/src/App.tsx) plus `not a path`."
+          }
+          onOpenFile={onOpenFile}
+        />
+      </LocaleProvider>
+    );
+
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("[href]")).toBeNull();
+
+    const chips = container.querySelectorAll<HTMLButtonElement>(
+      "button.nex-md-file-chip"
+    );
+    expect(chips).toHaveLength(2);
+    expect(chips[0]).toHaveAttribute(
+      "data-file-path",
+      "src/components/Composer.tsx#L42"
+    );
+    expect(chips[1]).toHaveAttribute(
+      "data-file-path",
+      "d:/projects/nx/src/App.tsx"
+    );
+
+    fireEvent.click(chips[0]!);
+    fireEvent.click(chips[1]!);
+    expect(onOpenFile).toHaveBeenNthCalledWith(
+      1,
+      "src/components/Composer.tsx#L42"
+    );
+    expect(onOpenFile).toHaveBeenNthCalledWith(2, "d:/projects/nx/src/App.tsx");
+    expect(screen.getByText("not a path").tagName).toBe("CODE");
   });
 });
 
@@ -375,12 +432,12 @@ describe("images are app-source-only (§4.2 req 5)", () => {
 });
 
 describe("locale (EN+RU catalog)", () => {
-  it("renders the copy and open affordances in the active locale", () => {
+  it("renders the copy and inline link affordances in the active locale", () => {
     window.localStorage.setItem("nexora.locale", "ru");
     md("[x](https://example.com)");
     expect(
       screen.getByRole("button", { name: "Скопировать ссылку" })
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Открыть" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "x" })).toBeInTheDocument();
   });
 });

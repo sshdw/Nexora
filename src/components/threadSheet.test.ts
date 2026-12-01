@@ -260,21 +260,19 @@ describe("thread + context sheets — tokens only (SYSTEM §2)", () => {
 });
 
 describe("thread + context sheets — reduced motion (SYSTEM §7)", () => {
-  it("keeps the spine pulse's static arm, which the global gate cannot do", () => {
-    // The gate collapses durations and holds the END frame. The pulse's end
-    // frame is opacity 0, so a live run would read as dead. This branch is
-    // the one thing on these sheets that MUST be hand-written, and it must
-    // hold the segment at full opacity — the reduced arm has to be
-    // INFORMATIVE, not merely still.
-    const arm = conversation.match(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*nex-agent-spine-pulse[^}]*\}/
-    )?.[0];
-    expect(
-      arm,
-      "the pulse has no hand-written reduced-motion branch"
-    ).toBeDefined();
-    expect(arm).toMatch(/animation:\s*none/);
-    expect(arm).toMatch(/opacity:\s*1/);
+  it("removes noisy vertical spine bars and connectors (#9) and keeps absolute CLS=0 scroll FAB", () => {
+    expect(conversation).not.toMatch(/\.nex-agent-spine\b/);
+    expect(conversation).not.toMatch(/\.nex-agent-spine-pulse\b/);
+    expect(conversation).not.toMatch(/\.nex-agent-step-slot::before\b/);
+    expect(conversation).toMatch(
+      /\.nex-scroll-to-bottom\s*\{[^}]*position:\s*absolute/
+    );
+    expect(conversation).toMatch(
+      /\.nex-message-body ul\s*\{[^}]*list-style-type:\s*disc/
+    );
+    expect(conversation).toMatch(
+      /\.nex-message-body ol\s*\{[^}]*list-style-type:\s*decimal/
+    );
   });
 
   it("collapses every colour-only transition on these sheets to instant", () => {

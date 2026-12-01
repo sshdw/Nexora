@@ -51,6 +51,10 @@ export interface AgentRunStepsProps {
   ) => void;
   onCancel: (runId: number) => void;
   onKillSubagent?: (runId: number, subagentId: string) => void;
+  /** Optional handler to inspect a subagent in the Right Overview Panel (UI-PR 5). */
+  onInspectSubagent?: (runId: number, subagentId: string) => void;
+  /** Optional handler when clicking a workspace file chip in Markdown (UI-PR 5). */
+  onOpenFile?: (path: string) => void;
   onContinue: (runId: number) => void;
   onPause?: (runId: number) => void;
   onResume?: (runId: number) => void;
@@ -90,34 +94,13 @@ type RevertTarget =
   | { kind: "file"; checkpointId: number }
   | { kind: "turn"; turnIndex: number };
 
-/** The Activity Spine (brief §7). Mounted once per run and never
- * conditionally on data: the rail itself is the run's timeline frame and
- * stays put whether the run is live, parked or finished. `live` decides only
- * whether the travelling accent segment is present, so "no pulse when not
- * running" is structural as well as a CSS rule — and because the segment
- * keeps the same element identity across step frames, the animation runs
- * continuously instead of restarting on every arriving step. */
-const AgentSpine = memo(function AgentSpine({ live }: { live: boolean }) {
-  return (
-    <div className="nex-agent-spine" aria-hidden="true">
-      {live && <span className="nex-agent-spine-pulse" />}
-    </div>
-  );
-});
-
-/** The folded-run disclosure (§13.33, P3 acceptance "folded tool calls —
- *  one line each, repeated calls grouped with an expandable list").
- *
- *  Round 5 (D6) merged this control into the run's ONE line: the line IS
- *  the disclosure now, so the counts and the action no longer live in two
- *  places. The component is gone; the CSS keeps the line's hover tone.
- */
-
 function AgentRunSteps({
   run,
   onResolveApproval,
   onCancel,
   onKillSubagent,
+  onInspectSubagent,
+  onOpenFile,
   onContinue,
   onPause,
   onResume,
@@ -697,7 +680,6 @@ function AgentRunSteps({
             id={timelineId}
             hidden={collapsed}
           >
-            <AgentSpine live={spineLive} />
             <div className="nex-agent-steps">
               {groupSteps(displayTimelineSteps).map((item, idx, all) => {
                 const isLast = idx === all.length - 1;
@@ -1017,6 +999,7 @@ function AgentRunSteps({
                 runId={run.run_id}
                 subagent={subagent}
                 onKillSubagent={onKillSubagent}
+                onInspectSubagent={onInspectSubagent}
               />
             ))}
           </div>
@@ -1053,6 +1036,7 @@ function AgentRunSteps({
             <MessageMarkdown
               messageId={run.run_id * 10000 + 1}
               content={planText}
+              onOpenFile={onOpenFile}
             />
           </div>
         </section>
@@ -1074,6 +1058,7 @@ function AgentRunSteps({
             <MessageMarkdown
               messageId={run.run_id * 10000 + 2}
               content={finalResultText}
+              onOpenFile={onOpenFile}
             />
           </div>
         </section>
