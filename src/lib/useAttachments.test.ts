@@ -87,4 +87,32 @@ describe("useAttachments", () => {
     });
     expect(result.current.attachments).toHaveLength(0);
   });
+
+  it("records and clears external attachment errors via reportError", () => {
+    const { result } = renderHook(() => useAttachments(null));
+
+    act(() => {
+      result.current.reportError({
+        kind: "invalid_input",
+        message: "Unsupported file type",
+      });
+    });
+    expect(result.current.error).toEqual({
+      kind: "invalid_input",
+      message: "Unsupported file type",
+    });
+
+    act(() => {
+      result.current.reportError(new Error("Disk full"));
+    });
+    expect(result.current.error).toEqual({
+      kind: "unknown",
+      message: "Disk full",
+    });
+
+    act(() => {
+      result.current.reportError(null);
+    });
+    expect(result.current.error).toBeNull();
+  });
 });

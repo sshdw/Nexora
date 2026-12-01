@@ -49,6 +49,8 @@ export interface AttachmentsStore {
   remove: (id: number) => Promise<void>;
   /** Re-read the draft list from the backend (used after a send resolves). */
   refresh: () => Promise<void>;
+  /** Record or clear an error from an external attachment step (e.g. draft-thread submit). */
+  reportError: (cause: unknown) => void;
 }
 
 export function useAttachments(
@@ -246,6 +248,10 @@ export function useAttachments(
     [conversationId, refresh]
   );
 
+  const reportError = useCallback((cause: unknown): void => {
+    setError(cause === null ? null : toCommandError(cause));
+  }, []);
+
   return {
     attachments,
     error,
@@ -255,6 +261,7 @@ export function useAttachments(
     attachFiles,
     remove,
     refresh,
+    reportError,
   };
 }
 

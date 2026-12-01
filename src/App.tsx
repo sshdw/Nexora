@@ -174,6 +174,8 @@ function AppShell() {
   const [draftThreadPlanMode, setDraftThreadPlanMode] = useState(false);
   const [draftThreadCreating, setDraftThreadCreating] = useState(false);
   const draftAttachments = useAttachments(null);
+  const draftThreadIdRef = useRef<number | null>(null);
+  const draftAttachedIdsRef = useRef<number[]>([]);
   const [pendingInitialPrompt, setPendingInitialPrompt] = useState<{
     conversationId: number;
     content: string;
@@ -505,30 +507,48 @@ function AppShell() {
     router.closeLibrary();
   };
 
+  useEffect(() => {
+    if (tabs.openIds.length > 0) {
+      draftThreadIdRef.current = null;
+      draftAttachedIdsRef.current = [];
+    }
+  }, [tabs.openIds.length]);
+
   const handleDraftThreadSubmit = async () => {
     const content = draftThreadText.trim();
     if (
       !content ||
       !providers.selectedProvider ||
       !providers.selectedModel ||
-      draftThreadCreating
+      draftThreadCreating ||
+      draftAttachments.busy
     ) {
       return;
     }
+    draftAttachments.reportError(null);
     setDraftThreadCreating(true);
     try {
-      const id = await create();
+      const id = draftThreadIdRef.current ?? (await create());
       if (id !== null) {
-        const attachmentIds: number[] = [];
+        draftThreadIdRef.current = id;
         for (const staged of draftAttachments.attachments) {
-          const attached = await attachFile(
-            id,
-            staged.file_name,
-            staged.file_path,
-            staged.mime_type
-          );
-          attachmentIds.push(attached.id);
+          try {
+            const attached = await attachFile(
+              id,
+              staged.file_name,
+              staged.file_path,
+              staged.mime_type
+            );
+            draftAttachedIdsRef.current.push(attached.id);
+            await draftAttachments.remove(staged.id);
+          } catch (e) {
+            draftAttachments.reportError(e);
+            return;
+          }
         }
+        const attachmentIds = [...draftAttachedIdsRef.current];
+        draftThreadIdRef.current = null;
+        draftAttachedIdsRef.current = [];
         await draftAttachments.refresh();
         setPendingInitialPrompt({
           conversationId: id,
