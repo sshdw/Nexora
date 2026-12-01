@@ -49,7 +49,7 @@
 .nex-context-label {
   flex: 0 0 auto;
   font-size: var(--type-size-label-medium);
-  color: var(--color-on-surface-tertiary);
+  color: var(--text-3);
 }
 
 .nex-context-value {
@@ -57,7 +57,7 @@
   min-width: 0;
   font-size: var(--type-size-body-small);
   font-weight: var(--type-weight-semibold);
-  color: var(--color-on-surface);
+  color: var(--foreground);
   text-align: end;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -66,14 +66,14 @@
 
 .nex-context-value.is-muted {
   font-weight: var(--type-weight-regular, 400);
-  color: var(--color-on-surface-tertiary);
+  color: var(--text-3);
 }
 
 .nex-context-section-title {
   margin: 0 0 var(--space-xxxs);
   font-size: var(--type-size-label-medium);
   font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface-tertiary);
+  color: var(--text-3);
 }
 
 /* Breakdown + files sections: semantic grouping wrappers. Children
@@ -91,8 +91,8 @@
   gap: 2px;
   height: 6px;
   overflow: hidden;
-  border-radius: var(--shape-full);
-  background: var(--color-surface-container-high);
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-2);
 }
 
 /* ---- The breakdown legend is CATEGORICAL, not state. -------------------
@@ -207,7 +207,7 @@
   min-width: 0;
   list-style: none;
   font-size: var(--type-size-label-small);
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
 }
 
 .nex-context-legend-row {
@@ -229,14 +229,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
 }
 
 .nex-context-legend-value {
   flex: 0 0 auto;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  color: var(--color-on-surface);
+  color: var(--foreground);
   white-space: nowrap;
 }
 
@@ -244,7 +244,7 @@
   flex: 0 0 auto;
   width: 8px;
   height: 8px;
-  border-radius: var(--shape-extra-small);
+  border-radius: var(--radius-xs);
 }
 
 .nex-context-files-empty {
@@ -305,8 +305,8 @@
   position: relative;
   block-size: 2px;
   inline-size: 100%;
-  border-radius: var(--shape-full);
-  background: var(--color-surface-container-high);
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-2);
   overflow: hidden;
 }
 
@@ -314,13 +314,7 @@
   position: absolute;
   inset-block: 0;
   inset-inline-start: 0;
-  /* The mono theme's ONE fill role: the light fill (src/index.css
-     `--primary`), a light bar on the dark canvas and a dark bar on paper.
-     NOT `--nex-sys-color-primary`, which is still the legacy amber
-     (#a9824a dark / #e3c07c light) — the defect this panel's legend just
-     had. Never `--nex-sys-color-accent-indicator`: that aliases the same
-     amber, and the P2 tab-tick fix is the precedent for staying off it. */
-  background: var(--color-primary);
+  background: var(--primary);
   transition: width var(--nex-sys-motion-duration-fast)
     var(--nex-sys-motion-easing-standard);
 }
@@ -372,8 +366,8 @@
   padding: var(--space-xxs) var(--space-xs);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-container-high);
-  color: var(--color-on-surface);
+  background: var(--bg-surface-2);
+  color: var(--foreground);
   font-size: var(--type-size-label-medium);
 }
 

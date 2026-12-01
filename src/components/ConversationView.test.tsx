@@ -185,9 +185,17 @@ function pane(draft = "") {
   );
 }
 
-/** The composer's two pills — the only radio group in the thread view. */
-function modeGroup(): HTMLElement {
-  return screen.getByRole("radiogroup", { name: "Agent mode" });
+/** Switch the pane to Chat mode via the `/chat` slash command (Stage 13 #10
+ *  removed the toolbar Chat|Agent pills while preserving `/chat`). */
+function switchModeViaSlash(command: "/chat" | "/agent") {
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+  const listbox = screen.getByRole("listbox", {
+    name: "Available slash commands",
+  });
+  fireEvent.click(
+    within(listbox).getByRole("option", { name: new RegExp(command) })
+  );
 }
 
 beforeEach(() => {
@@ -211,54 +219,36 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("pane default mode (R4-02)", () => {
-  it("opens the pane in Agent mode, with the attach control absent", () => {
+describe("pane default mode (R4-02 / Stage 13 #10)", () => {
+  it("opens the pane in Agent mode without Chat|Agent toolbar pills, with Attach files in + menu", () => {
     render(pane());
 
-    const group = modeGroup();
-    expect(within(group).getAllByRole("radio")).toHaveLength(2);
-    expect(within(group).getByRole("radio", { name: "Agent" })).toHaveAttribute(
-      "aria-checked",
-      "true"
-    );
-
-    // Agent mode renders no attach control at all (R4-02: the run path takes
-    // no attachments yet, so the button is absent, not a disabled promise).
-    expect(screen.queryByRole("button", { name: "Add file" })).toBeNull();
-
-    // …and the pill group describes itself as the switch it now is, not as
-    // an opt-in beside a Chat default.
     expect(
-      screen.getByTitle(tr("en", "conv.agentToggleTitle"))
+      screen.queryByRole("radiogroup", { name: "Agent mode" })
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Plan mode" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Access profile" })
     ).toBeInTheDocument();
-  });
 
-  it("keeps Chat one click away and holds the choice for the session", () => {
-    const { rerender } = render(pane());
-
-    fireEvent.click(
-      within(modeGroup()).getByRole("radio", {
-        name: "Chat mode — one answer per message",
-      })
-    );
-
-    expect(
-      within(modeGroup()).getByRole("radio", {
-        name: "Chat mode — one answer per message",
-      })
-    ).toHaveAttribute("aria-checked", "true");
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(
       screen.getByRole("menuitem", { name: "Attach files" })
-    ).toBeInTheDocument();
+    ).toBeEnabled();
+  });
+
+  it("keeps Chat reachable via /chat and holds the choice for the session", () => {
+    const { rerender } = render(pane());
+
+    switchModeViaSlash("/chat");
+    expect(screen.queryByRole("button", { name: "Plan mode" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Access profile" })).toBeNull();
 
     // The mode is pane state, not a per-render constant: a re-render of the
     // same pane (here via the lifted draft) does not send the user back to
     // Agent, and nothing is persisted to the database.
     rerender(pane("half-typed"));
-    expect(
-      screen.getByRole("menuitem", { name: "Attach files" })
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Plan mode" })).toBeNull();
   });
 
   it("opens on a real, typeable field with Send unarmed until there is a draft", () => {
@@ -368,11 +358,7 @@ describe("Stage 5 PR 5B: ConversationView Plan toggle & Thinking integration", (
     fireEvent.click(planBtn);
     expect(planBtn).toHaveAttribute("aria-pressed", "true");
 
-    fireEvent.click(
-      within(modeGroup()).getByRole("radio", {
-        name: "Chat mode — one answer per message",
-      })
-    );
+    switchModeViaSlash("/chat");
     expect(screen.queryByRole("button", { name: "Plan mode" })).toBeNull();
   });
 });
@@ -410,11 +396,7 @@ describe("managed attachments in Chat", () => {
   }
 
   function selectChat() {
-    fireEvent.click(
-      within(modeGroup()).getByRole("radio", {
-        name: "Chat mode — one answer per message",
-      })
-    );
+    switchModeViaSlash("/chat");
   }
 
   beforeEach(() => {

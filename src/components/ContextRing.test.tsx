@@ -210,31 +210,23 @@ describe("context ring — value", () => {
     expect(arc?.getAttribute("stroke-dasharray")).toBeTruthy();
   });
 
-  it("shows compact totals, the provider and the model in the popover", async () => {
+  it("shows compact totals without duplicating Session, Provider, or Model (#8 / #13)", async () => {
     mockStats.mockResolvedValue(stats());
     renderRing();
     const trigger = await screen.findByRole("button", {
       name: "Context window: 6% used",
     });
+    expect(trigger.closest('[data-slot="popover-anchor"]')).not.toBeNull();
+    expect(trigger).not.toHaveAttribute("title");
     fireEvent.click(trigger);
 
     expect(screen.getByText("6% Full")).toBeInTheDocument();
     expect(screen.getByText("~12K / 200K Tokens")).toBeInTheDocument();
-    expect(screen.getByText("Provider")).toBeInTheDocument();
-    expect(screen.getByText("OpenAI")).toBeInTheDocument();
-    expect(screen.getByText("Model")).toBeInTheDocument();
-    expect(screen.getByText("gpt-5")).toBeInTheDocument();
-  });
-
-  it("falls back to the provider id when there is no display name", async () => {
-    mockStats.mockResolvedValue(
-      stats({ provider_display: null, provider: "openai" })
-    );
-    renderRing();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Context window: 6% used" })
-    );
-    expect(screen.getByText("openai")).toBeInTheDocument();
+    expect(screen.queryByText("Session")).toBeNull();
+    expect(screen.queryByText("Alpha")).toBeNull();
+    expect(screen.queryByText("Provider")).toBeNull();
+    expect(screen.queryByText("Model")).toBeNull();
+    expect(screen.queryByText("gpt-5")).toBeNull();
   });
 });
 

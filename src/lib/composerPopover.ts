@@ -143,8 +143,9 @@ export function composerPopoverPlacement(params: {
 }
 
 export interface ComposerPopoverLayout {
-  /** Attach to the Radix trigger (the button inside the card). */
-  triggerRef: RefObject<HTMLButtonElement | null>;
+  /** Attach to a static, non-scaling `<PopoverAnchor asChild>` wrapper so
+   *  trigger `:active scale(0.97)` never shifts the measured rect (#31). */
+  anchorRef: RefObject<HTMLSpanElement | null>;
   /** Pass to `PopoverContent.side`. */
   side: ComposerPopoverSide;
   /** Pass to `PopoverContent.sideOffset`. */
@@ -156,22 +157,22 @@ export interface ComposerPopoverLayout {
 }
 
 /**
- * Measure the trigger against the composer card on open. The card is the
- * nearest `.nex-composer-shell`; both popovers in this row share it.
+ * Measure the static anchor wrapper against the composer card on open. The
+ * card is the nearest `.nex-composer-shell`; popovers in this row share it.
  */
 export function useComposerPopoverLayout(): ComposerPopoverLayout {
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const anchorRef = useRef<HTMLSpanElement>(null);
   const [side, setSide] = useState<ComposerPopoverSide>("top");
   const [sideOffset, setSideOffset] = useState<number>(COMPOSER_POPOVER_GAP);
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
 
   const measure = () => {
-    const trigger = triggerRef.current;
-    if (trigger === null) return;
-    const card = trigger.closest<HTMLElement>(".nex-composer-shell");
+    const anchor = anchorRef.current;
+    if (anchor === null) return;
+    const card = anchor.closest<HTMLElement>(".nex-composer-shell");
     if (card === null) return;
 
-    const triggerRect = trigger.getBoundingClientRect();
+    const triggerRect = anchor.getBoundingClientRect();
     const cardRect = card.getBoundingClientRect();
     // jsdom returns a zero rect for every element; do not turn that into a
     // zero-height popover. In the app the card always has a real box.
@@ -193,5 +194,5 @@ export function useComposerPopoverLayout(): ComposerPopoverLayout {
     setMaxHeight(placement.maxHeight);
   };
 
-  return { triggerRef, side, sideOffset, maxHeight, measure };
+  return { anchorRef, side, sideOffset, maxHeight, measure };
 }

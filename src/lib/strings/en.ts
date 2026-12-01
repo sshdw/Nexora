@@ -16,6 +16,7 @@ export const en = {
 
   "access.legacyAutonomy": "Legacy autonomy",
   "access.label": "Access profile",
+  "access.menuHeading": "How should Nexora confirm actions?",
   "access.supervised": "Ask permissions",
   "access.standard": "Auto-approve safe",
   "access.full_access": "Full access",
@@ -307,9 +308,13 @@ export const en = {
     "Plan mode active — read-only planning before executing edits",
   "conv.plusMenuAria": "Add",
   "conv.plusMenuTitle": "Attach files, commands, or context",
+  "conv.plusMenuHeader": "Add context",
   "conv.plusMenuAttach": "Attach files",
   "conv.plusMenuCommands": "Commands",
   "conv.plusMenuMentions": "Mentions",
+  "conv.dropFilesHint": "Drop files to attach",
+  "conv.pasteImageNeedsFile":
+    "Save the screenshot to a file first, then drop it here or use Attach files.",
   "prompt.skills": "Skills",
   "prompt.noSkills": "No skills found in personal or project folders.",
   "prompt.unavailable": "Could not load prompt context.",
@@ -1958,6 +1963,7 @@ export const en = {
     "Select an option or enter a response before submitting.",
 
   "composer.clarifyNow": "Clarify now",
+  "composer.clarifySendAria": "Send clarification",
   "composer.clarifySent": "Clarification sent to the active run.",
   "composer.queuePrompt": "Queue",
   "composer.livePlaceholder": "Add a clarification or queue the next task…",

@@ -173,6 +173,8 @@ export default function ConversationView({
     error: attachmentError,
     busy: attachmentsBusy,
     pickAndAttach,
+    attachPaths,
+    attachFiles,
     remove,
     refresh: refreshAttachments,
   } = useAttachments(conversationId);
@@ -1232,6 +1234,8 @@ export default function ConversationView({
         canSend={canSend}
         attachments={attachments}
         onPickFiles={() => void pickAndAttach()}
+        onDropPaths={(paths) => void attachPaths(paths)}
+        onPasteFiles={(files) => void attachFiles(files)}
         onRemoveAttachment={(id) => void remove(id)}
         agentMode={agentMode}
         onAgentModeChange={setAgentMode}

@@ -76,11 +76,10 @@ import type { AutonomyStore } from "../lib/useAutonomy";
 import { CHATGPT_PLAN_PROVIDER } from "../lib/useProviders";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import { useStrings } from "../lib/useLocale";
-import AccessProfileControl from "./AccessProfileControl";
+import AccessProfileControl, { AccessProfileIcon } from "./AccessProfileControl";
 import ContextRing from "./ContextRing";
 import NexoraButton from "./Button";
 import IconButton from "./IconButton";
-import SegmentedGroup from "./SegmentedGroup";
 import ModelPicker, { type ModelConnectionGroup } from "./ModelPicker";
 import Tooltip from "./Tooltip";
 import WorkspaceContextRow from "./WorkspaceContextRow";
@@ -98,7 +97,6 @@ import {
   BranchIcon,
   ChatGptMarkIcon,
   ChevronDownIcon,
-  ShieldAlertIcon,
   ChevronRightIcon,
   CloseIcon,
   CodeIcon,
@@ -135,6 +133,10 @@ export interface ComposerProps {
   /** Draft attachments (backend order). */
   attachments: readonly Attachment[];
   onPickFiles: () => void;
+  /** Local filesystem paths dropped onto the composer shell. */
+  onDropPaths?: (paths: string[]) => void;
+  /** Dropped or clipboard-pasted browser `File` objects (e.g. `Ctrl+V` screenshot). */
+  onPasteFiles?: (files: File[]) => void;
   onRemoveAttachment: (id: number) => void;
   /** Agent mode is on: messages start an agent run. */
   agentMode: boolean;
@@ -273,6 +275,8 @@ export default function Composer({
   canSend,
   attachments,
   onPickFiles,
+  onDropPaths,
+  onPasteFiles,
   onRemoveAttachment,
   agentMode,
   onAgentModeChange,
@@ -312,6 +316,7 @@ export default function Composer({
   const busy = sending || agentBusy;
   const live = liveRunId !== null;
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
   const autoFocusedRef = useRef(false);
   const [localPlanMode, setLocalPlanMode] = useState(false);
   const effectivePlan = agentMode && (planMode ?? localPlanMode);
@@ -319,13 +324,124 @@ export default function Composer({
   const [plusOpen, setPlusOpen] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
   const [mentionOpen, setMentionOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const plusLayout = useComposerPopoverLayout();
   const accessLayout = useComposerPopoverLayout();
   const [slashHighlight, setSlashHighlight] = useState<number | null>(null);
   const slashListId = useId();
   const [mentionHighlight, setMentionHighlight] = useState(0);
   const [caret, setCaret] = useState<number | null>(null);
   const includedCaret = useRef<number | null>(null);
-  const returnFocusToFieldRef = useRef(false);
+  const handoffTargetRef = useRef<"slash" | "mention" | null>(null);
+  const handoffGuardRef = useRef(false);
+  const handoffRafRef = useRef<number | null>(null);
+
+  const hasLiveDraft = live && draft.trim() !== "";
+  const liveTextOnlyBlocked =
+    attachments.length > 0 || Boolean(promptContext?.active);
+  const canLiveSteer =
+    hasLiveDraft && Boolean(onClarifyNow) && !liveTextOnlyBlocked;
+  const showStop = live && !canLiveSteer;
+  const canAttach = !busy && !attachmentsBusy && !live;
+
+  // Auto-grow the compact 1-line textarea cleanly up to 180px.
+  useEffect(() => {
+    const el = fieldRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    if (el.scrollHeight > 0) {
+      el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+    }
+  }, [draft]);
+
+  // Cancel any pending handoff animation frame on unmount.
+  useEffect(() => {
+    return () => {
+      if (handoffRafRef.current !== null) {
+        cancelAnimationFrame(handoffRafRef.current);
+      }
+    };
+  }, []);
+
+  // Tauri v2 native OS drag-and-drop (provides local filesystem paths directly
+  // without needing renderer fs grants). Guarded so browser/jsdom runs skip it.
+  useEffect(() => {
+    if (!onDropPaths) return;
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      return;
+    }
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((event) => {
+          if (cancelled) return;
+          const payload = event.payload;
+          if (payload.type === "enter" || payload.type === "over") {
+            if (!canAttach) {
+              setDragOver(false);
+              return;
+            }
+            const rect = shellRef.current?.getBoundingClientRect();
+            const pos = payload.position;
+            if (rect && pos) {
+              const scale = window.devicePixelRatio || 1;
+              const x = pos.x / scale;
+              const y = pos.y / scale;
+              const inside =
+                x >= rect.left &&
+                x <= rect.right &&
+                y >= rect.top &&
+                y <= rect.bottom;
+              setDragOver(inside);
+            } else {
+              setDragOver(true);
+            }
+          } else if (payload.type === "leave") {
+            setDragOver(false);
+          } else if (payload.type === "drop") {
+            setDragOver(false);
+            if (canAttach && payload.paths.length > 0) {
+              onDropPaths(payload.paths);
+            }
+          }
+        })
+      )
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [canAttach, onDropPaths]);
+
+  const handoffFromPlus = useCallback((target: "slash" | "mention") => {
+    handoffTargetRef.current = target;
+    handoffGuardRef.current = true;
+    setPlusOpen(false);
+    if (target === "slash") {
+      setMentionOpen(false);
+      setSlashHighlight(null);
+      setSlashOpen(true);
+    } else {
+      setSlashOpen(false);
+      setMentionHighlight(0);
+      setMentionOpen(true);
+    }
+    fieldRef.current?.focus();
+    if (handoffRafRef.current !== null) {
+      cancelAnimationFrame(handoffRafRef.current);
+    }
+    handoffRafRef.current = requestAnimationFrame(() => {
+      handoffRafRef.current = null;
+      handoffGuardRef.current = false;
+      fieldRef.current?.focus();
+    });
+  }, []);
 
   const togglePlanMode = useCallback(() => {
     if (!agentMode) return;
@@ -565,16 +681,14 @@ export default function Composer({
         token: `@${name}`,
       });
     }
-    if (!agentMode) {
-      for (const att of attachments) {
-        items.push({
-          id: `att:${att.id}`,
-          label: `@${att.file_name}`,
-          detail: t("conv.mentionAttachment"),
-          kind: "attachment",
-          token: `@${att.file_name}`,
-        });
-      }
+    for (const att of attachments) {
+      items.push({
+        id: `att:${att.id}`,
+        label: `@${att.file_name}`,
+        detail: t("conv.mentionAttachment"),
+        kind: "attachment",
+        token: `@${att.file_name}`,
+      });
     }
     items.push({
       id: "pick-folder",
@@ -591,7 +705,7 @@ export default function Composer({
         item.label.toLowerCase().includes(mentionQuery) ||
         item.detail.toLowerCase().includes(mentionQuery)
     );
-  }, [agentMode, attachments, live, mentionQuery, mentionToken, openContext, promptContext, t, workspace]);
+  }, [attachments, live, mentionQuery, mentionToken, openContext, promptContext, t, workspace]);
 
   const runSlashItem = useCallback(
     (item: (typeof slashItems)[number]) => {
@@ -748,10 +862,62 @@ export default function Composer({
       )}
       <div className="nex-composer-inner">
         <WorkspaceContextRow workspace={workspace} />
-        <div className="nex-composer-shell">
+        <div
+          ref={shellRef}
+          className={
+            "nex-composer-shell" + (dragOver ? " is-drag-over" : "")
+          }
+          data-drag-over={dragOver ? "true" : undefined}
+          onDragEnter={(event) => {
+            if (!canAttach) return;
+            const types = Array.from(event.dataTransfer?.types ?? []);
+            if (!types.includes("Files")) return;
+            event.preventDefault();
+            dragDepthRef.current += 1;
+            setDragOver(true);
+          }}
+          onDragOver={(event) => {
+            if (!canAttach) return;
+            const types = Array.from(event.dataTransfer?.types ?? []);
+            if (!types.includes("Files")) return;
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+          }}
+          onDragLeave={() => {
+            if (dragDepthRef.current > 0) dragDepthRef.current -= 1;
+            if (dragDepthRef.current === 0) setDragOver(false);
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            dragDepthRef.current = 0;
+            setDragOver(false);
+            if (!canAttach) return;
+            const dropped = Array.from(event.dataTransfer?.files ?? []);
+            if (dropped.length === 0) return;
+            const paths: string[] = [];
+            const blobs: File[] = [];
+            for (const file of dropped) {
+              const nativePath = (file as File & { path?: unknown }).path;
+              if (typeof nativePath === "string" && nativePath.trim() !== "") {
+                paths.push(nativePath.trim());
+              } else {
+                blobs.push(file);
+              }
+            }
+            if (paths.length > 0 && onDropPaths) {
+              onDropPaths(paths);
+            }
+            if (blobs.length > 0 && onPasteFiles) {
+              onPasteFiles(blobs);
+            } else if (paths.length > 0 && !onDropPaths && onPasteFiles) {
+              onPasteFiles(dropped);
+            }
+          }}
+        >
           <Popover
             open={slashOpen}
             onOpenChange={(next) => {
+              if (!next && handoffGuardRef.current) return;
               setSlashOpen(next);
               if (next) {
                 setPlusOpen(false);
@@ -764,14 +930,27 @@ export default function Composer({
             <PopoverContent
               align="start"
               side="top"
-              sideOffset={8}
+              sideOffset={6}
+              instant
               className="nex-composer-trigger-menu"
               onOpenAutoFocus={(event) => event.preventDefault()}
               onFocusOutside={(event) => {
-                if (event.target === fieldRef.current) event.preventDefault();
+                if (
+                  handoffGuardRef.current ||
+                  event.target === fieldRef.current ||
+                  fieldRef.current?.contains(event.target as Node)
+                ) {
+                  event.preventDefault();
+                }
               }}
               onInteractOutside={(event) => {
-                if (event.target === fieldRef.current) event.preventDefault();
+                if (
+                  handoffGuardRef.current ||
+                  event.target === fieldRef.current ||
+                  fieldRef.current?.contains(event.target as Node)
+                ) {
+                  event.preventDefault();
+                }
               }}
             >
               {slashItems.length === 0 && promptContext?.skillsLoading ? (
@@ -830,6 +1009,7 @@ export default function Composer({
           <Popover
             open={mentionOpen}
             onOpenChange={(next) => {
+              if (!next && handoffGuardRef.current) return;
               setMentionOpen(next);
               if (next) {
                 setPlusOpen(false);
@@ -842,14 +1022,27 @@ export default function Composer({
             <PopoverContent
               align="start"
               side="top"
-              sideOffset={8}
+              sideOffset={6}
+              instant
               className="nex-composer-trigger-menu"
               onOpenAutoFocus={(event) => event.preventDefault()}
               onFocusOutside={(event) => {
-                if (event.target === fieldRef.current) event.preventDefault();
+                if (
+                  handoffGuardRef.current ||
+                  event.target === fieldRef.current ||
+                  fieldRef.current?.contains(event.target as Node)
+                ) {
+                  event.preventDefault();
+                }
               }}
               onInteractOutside={(event) => {
-                if (event.target === fieldRef.current) event.preventDefault();
+                if (
+                  handoffGuardRef.current ||
+                  event.target === fieldRef.current ||
+                  fieldRef.current?.contains(event.target as Node)
+                ) {
+                  event.preventDefault();
+                }
               }}
             >
               {mentionItems.length === 0 ? (
@@ -986,6 +1179,54 @@ export default function Composer({
                 if (mentionOpen && mentionToken && (!query || query.slash)) setMentionOpen(false);
                 if (slashOpen && slashContextQuery !== null && !query?.slash) setSlashOpen(false);
               }}
+              onPaste={(event) => {
+                if (!canAttach) return;
+                const pasted: File[] = [];
+                const seen = new Set<File>();
+                const items = Array.from(event.clipboardData?.items ?? []);
+                for (const item of items) {
+                  if (item.kind !== "file") continue;
+                  const file = item.getAsFile();
+                  if (file && !seen.has(file)) {
+                    seen.add(file);
+                    pasted.push(file);
+                  }
+                }
+                if (pasted.length === 0) {
+                  for (const file of Array.from(event.clipboardData?.files ?? [])) {
+                    if (!seen.has(file)) {
+                      seen.add(file);
+                      pasted.push(file);
+                    }
+                  }
+                }
+                if (pasted.length === 0) return;
+                const hasText = Boolean(
+                  event.clipboardData?.getData("text/plain")
+                );
+                if (!hasText) event.preventDefault();
+                const paths: string[] = [];
+                const blobs: File[] = [];
+                for (const file of pasted) {
+                  const nativePath = (file as File & { path?: unknown }).path;
+                  if (
+                    typeof nativePath === "string" &&
+                    nativePath.trim() !== ""
+                  ) {
+                    paths.push(nativePath.trim());
+                  } else {
+                    blobs.push(file);
+                  }
+                }
+                if (paths.length > 0 && onDropPaths) {
+                  onDropPaths(paths);
+                }
+                if (blobs.length > 0 && onPasteFiles) {
+                  onPasteFiles(blobs);
+                } else if (paths.length > 0 && !onDropPaths && onPasteFiles) {
+                  onPasteFiles(pasted);
+                }
+              }}
               onKeyDown={(event) => {
                 if (slashOpen) {
                   if (event.key === "Escape") {
@@ -1044,12 +1285,27 @@ export default function Composer({
                   }
                 }
                 // shortcut:composer.send (Shift+Enter = shortcut:composer.newline).
-                // D2: Enter never sends while a run is live — the one button is
-                // a stop in that state, and typing a second message mid-run is
-                // not a send.
+                // Stage 13 (#19): during a live run, non-empty Enter steers via
+                // onClarifyNow (matching the ■ <-> ↑ button morph), while
+                // Alt+Enter enqueues when onQueuePrompt is available.
                 if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
-                  if (!live) submitDraft();
+                  if (live) {
+                    if (
+                      event.altKey &&
+                      onQueuePrompt &&
+                      ready &&
+                      !liveActionBusy &&
+                      !liveTextOnlyBlocked &&
+                      hasLiveDraft
+                    ) {
+                      onQueuePrompt();
+                    } else if (canLiveSteer && !liveActionBusy) {
+                      onClarifyNow?.();
+                    }
+                  } else {
+                    submitDraft();
+                  }
                 }
               }}
             />
@@ -1065,11 +1321,12 @@ export default function Composer({
           <div className="nex-composer-bar">
             {/* "+" consolidated action menu (available in both Chat and Agent
                 modes). Typing `/` or `@` in the field also opens the anchored
-                menus below. */}
+                100%-width menus above. */}
             <div className="nex-composer-plus-anchor">
               <Popover
                 open={plusOpen}
                 onOpenChange={(next) => {
+                  if (next) plusLayout.measure();
                   setPlusOpen(next);
                   if (next) {
                     setSlashOpen(false);
@@ -1077,66 +1334,70 @@ export default function Composer({
                   }
                 }}
               >
-                <PopoverTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-lg"
-                    className="nex-composer-attach rounded-full"
-                    aria-label={t("conv.plusMenuAria")}
-                    title={t("conv.plusMenuTitle")}
-                    disabled={busy}
+                <PopoverAnchor asChild>
+                  <span
+                    ref={plusLayout.anchorRef}
+                    className="nex-composer-anchor-wrap"
                   >
-                    <PlusIcon />
-                  </Button>
-                </PopoverTrigger>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="nex-composer-attach rounded-full"
+                        aria-label={t("conv.plusMenuAria")}
+                        disabled={busy}
+                      >
+                        <PlusIcon />
+                      </Button>
+                    </PopoverTrigger>
+                  </span>
+                </PopoverAnchor>
                 <PopoverContent
                   align="start"
-                  side="top"
-                  sideOffset={8}
+                  side={plusLayout.side}
+                  sideOffset={plusLayout.sideOffset}
+                  collisionPadding={8}
                   className="nex-composer-plus-menu"
                   onCloseAutoFocus={(event) => {
-                    if (returnFocusToFieldRef.current) {
+                    if (handoffTargetRef.current !== null) {
                       event.preventDefault();
-                      returnFocusToFieldRef.current = false;
+                      handoffTargetRef.current = null;
                       fieldRef.current?.focus();
                     }
                   }}
                 >
+                  <p className="nex-composer-plus-header">
+                    {t("conv.plusMenuHeader")}
+                  </p>
                   <div
                     role="menu"
                     aria-label={t("conv.plusMenuTitle")}
                     className="nex-composer-plus-list"
                   >
                     <button
-                        type="button"
-                        role="menuitem"
-                        className="nex-composer-trigger-option"
-                        disabled={busy || attachmentsBusy || live}
-                        onClick={() => {
-                          setPlusOpen(false);
-                          onPickFiles();
-                        }}
-                      >
-                        <span className="nex-composer-trigger-icon">
-                          <PaperclipIcon />
-                        </span>
-                        <span className="nex-composer-plus-label">
-                          {t("conv.plusMenuAttach")}
-                        </span>
-                      </button>
+                      type="button"
+                      role="menuitem"
+                      className="nex-composer-trigger-option"
+                      disabled={busy || attachmentsBusy || live}
+                      onClick={() => {
+                        setPlusOpen(false);
+                        onPickFiles();
+                      }}
+                    >
+                      <span className="nex-composer-trigger-icon">
+                        <PaperclipIcon />
+                      </span>
+                      <span className="nex-composer-plus-label">
+                        {t("conv.plusMenuAttach")}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       role="menuitem"
                       className="nex-composer-trigger-option"
                       disabled={busy}
-                      onClick={() => {
-                        returnFocusToFieldRef.current = true;
-                        setPlusOpen(false);
-                        setMentionOpen(false);
-                        setSlashHighlight(null);
-                        setSlashOpen(true);
-                      }}
+                      onClick={() => handoffFromPlus("slash")}
                     >
                       <code className="nex-composer-trigger-cmd">/</code>
                       <span className="nex-composer-plus-label">
@@ -1148,13 +1409,7 @@ export default function Composer({
                       role="menuitem"
                       className="nex-composer-trigger-option"
                       disabled={busy}
-                      onClick={() => {
-                        returnFocusToFieldRef.current = true;
-                        setPlusOpen(false);
-                        setSlashOpen(false);
-                        setMentionHighlight(0);
-                        setMentionOpen(true);
-                      }}
+                      onClick={() => handoffFromPlus("mention")}
                     >
                       <code className="nex-composer-trigger-cmd">@</code>
                       <span className="nex-composer-plus-label">
@@ -1165,44 +1420,6 @@ export default function Composer({
                 </PopoverContent>
               </Popover>
             </div>
-
-            {/* The two primary modes, as pills: same segmented
-                primitive and the same radio semantics as every
-                other choice group in the app — Chat and Agent are
-                a preference pair, and the old checkbox (a role
-                nobody could arrow through) is gone. */}
-            <span title={t("conv.agentToggleTitle")}>
-              <SegmentedGroup
-                className="nex-composer-pills"
-                label={t("conv.agentModeAria")}
-                semantics="radio"
-                value={agentMode ? "agent" : "chat"}
-                onChange={(value) => onAgentModeChange(value === "agent")}
-                options={[
-                  {
-                    value: "chat",
-                    label: t("conv.modeChat"),
-                    ariaLabel: t("conv.modeChatAria"),
-                    leading: (
-                      <span
-                        className="nex-composer-pill-dot"
-                        aria-hidden="true"
-                      />
-                    ),
-                  },
-                  {
-                    value: "agent",
-                    label: t("conv.agentToggle"),
-                    leading: (
-                      <span
-                        className="nex-composer-pill-dot"
-                        aria-hidden="true"
-                      />
-                    ),
-                  },
-                ]}
-              />
-            </span>
 
             {agentMode && (
               <Tooltip label={t("conv.planToggleTitle")} side="top" align="start">
@@ -1234,49 +1451,44 @@ export default function Composer({
                 Wrapped together, the group moves as a unit and keeps its
                 internal rhythm. */}
             <span className="nex-composer-bar-trailing">
-              {/* Autonomy is a MODE, not a row of pills under the field (D-03
-                rejects the always-open autonomy row; O-12 puts it in
-                "Settings + compact run meta"). The trigger names the live
-                mode in one word and the three choices plus their explainer
-                live behind it, so the composer keeps one control row and the
-                sentence that explains a mode is only on screen while the
-                user is choosing one. */}
               {agentMode && (
                 <Popover
                   onOpenChange={(next) => {
                     if (next) accessLayout.measure();
                   }}
                 >
-                  <PopoverTrigger asChild>
-                    <Button
-                      ref={accessLayout.triggerRef}
-                      variant="ghost"
-                      size="sm"
-                      className={
-                        autonomy.access.profile === "full_access"
-                          ? "nex-composer-autonomy-trigger is-full-access"
-                          : "nex-composer-autonomy-trigger"
-                      }
-                      aria-label={t("access.label")}
-                      title={t("access.label")}
+                  <PopoverAnchor asChild>
+                    <span
+                      ref={accessLayout.anchorRef}
+                      className="nex-composer-anchor-wrap"
                     >
-                      {autonomy.access.profile === "full_access" ? (
-                        <ShieldAlertIcon
-                          size={16}
-                          className="nex-composer-autonomy-warn-icon"
-                        />
-                      ) : (
-                        <span
-                          className="nex-composer-autonomy-dot"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span className="nex-composer-autonomy-name">
-                        {t(`access.${autonomy.access.profile}`)}
-                      </span>
-                      <ChevronDownIcon />
-                    </Button>
-                  </PopoverTrigger>
+                      <PopoverTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className={
+                            autonomy.access.profile === "full_access"
+                              ? "nex-composer-autonomy-trigger is-full-access"
+                              : "nex-composer-autonomy-trigger"
+                          }
+                          aria-label={t("access.label")}
+                        >
+                          <AccessProfileIcon
+                            profile={autonomy.access.profile}
+                            className={
+                              autonomy.access.profile === "full_access"
+                                ? "nex-composer-autonomy-warn-icon"
+                                : "nex-composer-autonomy-icon"
+                            }
+                          />
+                          <span className="nex-composer-autonomy-name">
+                            {t(`access.${autonomy.access.profile}`)}
+                          </span>
+                          <ChevronDownIcon />
+                        </Button>
+                      </PopoverTrigger>
+                    </span>
+                  </PopoverAnchor>
                   <PopoverContent
                     align="end"
                     side={accessLayout.side}
@@ -1308,12 +1520,8 @@ export default function Composer({
                 />
               )}
 
-              {/* Model picker (R6-02). A real searchable listbox now: the
-                segmented primitive's inline-grid root resolved its implicit
-                column to max-content and grew wider than the popover, which
-                is where the UA's horizontal bar came from. The picker owns
-                its own search + keyboard contract; this component only
-                dispatches the choice. */}
+              {/* Model picker (R6-02 / Stage 13 #31): clean provider-grouped
+                model list only, anchored to a non-scaling PopoverAnchor. */}
               <ModelPicker
                 selectedModel={selectedModel}
                 models={models}
@@ -1329,68 +1537,81 @@ export default function Composer({
                 onOpenSettings={onOpenSettings}
               />
 
-              {live && agentMode && (onClarifyNow || onQueuePrompt) && (
-                <span className="nex-composer-live-actions">
-                  {onClarifyNow && (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={liveActionBusy || attachments.length > 0 || Boolean(promptContext?.active) || draft.trim() === ""}
-                      onClick={onClarifyNow}
-                    >
-                      {t("composer.clarifyNow")}
-                    </Button>
-                  )}
-                  {onQueuePrompt && (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={!ready || liveActionBusy || attachments.length > 0 || Boolean(promptContext?.active) || draft.trim() === ""}
-                      onClick={onQueuePrompt}
-                    >
-                      {t("composer.queuePrompt")}
-                    </Button>
-                  )}
-                </span>
+              {live && agentMode && onQueuePrompt && hasLiveDraft && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="nex-composer-queue-btn"
+                  disabled={!ready || liveActionBusy || liveTextOnlyBlocked}
+                  onClick={onQueuePrompt}
+                >
+                  {t("composer.queuePrompt")}
+                </Button>
               )}
 
-              {/* Send. ONE button, ONE geometry, three states (R6-01):
+              {/* Primary action button (Stage 13 #19):
                   idle   muted plate + arrow (no draft, no run)
                   armed  light plate + arrow
-                  stop   light plate + FILLED square, click stops the run
-                The plate is always painted: an arrow floating on the card
-                was the Round 5 finding. `disabled:border-transparent` and
-                the disabled fill utilities are the only state tokens the
-                composer adds: `ui/button`'s default variant ships the
-                theme's disabled recipe as a full hairline and no fill, and
-                a hairline is exactly what makes an inert Send read as an
-                enabled secondary button. `cn` runs tailwind-merge, so the
-                classes below replace the variant's disabled utilities
-                instead of stacking with them —
-                src/components/Composer.test.tsx asserts the merge. */}
+                  stop   light plate + filled square (live run, empty draft)
+                  steer  light plate + arrow (live run, non-empty draft -> clarify) */}
               <Button
                 size="icon"
                 variant="default"
                 className={
-                  "nex-composer-send disabled:border-transparent " +
+                  "nex-composer-send rounded-full disabled:border-transparent " +
                   (live || canSend
                     ? "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-pressed"
                     : "bg-secondary text-muted-foreground disabled:bg-secondary disabled:text-muted-foreground disabled:opacity-100")
                 }
-                disabled={!live && !canSend}
-                aria-busy={(!live && busy) || undefined}
-                aria-label={live ? t("conv.stopAria") : t("conv.sendAria")}
-                title={live ? t("conv.stopAria") : t("conv.sendAria")}
-                data-state={live ? "stop" : canSend ? "armed" : "idle"}
-                onClick={live ? onStop : submitDraft}
+                disabled={live ? canLiveSteer && liveActionBusy : !canSend}
+                aria-busy={
+                  (!live && busy) || (canLiveSteer && liveActionBusy) || undefined
+                }
+                aria-label={
+                  showStop
+                    ? t("conv.stopAria")
+                    : canLiveSteer
+                      ? t("composer.clarifySendAria")
+                      : t("conv.sendAria")
+                }
+                data-state={
+                  showStop
+                    ? "stop"
+                    : canLiveSteer
+                      ? "steer"
+                      : canSend
+                        ? "armed"
+                        : "idle"
+                }
+                onClick={
+                  showStop
+                    ? onStop
+                    : canLiveSteer
+                      ? onClarifyNow
+                      : submitDraft
+                }
               >
-                {live ? (
-                  <StopIcon size={16} />
-                ) : (
-                  <ArrowUpIcon size={20} className="size-5" />
-                )}
+                <span className="nex-composer-send-morph" aria-hidden="true">
+                  <span
+                    className={
+                      "nex-composer-send-icon" + (showStop ? " is-visible" : "")
+                    }
+                    data-icon="stop"
+                    data-visible={showStop ? "true" : "false"}
+                  >
+                    <StopIcon size={16} />
+                  </span>
+                  <span
+                    className={
+                      "nex-composer-send-icon" + (!showStop ? " is-visible" : "")
+                    }
+                    data-icon="send"
+                    data-visible={!showStop ? "true" : "false"}
+                  >
+                    <ArrowUpIcon size={20} className="size-5" />
+                  </span>
+                </span>
               </Button>
             </span>
           </div>

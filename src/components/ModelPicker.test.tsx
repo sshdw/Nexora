@@ -178,8 +178,7 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   });
 
-  it("renders only the supported effort levels for the active model", () => {
-    const onSelectEffort = vi.fn();
+  it("omits Effort slider, Low/Medium/High buttons, and effort pill for a clean model list (#31)", () => {
     renderPicker({
       selectedConnectionId: "gemini",
       selectedModel: "gemini-3.6-flash",
@@ -188,105 +187,34 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
         model_id: "gemini-3.6-flash",
         context_window: 1000000,
         max_output_tokens: 65536,
-        supported_efforts: ["low", "high"],
+        supported_efforts: ["low", "medium", "high"],
         supports_thinking: true,
         supports_attachments: true,
-        supports_tools: true,
-        provenance: "built_in_catalog",
-        has_manual_override: false,
-      },
-      selectedEffort: "low",
-      onSelectEffort,
-    });
-    openPicker();
-
-    const effortGroup = screen.getByRole("group", { name: "Effort" });
-    expect(
-      within(effortGroup).getByRole("button", { name: "Low" })
-    ).toBeInTheDocument();
-    expect(
-      within(effortGroup).getByRole("button", { name: "High" })
-    ).toBeInTheDocument();
-    expect(
-      within(effortGroup).queryByRole("button", { name: "Medium" })
-    ).toBeNull();
-    expect(
-      within(effortGroup).queryByRole("button", { name: "Max" })
-    ).toBeNull();
-
-    expect(screen.getByRole("slider", { name: "Effort" })).toHaveAttribute(
-      "aria-valuemax",
-      "1"
-    );
-
-    fireEvent.click(within(effortGroup).getByRole("button", { name: "High" }));
-    expect(onSelectEffort).toHaveBeenCalledWith("high");
-  });
-
-  it("hides effort controls with an honest unsupported notice when empty", () => {
-    renderPicker({
-      selectedConnectionId: "gemini",
-      selectedModel: "gemini-3.1-flash-lite",
-      capabilities: {
-        connection_id: "gemini",
-        model_id: "gemini-3.1-flash-lite",
-        context_window: 1000000,
-        max_output_tokens: 65536,
-        supported_efforts: [],
-        supports_thinking: false,
-        supports_attachments: true,
-        supports_tools: true,
-        provenance: "built_in_catalog",
-        has_manual_override: false,
-      },
-      onSelectEffort: vi.fn(),
-    });
-    openPicker();
-
-    expect(screen.getByTestId("effort-unsupported")).toHaveTextContent(
-      "Effort levels not supported for this model"
-    );
-    expect(screen.queryByRole("slider", { name: "Effort" })).toBeNull();
-    expect(screen.queryByRole("group", { name: "Effort" })).toBeNull();
-  });
-
-  it("reflects manual capability overrides over unknown or unsupported defaults", () => {
-    const onSelectEffort = vi.fn();
-    renderPicker({
-      selectedConnectionId: "openai_compat",
-      selectedModel: "local-reasoner",
-      capabilities: {
-        connection_id: "openai_compat",
-        model_id: "local-reasoner",
-        context_window: 128000,
-        max_output_tokens: 16384,
-        supported_efforts: ["medium", "xhigh"],
-        supports_thinking: true,
-        supports_attachments: false,
         supports_tools: true,
         provenance: "manual_override",
         has_manual_override: true,
       },
-      selectedEffort: "xhigh",
-      onSelectEffort,
+      selectedEffort: "high",
+      onSelectEffort: vi.fn(),
     });
+
+    // Trigger carries static PopoverAnchor wrapper and no effort pill.
+    const btn = trigger();
+    expect(btn.closest('[data-slot="popover-anchor"]')).not.toBeNull();
+    expect(btn.querySelector(".nex-composer-model-effort-pill")).toBeNull();
+
     openPicker();
 
-    expect(screen.getByText("Manual")).toBeInTheDocument();
-    expect(screen.getByText("Manual override")).toBeInTheDocument();
-    const effortGroup = screen.getByRole("group", { name: "Effort" });
-    expect(
-      within(effortGroup).getByRole("button", { name: "Medium" })
-    ).toBeInTheDocument();
-    expect(
-      within(effortGroup).getByRole("button", { name: "Max" })
-    ).toBeInTheDocument();
-    expect(
-      within(effortGroup).queryByRole("button", { name: "Low" })
-    ).toBeNull();
+    expect(screen.queryByRole("slider", { name: "Effort" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Effort" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Low" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Medium" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "High" })).toBeNull();
+    expect(screen.queryByTestId("effort-unsupported")).toBeNull();
+    expect(screen.queryByText("Manual override")).toBeNull();
   });
 
-  it("groups models across multiple new preset connections and switches Effort per model", () => {
+  it("groups models across multiple preset connections cleanly without effort controls", () => {
     const onSelectConnectionModel = vi.fn();
     renderPicker({
       selectedConnectionId: "deepseek",
@@ -329,11 +257,8 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
     expect(screen.getByText("DeepSeek")).toBeInTheDocument();
     expect(screen.getByText("xAI")).toBeInTheDocument();
     expect(screen.getByText("Mistral")).toBeInTheDocument();
-
-    const effortGroup = screen.getByRole("group", { name: "Effort" });
-    expect(within(effortGroup).getByRole("button", { name: "Low" })).toBeInTheDocument();
-    expect(within(effortGroup).getByRole("button", { name: "High" })).toBeInTheDocument();
-    expect(within(effortGroup).queryByRole("button", { name: "Max" })).toBeNull();
+    expect(screen.queryByRole("slider", { name: "Effort" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Effort" })).toBeNull();
 
     fireEvent.click(screen.getByRole("option", { name: "grok-3-mini" }));
     expect(onSelectConnectionModel).toHaveBeenCalledWith("xai", "grok-3-mini");

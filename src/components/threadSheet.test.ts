@@ -252,9 +252,9 @@ describe("thread + context sheets — tokens only (SYSTEM §2)", () => {
   });
 
   it("points the budget hairline at the mono fill, not the legacy amber", () => {
-    // Same defect class as the legend, one sheet over: `--color-primary` is
-    // the light fill (src/index.css), `--nex-sys-color-primary` is the amber.
-    expect(context).toMatch(/--color-primary/);
+    // Same defect class as the legend, one sheet over: `--primary` is
+    // the canonical light fill (src/index.css), `--nex-sys-color-primary` is the amber.
+    expect(context).toMatch(/var\(\s*--(color-)?primary\s*[,)]/);
     expect(context).not.toMatch(/var\(\s*--nex-sys-color-primary\s*[,)]/);
   });
 });

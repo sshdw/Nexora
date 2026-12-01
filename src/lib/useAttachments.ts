@@ -38,6 +38,10 @@ export interface AttachmentsStore {
   busy: boolean;
   /** Open the native file picker and attach every selected local file. */
   pickAndAttach: () => Promise<void>;
+  /** Attach local filesystem paths (e.g. from drag-and-drop). */
+  attachPaths: (paths: readonly string[]) => Promise<void>;
+  /** Attach dropped or pasted browser `File` objects (uses native `.path` when available). */
+  attachFiles: (files: readonly File[]) => Promise<void>;
   /** Remove one draft attachment (backend + state). */
   remove: (id: number) => Promise<void>;
   /** Re-read the draft list from the backend (used after a send resolves). */
@@ -80,6 +84,66 @@ export function useAttachments(
     void refresh();
   }, [conversationId, refresh]);
 
+  const attachPaths = useCallback(
+    async (paths: readonly string[]): Promise<void> => {
+      if (conversationId === null || paths.length === 0) return;
+      setError(null);
+      setBusy(true);
+      try {
+        for (const filePath of paths) {
+          const trimmed = filePath.trim();
+          if (!trimmed) continue;
+          const fileName = baseName(trimmed);
+          // SEC-01: the size is derived backend-side from the picked file's own
+          // metadata and arrives in the persisted row (reloaded via refresh()
+          // below) — the webview never stats the file.
+          await attachFile(
+            conversationId,
+            fileName,
+            trimmed,
+            guessMimeType(fileName)
+          );
+        }
+        // The backend is the source of truth: reload the whole draft list so
+        // the visible order/ids match the persisted rows.
+        await refresh();
+      } catch (e) {
+        setError(toCommandError(e));
+        // Still refresh so partially attached files are visible.
+        await refresh();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [conversationId, refresh]
+  );
+
+  const attachFiles = useCallback(
+    async (files: readonly File[]): Promise<void> => {
+      if (conversationId === null || files.length === 0) return;
+      const paths: string[] = [];
+      let sawPathless = false;
+      for (const file of files) {
+        const nativePath = (file as File & { path?: unknown }).path;
+        if (typeof nativePath === "string" && nativePath.trim() !== "") {
+          paths.push(nativePath.trim());
+        } else {
+          sawPathless = true;
+        }
+      }
+      if (paths.length > 0) {
+        await attachPaths(paths);
+      }
+      if (sawPathless && paths.length === 0) {
+        setError({
+          kind: "invalid_input",
+          message: tr(getLocale(), "conv.pasteImageNeedsFile"),
+        });
+      }
+    },
+    [attachPaths, conversationId]
+  );
+
   const pickAndAttach = useCallback(async (): Promise<void> => {
     if (conversationId === null) return;
     setError(null);
@@ -98,31 +162,8 @@ export function useAttachments(
     if (selection === null) return;
 
     const paths = Array.isArray(selection) ? selection : [selection];
-    setBusy(true);
-    try {
-      for (const filePath of paths) {
-        const fileName = baseName(filePath);
-        // SEC-01: the size is derived backend-side from the picked file's own
-        // metadata and arrives in the persisted row (reloaded via refresh()
-        // below) — the webview never stats the file.
-        await attachFile(
-          conversationId,
-          fileName,
-          filePath,
-          guessMimeType(fileName)
-        );
-      }
-      // The backend is the source of truth: reload the whole draft list so
-      // the visible order/ids match the persisted rows.
-      await refresh();
-    } catch (e) {
-      setError(toCommandError(e));
-      // Still refresh so partially attached files are visible.
-      await refresh();
-    } finally {
-      setBusy(false);
-    }
-  }, [conversationId, refresh]);
+    await attachPaths(paths);
+  }, [attachPaths, conversationId]);
 
   const remove = useCallback(
     async (id: number): Promise<void> => {
@@ -140,7 +181,16 @@ export function useAttachments(
     [refresh]
   );
 
-  return { attachments, error, busy, pickAndAttach, remove, refresh };
+  return {
+    attachments,
+    error,
+    busy,
+    pickAndAttach,
+    attachPaths,
+    attachFiles,
+    remove,
+    refresh,
+  };
 }
 
 /** File name of a picked path, handling Windows and POSIX separators. */

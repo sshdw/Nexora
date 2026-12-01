@@ -540,7 +540,9 @@ describe("App — Stage5 PR5A shell integration", () => {
     render(<App />);
     const firstField = await screen.findByRole("textbox", { name: "Message" });
     if (mode === "Chat") {
-      fireEvent.click(screen.getByRole("radio", { name: "Chat mode — one answer per message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+      fireEvent.click(screen.getByRole("option", { name: /\/chat/ }));
     }
 
     async function stageFile(field: HTMLElement, path: string, text: string) {
