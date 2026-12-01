@@ -651,3 +651,28 @@ Dependencies: Stage 12 complete; owner sign-off on `UI-PR 0` specifications.
 
 Completion Criteria: zero raw hex/legacy token leftovers; all 9-step verification gates, `run-smart-gate.ps1`, `npm run lint`, Independent Reviewer checks, and side-by-side Dark/Light CDP Visual QA pass for `UI-PR 1–6`.
 
+
+## CLI 2.1 — Spec alignment, stack integration and TUI overhaul
+
+The owner approved the four [Phase 1 design documents](cli-design-overhaul/04-implementation-and-test-roadmap.md#owner-sign-off)
+on 2026-12-01. The CLI contracts are in the [design brief](NEXORA-CLI-DESIGN-BRIEF.md),
+[SRS §20](SRS.md#20-nexora-cli-contract), and
+[architecture](ARCHITECTURE.md#nexora-cli-shared-runtime-and-terminal-adapter).
+
+- **CLI-PR 0 · Spec alignment.** Record the approved monochrome palette,
+  Stage 12 access/Web/Local Models parity and Desktop-only subscription,
+  provider HTTP-only Tokio exception, strict fallback precedence, validated
+  opt-in OSC-8, 140×30 Inspector split, and verified paste plus legacy
+  Enter/F5 behavior. This PR contains specifications and the Phase 1 design
+  record.
+- **CLI-PR 1 · Stack integration.** After CLI-PR 0, integrate the unique
+  #351–#363 stack commits on a fresh branch from current `main`. Preserve the
+  original PR refs. Gate moved paths on the Stage 12 and Stage 13 behavior
+  already on `main`, including the Desktop adapters and their tests.
+- **CLI-PR 2–3 · Runtime parity.** Finish CLI access, Plan, typed prompts and
+  run events, Web and Local Models parity, and catalog/metadata reconciliation.
+- **CLI-PR 4–6 · TUI rollout.** Implement terminal capabilities and composer,
+  transcript and interactive gates, then Sessions, pickers and inspectors.
+  Use the [roadmap fixtures and acceptance criteria](cli-design-overhaul/04-implementation-and-test-roadmap.md).
+
+No SQLite schema change is required for this alignment.

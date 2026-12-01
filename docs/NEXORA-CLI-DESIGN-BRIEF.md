@@ -1,36 +1,34 @@
 # Nexora CLI — Product, Architecture & Design Brief
 
-> **ПЕРЕОПРЕДЕЛЕНИЕ ВЛАДЕЛЬЦА 2026-10-15 — прочитать до использования брифа.**
-> Направление 2026-10-14 (янтарный акцент как пунктуация) ОТМЕНЕНО. Актуально:
-> монохром, БЕЗ акцента. Все роли ахроматичны (`c<0.02`), кроме `--state-ok/warn/err`
-> и `--destructive`; активное состояние читается через СВЕТЛОТУ + НАЧЕРТАНИЕ +
-> тонкую метку, никогда через оттенок. Радиусы 4 / 6 / 8 / 12 px, заморожены
-> (вариант 4/8/10/14 отвергнут). Радиусы и палитра — по `NEXORA-THEME.md` §1/§5/§6.
-> Остальное содержимое брифа (продуктовые решения, TUI, approval flow, §9.4) —
-> в силе. Не восстанавливать акцент из этого документа.
+> **Решение владельца для CLI-PR 0 · 2026-12-01.**
+> Для CLI утверждена нейтральная монохромная палитра с семантическими цветами §4.3.
+> Решение от 2026-10-15 об отказе от декоративного янтарного акцента закреплено в тексте брифа.
+> Требования к поведению определены в [SRS](SRS.md#20-nexora-cli-contract), архитектурные границы — в
+> [ARCHITECTURE](ARCHITECTURE.md#nexora-cli-shared-runtime-and-terminal-adapter).
+> [Запись согласования и план PR](cli-design-overhaul/04-implementation-and-test-roadmap.md#owner-sign-off).
 
 ## 0.1 Machine contract (English) — for implementers
 
 This block is the English, agent-facing summary of the binding CLI contract. Where it
-and the Russian body differ in detail, the Russian body governs. Where the Russian body
-is silent — notably the exit-code numbers in §9.4 — this block and
-`NEXORA-CLI-PLAN.md` §5 govern.
+and the Russian body differ in detail, the Russian body governs. The exit codes
+below and §9.4 define the stable CLI exit contract.
 
-**Stack.** Rust + Ratatui + Crossterm + Clap. The CLI reuses the shared core with the
-Desktop app (SQLite, domain, repositories, providers) — no React port, no Tokio, no
-copyleft dependency.
+**Stack.** Rust + Ratatui + Crossterm + Clap. CLI and Desktop share
+`nexora-runtime` and `nexora-core`. The scoped Tokio exception covers the
+provider HTTP transport and its host reactor only. Core, the CLI command
+layer, the agent loop and the TUI stay outside that exception. The CLI
+uses the existing shared storage and keyring.
 
-**Exit codes** (SET 2026-10-14, `NEXORA-CLI-PLAN.md` §5 — one enum, stable across
-versions):
+**Exit codes** (set 2026-10-14, one stable enum):
 `0` success · `1` internal/unexpected · `2` usage/validation error ·
 `3` provider/network/auth failure · `4` approval denied or run cancelled ·
 `5` budget/spend exhausted. The TUI exit reflects the last command outcome, not the
 UI close.
 
-**Palette.** Monochrome, NO accent. The amber-accent clauses in this brief are
-SUPERSEDED 2026-10-15 — see `NEXORA-THEME.md` §1/§6. Active state reads through
-lightness + weight + a thin tick, never hue. Green / red / yellow exist only as state
-signals (success / warning / error), never as decoration or branding.
+**Palette.** Use neutral monochrome in TrueColor, 256-color and ANSI 16.
+Green is reserved for Done/Connected, amber for Approval and Full access
+risk warnings, and red for Error/Denied. Focus uses lightness, weight and
+a position marker. Status remains readable in plain text.
 
 **TUI.** One command per screen; stdout and stderr stay separate; machine mode emits
 JSON / JSONL with no prose, colours, spinners or secrets.
@@ -38,8 +36,9 @@ JSON / JSONL with no prose, colours, spinners or secrets.
 **Approval.** Any side-effecting action outside the granted permission set requires an
 explicit approval step; denial exits `4`.
 
-**Non-interactive.** `--json` / `--jsonl` must be usable from a pipe: no TUI, no
-prompts, no animation; event shapes are the §4 wire types verbatim.
+**Non-interactive.** `run --format json|jsonl` supports pipes, uses
+the versioned machine contract in §9.3 and never opens the TUI or prompts.
+Section 12 governs strict terminal fallback precedence.
 
 **Статус:** финальный целевой бриф для проектирования Nexora CLI  
 **Продукт:** Nexora CLI — локально-ориентированный AI coding agent с интерактивным TUI и обычным CLI-режимом  
@@ -151,40 +150,25 @@ Ratatui/Crossterm/Clap отвечают за оболочку. Они не до�
 
 Обязательное разделение:
 
-- **shared core:** сценарии приложения, модели данных, агентный запуск, правила approvals, провайдеры и единая классификация ошибок;
+- **shared core (`nexora-core`):** модели данных, контракты, общие репозитории и классификация ошибок без зависимостей от UI или Tokio;
+- **shared runtime (`nexora-runtime`):** сценарии приложения, agent runner, правила approvals, provider transport и остальная общая инфраструктура;
 - **desktop adapter:** Tauri IPC-команды и интеграция с оконным приложением;
 - **CLI adapter:** аргументы, TUI, ввод/вывод, форматированный вывод, exit codes;
 - **storage/infrastructure:** общие SQLite-репозитории, keyring, HTTP-клиенты, системные операции.
 
-## 2.4 Важная особенность текущей структуры Nexora
+## 2.4 Граница общего runtime
 
-Сейчас backend находится в crate `src-tauri`, который зависит от `tauri` и содержит внутренние модули. CLI не должен пытаться ссылаться на него как на готовую независимую библиотеку без изменений: Tauri-specific команды и зависимости затрудняют такое переиспользование.
-
-Целевая архитектура должна отделять общий код так, чтобы:
-
-- shared crates **не зависели** от Tauri, React, Ratatui или Clap;
-- Tauri-команды были тонкими адаптерами над общими application services;
-- CLI обращался к тем же application services напрямую;
-- desktop и CLI не имели разных реализаций одного и того же правила;
-- UI-обновление не требовало менять runner, а изменение agent core не требовало переписывать TUI.
-
-Не нужно заранее создавать десятки мелких crates. Разделение должно следовать настоящим границам существующей архитектуры и вводиться настолько крупными частями, насколько это удобно сопровождать.
-
-Пример целевого направления, а не обязательного буквального дерева:
+Интеграция CLI переносит общие application services и инфраструктуру в
+`crates/nexora-runtime`. Tauri-команды и CLI вызывают эти сервисы как адаптеры.
+Общие crates не зависят от Tauri, React, Ratatui или Clap. Политику разрешений,
+разрешение credentials, provider discovery и исполнение agent run определяет runtime.
 
 ```text
-Nexora workspace
-├─ crates/
-│  ├─ nexora-core/            # domain + application services/use cases
-│  ├─ nexora-providers/       # provider clients, normalized responses
-│  ├─ nexora-storage/         # SQLite repositories + migrations
-│  └─ nexora-workspace/       # filesystem/tools/permission boundaries
-├─ apps/
-│  └─ nexora-cli/             # Clap + Ratatui + Crossterm
-└─ src-tauri/                 # Tauri shell + React desktop bridge
+crates/nexora-core     # domain, contracts, shared repositories
+crates/nexora-runtime  # shared agent/application services and provider transport
+apps/nexora-cli        # Clap, Ratatui, Crossterm and provider HTTP reactor host
+src-tauri              # Desktop shell, IPC and provider transport host
 ```
-
-Это схема назначения модулей, не требование сохранить именно такие имена и число crates. Решение по фактическому разбиению должно учитывать текущие зависимости исходников.
 
 ## 2.5 Асинхронная работа и отзывчивость
 
@@ -196,7 +180,7 @@ Nexora workspace
 - события идут в TUI через channel/event queue;
 - основной цикл TUI отвечает за ввод, обновление состояния и rendering;
 - отмена, pause/resume, approvals и progress events должны доставляться без блокировки интерфейса;
-- **не вводить Tokio только по привычке**: текущая provider-часть использует blocking `reqwest`, поэтому надо сперва использовать существующий подход с worker threads/channels либо обосновать async-runtime реальной необходимостью;
+- Tokio разрешён только для provider HTTP transport в `nexora-runtime` и его выделенного host reactor в `apps/nexora-cli` через `AsyncSpawner`. Agent loop, run/forwarder threads, CLI-команды и TUI используют обычные потоки и каналы. В `nexora-core` Tokio не допускается;
 - любой запуск процесса должен иметь управляемую отмену, таймауты и корректную обработку завершения.
 
 ---
@@ -250,6 +234,10 @@ API-ключи должны оставаться в том же системно
 
 ## 3.4 Desktop-only возможности
 
+`chatgpt_subscription` и вход через ChatGPT OAuth доступны только в Desktop.
+CLI исключает подписку из каталогов, Model Picker, настройки credentials,
+явных запусков и подстановки сохранённого провайдера по умолчанию.
+
 Функции, которые требуют окна или специфичной графики, могут не иметь прямого аналога в CLI. Их следует адаптировать под текстовый интерфейс, а не строить фиктивные реализации. Настройки внешнего вида терминала не должны менять тему Desktop без явного общего пользовательского выбора.
 
 ---
@@ -265,7 +253,7 @@ API-ключи должны оставаться в том же системно
 - тёмный и спокойный, но цветовая схема по умолчанию уважает цвет фона и текста терминала пользователя;
 - плотный: больше полезной информации на экран, меньше декоративных строк;
 - технический: выровненные данные, ясные названия файлов и tool calls;
-- нейтральный: одно приглушённое основное выделение, минимум вспомогательных цветов;
+- нейтральный: светлота, начертание и маркер фокуса выделяют активное состояние;
 - функциональный: символы и цвет подкрепляют текст, но не заменяют его;
 - стабильный: панели и основные действия не прыгают с места на место;
 - живой только в моменты реальной работы, а не в idle.
@@ -291,33 +279,21 @@ API-ключи должны оставаться в том же системно
 
 ## 4.3 Палитра и семантические цвета
 
-CLI не должен жёстко навязывать пользователю цвет фона. Предпочтительно применять foreground styles к конкретному тексту и использовать фон терминала по умолчанию.
+Нейтральный монохром применяется в TrueColor, 256-color и ANSI 16.
+Когда тема хоста неизвестна, используются foreground/background терминала.
+Конкретные роли описаны в [визуальной системе CLI](cli-design-overhaul/02-tui-visual-system-and-tokens.md).
 
-Целевые смысловые роли:
+| Роль | Отображение |
+|---|---|
+| Основной текст, вторичный текст, метаданные и границы | Нейтральные оттенки с читаемым контрастом |
+| Фокус, заголовок, выбор и активный пункт | Светлота, начертание и видимый маркер |
+| Done / Connected | Зелёный с текстовой подписью |
+| Approval / предупреждение о риске Full access | Янтарный с текстовой подписью |
+| Error / Denied | Красный с текстовой подписью |
 
-| Роль | Вид | Значение |
-|---|---|---|
-| Primary / active | приглушённый amber, если цвет доступен | текущий фокус, активная строка, важное действие |
-| Normal | цвет терминала по умолчанию | основной текст и результат модели |
-| Muted | dim/gray | время, вторичная метаинформация, старые события |
-| Success | приглушённый sage/green | действие завершилось, тесты прошли |
-| Warning | приглушённый ochre/yellow | внимание, ограничение, ожидающее решение |
-| Error | спокойный brick/red | ошибка, отказ, рискованное действие |
-| Border / guide | серый/низкий контраст | разделение смысловых зон |
-
-> ОТМЕНЕНО 2026-10-15 (см. баннер в начале файла): янтарный акцент запрещён.
-
-Цвета не должны означать две вещи одновременно. Статус дополнительно обозначается текстом или символом: `✓ Done`, `! Failed`, `? Approval required`. В режиме без цвета вся информация сохраняется.
-
-Нужно поддержать уровни возможностей:
-
-- auto — определить возможности среды настолько надёжно, насколько возможно;
-- basic/16-color;
-- 256-color;
-- truecolor, если терминал и конфигурация его поддерживают;
-- no-color, принудительно.
-
-Учитывать `NO_COLOR`, redirected stdout/stderr, наличие интерактивного TTY и явные флаги пользователя. Не полагаться на один env var как на абсолютное доказательство возможностей терминала.
+Цвет применяется только к указанным статусам. При отключении цвета все
+различия сохраняются за счёт текста, символов и положения. Приоритет
+вывода и fallback определены в §12.2.
 
 ## 4.4 Unicode и ASCII
 
@@ -383,7 +359,7 @@ CLI не контролирует семейство, размер и вес ш�
 
 ────────────────────────────────────────────────────────────────────────────
  › Ask Nexora anything...
-   Enter send · Ctrl+J newline · Ctrl+K commands · Esc close
+   F5 send · Enter newline · Ctrl+K commands · Esc close
 ```
 
 Правила примера:
@@ -417,7 +393,9 @@ Composer — одна из главных точек управления. Он 
 
 - один визуально ясный префикс `›` или `>`;
 - длинный текст переносится на новые строки и остаётся редактируемым;
-- в обычном интерактивном режиме отправка не происходит случайно от вставки многострочного текста;
+- проверенная bracketed paste обрабатывается одним буквальным событием. CRLF/CR
+  нормализуются в переводы строк. Вставка не вызывает отправку, действия из
+  popup или решение по approval;
 - поддерживаются вставка текста и пути файла;
 - пустой composer показывает ненавязчивую инструкцию, а не огромный placeholder;
 - draft переживает открытие settings/help/sessions/terminal/diff views и переключение сессии;
@@ -428,9 +406,9 @@ Composer — одна из главных точек управления. Он 
 
 Целевые клавиши ввода:
 
-- `Enter` — отправить, если композиция в отправляемом состоянии;
-- `Ctrl+J` — новая строка, работает как надёжный fallback;
-- `Shift+Enter` — новая строка только если текущий терминал передаёт эту комбинацию надёжно;
+- `Enter` — отправить готовый draft только в режиме с проверенной поддержкой bracketed paste;
+- если bracketed paste не подтверждена, `Enter` добавляет строку, а `F5` или отдельное действие Send отправляет draft;
+- `Ctrl+J` и `Shift+Enter` добавляют строку, если host передаёт эти сочетания отдельно от `Enter`;
 - `Esc` — сначала закрывает открытый overlay/autocomplete; не удаляет draft молча;
 - `Ctrl+K` — command palette;
 - `Ctrl+C` при активном run — запросить отмену текущего run, с ясной обратной связью; отдельное действие выхода не должно происходить случайно.
@@ -441,14 +419,14 @@ Composer — одна из главных точек управления. Он 
 
 Рекомендуемые поведения:
 
-- **широкий терминал:** центральная лента имеет читаемую максимальную ширину; detail panel может появляться справа только по запросу;
-- **средний терминал:** одна основная колонка, без постоянной правой панели;
+- **от 140 столбцов и 30 строк:** по запросу открывается боковой Inspector в split. Референс широкого режима — 140×45;
+- **ниже 140 столбцов или 30 строк:** Inspector открывается как overlay. При смене режима сохраняются фокус, выбранный объект, позиция прокрутки и draft;
 - **узкий терминал:** скрывать необязательные метаданные, переносить подписи/пути, не обрезать единственным способом доступные действия;
 - **низкая высота окна:** компактные key hints, уменьшение числа видимых элементов, composer с ограниченной высотой;
 - **resize:** не сбрасывает содержимое, позицию прокрутки, черновик или выбранный объект;
 - если размеры действительно слишком малы, показывать ясное `Terminal too small — enlarge window or switch to compact mode`, а не рисовать разрушенный интерфейс.
 
-Точные thresholds должны быть конфигурируемыми на уровне layout и проверяться тестами. Не считать одну ширину универсальной для всех шрифтов.
+Порог split проверяется на обеих осях в тестах layout. Остальные размеры и референсы определены в [спецификации компонентов](cli-design-overhaul/03-tui-component-ia-and-wireframes.md).
 
 ---
 
@@ -605,8 +583,7 @@ Command
 Правила:
 
 - фильтр реагирует сразу;
-- recent commands выделяются весом/контрастом, а не ярким accent;
-> ОТМЕНЕНО 2026-10-15 (см. баннер в начале файла): янтарный акцент запрещён.
+- recent commands выделяются начертанием и контрастом;
 - команды недоступны в текущем состоянии — скрыты или отмечены как disabled с причиной;
 - действие не выполняется до явного выбора;
 - закрытие сохраняет состояние текущего run и composer;
@@ -891,7 +868,7 @@ nexora run <prompt>
 
 ## 9.3 Машиночитаемый вывод
 
-Для `json` определить стабильный итоговый object. Для `jsonl`/NDJSON — одно JSON-событие на строку, например:
+При наличии кадров `--format json` выводит один object для одного кадра или array для нескольких кадров. `--format jsonl` выводит один JSON object на строку. Каждый кадр содержит `schema_version`. Имена событий ниже иллюстрируют построчный формат:
 
 ```json
 {"type":"run_started","run_id":"...","session_id":"..."}
@@ -904,10 +881,10 @@ nexora run <prompt>
 
 ## 9.4 Exit codes
 
-> Коды выхода зафиксированы 2026-10-14 в `NEXORA-CLI-PLAN.md` §5:
+> Стабильные коды выхода зафиксированы 2026-10-14 в §0.1:
 > `0` success · `1` internal/unexpected · `2` usage/validation error ·
 > `3` provider/network/auth failure · `4` approval denied or run cancelled ·
-> `5` budget/spend exhausted. Это единственный источник истины по цифрам.
+> `5` budget/spend exhausted.
 
 Использовать документированные коды, а не `1` для любого исхода. Целевая семантика:
 
@@ -941,15 +918,15 @@ nexora run <prompt>
 |---|---|
 | `↑ / ↓` | Перемещение по списку/истории, когда фокус не в многострочном editor |
 | `← / →` | Перемещение по горизонтальным элементам/переключение detail tabs по контексту |
-| `Enter` | Выбрать/отправить/подтвердить в зависимости от активного элемента |
+| `Enter` | Выбор в меню. В Composer отправка при проверенной bracketed paste, иначе новая строка |
 | `Esc` | Закрыть верхний overlay или отложить действие; ничего опасного не подтверждает |
 | `Ctrl+K` | Command palette |
-| `Ctrl+J` | Новая строка в composer |
+| `Ctrl+J` | Новая строка в Composer, если host отличает сочетание от Enter |
 | `Ctrl+C` | Отменить active run или прервать текущий ввод; повторное поведение описано явно |
 | `Ctrl+D` | Ввести EOF/выйти только когда это безопасно и не конфликтует с текущим состоянием |
-| `Ctrl+Z` | Не использовать бездумно как универсальный undo; Windows host может перехватывать сочетание |
+| `Ctrl+Z` | Не назначается. Undo доступен как действие в Command Palette |
 | `F1` | Help/keybindings |
-| `F5` | Refresh state, если это действие действительно поддерживается |
+| `F5` | Отправить draft при фокусе Composer или ответ при фокусе Question |
 | `Tab` | Перевод фокуса между областями; autocomplete — только когда открыт |
 | `Shift+Tab` | Обратный перевод фокуса, если текущий terminal host передаёт событие |
 | `PageUp/PageDown` | Прокрутка timeline/details |
@@ -987,15 +964,30 @@ CLI не является «автоматическим» только пото
 - API keys, tokens, authorization headers и чувствительные environment variables не попадают в экран/лог по умолчанию;
 - если процесс отменён, UI подтверждает отмену только после фактического состояния core/process.
 
-## 11.2 Режимы автономности
+## 11.2 Режимы доступа и паритет Stage 12
 
-Использовать общий набор режимов, который поддерживает Nexora core:
+CLI и Desktop используют три режима доступа из [SRS §19](SRS.md#19-stage-12-runtime-stabilization-unified-3-mode-access-web-tools--local-models).
 
-- `supervised`;
-- `semi_autonomous` (текущий default, если он остаётся default core);
-- `full_autonomous`.
+| Режим | CLI `--mode` |
+|---|---|
+| Ask permissions | `supervised` |
+| Auto-approve safe | `semi_autonomous` |
+| Full access | `full_autonomous` |
 
-CLI не должен самостоятельно изобретать четвёртый режим или переопределять значения режимов. В status line достаточно короткого label; в approval/details видны последствия текущего режима.
+`Plan` — отдельный read-only intent. Legacy `read_only` читается как Ask permissions.
+Full access требует явного подтверждения риска в personal settings. Аргументы запуска
+и конфигурация проекта не подтверждают риск и не повышают эффективный потолок.
+
+`web_search` и `web_fetch` по умолчанию выключены и скрыты в Plan/offline.
+В Ask permissions и Auto-approve safe риск `ExternalWebRead` требует
+одноразового согласия на указанный host. Постоянное или групповое согласие для
+этого риска недоступно. Full access сохраняет ограничения и обязательное
+подтверждение при обнаружении injection-маркера по SRS §19.
+
+Local Models использует общие discovery, metadata и таймауты для Ollama, LM Studio,
+llama.cpp и local OpenAI-compatible. Keyless execution допускается для локального
+подключения с валидированным loopback endpoint. Исключение для подписки ChatGPT
+определено в §3.4.
 
 ## 11.3 Pause, resume, cancel, extend budget
 
@@ -1029,7 +1021,7 @@ CLI должен нормально работать в:
 
 При запуске определить доступные возможности настолько надёжно, насколько позволяет окружение:
 
-- stdin/stdout интерактивны или перенаправлены;
+- stdin, stdout и stderr интерактивны или перенаправлены;
 - доступен ли полноэкранный alternate screen/raw mode;
 - уровень цвета;
 - Unicode/ASCII display mode;
@@ -1037,7 +1029,18 @@ CLI должен нормально работать в:
 - поддерживаются ли mouse events, если они включены;
 - не запущен ли CLI в среде, где ANSI требуется отключить.
 
-Предоставить override flags, если auto detection ошибается. При ошибке alternate screen не прекращать все возможности — переключаться в inline/simple mode там, где это безопасно.
+Порядок применения:
+
+1. `run --format json|jsonl` использует машинный writer без оформления и интерактивных запросов.
+2. Bare `nexora` при перенаправлении любого из трёх потоков использует обычную usage-диагностику. TUI доступен при трёх TTY и поддерживаемом хосте.
+3. `TERM=dumb` и `--plain` используют текстовый вывод без raw mode, alternate screen, ANSI/OSC и движения. Bare `nexora --plain` выводит текстовую подсказку по доступным командам. ASCII применяется к элементам интерфейса, а пользовательские данные сохраняют Unicode.
+4. Непустой `NO_COLOR` отключает SGR и OSC-8. Fullscreen навигация может сохраняться на поддерживаемом TTY. Пустой `NO_COLOR` не влияет на выбор режима.
+5. `--color always` выбирает поддерживаемый уровень цвета только после этих проверок. При ошибке захвата alternate screen допускается безопасный текстовый fallback.
+
+OSC-8 выключен по умолчанию и включается пользователем только на поддерживаемом
+TTY. Допускаются проверенные HTTP(S) URL без userinfo и канонические пути внутри
+текущего workspace. Plain, no-color и машинный вывод сохраняют читаемый текст
+и не выводят OSC-8. Подробности — в [спецификации компонентов](cli-design-overhaul/03-tui-component-ia-and-wireframes.md#i-terminal-hyperlinks).
 
 ## 12.3 Восстановление терминала
 
@@ -1201,7 +1204,7 @@ No file operation was performed.
 CLI считается соответствующим этому brief, если:
 
 1. `nexora --help` и `nexora --version` быстро работают без сети и без TUI.
-2. `nexora` в интерактивном терминале открывает рабочий TUI, а не веб/desktop окно.
+2. Bare `nexora` на поддерживаемом интерактивном хосте открывает TUI согласно §12.2. Bare `nexora --plain` показывает текстовую подсказку.
 3. `nexora` при redirected output не запускает полноэкранный UI неожиданно.
 4. Запрос модели/работа tool не блокирует input, scroll и просмотр деталей.
 5. Пользователь может подняться по history во время streaming и не быть насильно возвращён вниз.
@@ -1215,6 +1218,7 @@ CLI считается соответствующим этому brief, если
 13. CLI и Desktop используют общую business logic, provider registry, credential namespace и schema/migrations там, где эти контракты общие.
 14. Внешний вид остаётся спокойным во время длительного run: никаких постоянных flash/pulse/цветового шума.
 15. В обычном non-interactive режиме stdout имеет стабильный формат и exit code отражает фактический результат.
+16. Тесты подтверждают переход split/overlay на 140×30, legacy Enter/F5, opt-in OSC-8 и приоритет plain/no-color по §12.2.
 
 ---
 
@@ -1253,7 +1257,7 @@ CLI считается соответствующим этому brief, если
 terminal-native
 quiet by default
 compact but readable
-one muted accent
+neutral monochrome
 semantic status labels
 stable layout
 keyboard-first
@@ -1265,7 +1269,6 @@ no forced autoscroll
 no surprise modal takeover
 ```
 
-> ОТМЕНЕНО 2026-10-15 (см. баннер в начале файла): янтарный акцент запрещён.
 
 В CLI Nexora должен быть приятным не потому, что экран постоянно двигается, а потому, что после нескольких часов использования пользователь знает, где он, что делает агент, где находятся изменения и как остановить/проверить/продолжить работу — не борясь с интерфейсом.
 

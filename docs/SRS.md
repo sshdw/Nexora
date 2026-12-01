@@ -629,3 +629,54 @@ These requirements amend §17 where noted and specify Stage 12 capabilities.
 - Keep `dynamic_agent_client` as the primary `Sign in with ChatGPT` OAuth flow with non-fatal `list_plan_models` (dual-schema + baseline fallback), `oaiapp_` and `app_` client ID prefixes, `120s` `iat` clock-skew leeway, and RFC 6749 §5.1 `None` scope handling.
 
 
+
+# 20. Nexora CLI Contract
+
+These requirements record CLI-PR 0. They define the target behavior for the
+[CLI design brief](NEXORA-CLI-DESIGN-BRIEF.md) and subsequent implementation.
+
+## 20.1 Access, Web and Local Models
+
+- CLI shall use the Stage 12 policy and settings shared with Desktop. The only
+  selectable access modes are **Ask permissions**, **Auto-approve safe**, and
+  **Full access**. Plan is a separate read-only intent. Legacy `read_only`
+  shall resolve to Ask permissions and Full access requires the explicit
+  personal acknowledgement in §19.1. CLI flags and project settings cannot
+  supply that acknowledgement or exceed the effective access ceiling.
+- CLI shall support Stage 12 Web Search and Web Fetch under §19.2. Both are
+  default-off and unavailable in Plan or offline mode. In Ask permissions and
+  Auto-approve safe, `ExternalWebRead` requires one-time consent bound to the
+  requested host. Full access retains the runtime's safety checks and
+  injection-marker confirmation. Batch execution shall fail closed if a
+  required consent or answer cannot be obtained.
+- CLI shall support the four Local Models connection types under §19.3,
+  including validated loopback-only keyless execution, discovery, the per-field
+  capability cascade, and secret-free connection diagnostics. The
+  `chatgpt_subscription` provider and its OAuth flow remain Desktop-only. CLI
+  shall exclude that provider from selection, setup, explicit launch, and
+  fallback from stored defaults.
+
+## 20.2 Terminal Behavior
+
+- CLI shall support neutral monochrome in TrueColor, 256-color, and ANSI 16
+  with text and position cues in every tier. Green is reserved for
+  Done/Connected, amber for Approval and Full access risk warnings, and red
+  for Error/Denied.
+- Nonempty `NO_COLOR`, `TERM=dumb`, and `--plain` take precedence over
+  `--color always`. Supported fullscreen navigation may remain under
+  `NO_COLOR`, with SGR and OSC-8 disabled. `TERM=dumb` and `--plain` use text
+  without terminal control sequences. Bare `nexora --plain` emits command
+  guidance. Machine output and redirected bare invocations never enter the
+  fullscreen TUI.
+- OSC-8 is opt-in on supported TTYs for validated HTTP(S) URLs and canonical
+  paths inside the current workspace. Plain, no-color, and machine output
+  retain readable link text without OSC-8 sequences.
+- The requested Inspector opens in a side split at 140 or more columns and
+  30 or more rows, with 140×45 as the wide reference. At smaller usable
+  dimensions it is an overlay. Resize preserves focus, selection, scroll
+  position, and draft.
+- Bracketed paste is a literal edit with no submit or shortcut action. Enter
+  submits only in verified bracketed-paste mode. Otherwise Enter inserts a
+  newline and the user submits with F5 or the explicit Send action.
+- Machine runs preserve the versioned JSON/JSONL contract and stable exit
+  codes in the CLI brief. Diagnostics remain on stderr.
