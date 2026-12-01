@@ -53,6 +53,7 @@ import {
   SealCheck,
   ShieldCheck,
   ShieldWarning,
+  SidebarSimple,
   SlidersHorizontal,
   Square,
   Stack,
@@ -160,6 +161,7 @@ export const ShieldAlertIcon = uiIcon(ShieldWarning, "ShieldAlertIcon");
 export const FileTextIcon = uiIcon(FileText, "FileTextIcon");
 export const CodeIcon = uiIcon(Code, "CodeIcon");
 export const UndoIcon = uiIcon(ArrowCounterClockwise, "UndoIcon");
+export const SidebarLeftIcon = uiIcon(SidebarSimple, "SidebarLeftIcon");
 
 /* ================================================================== */
 /* custom, not from the library                                       */

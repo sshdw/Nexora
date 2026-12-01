@@ -6,18 +6,30 @@
 //! parity. The bubble is `aria-hidden` because the trigger's `aria-label`
 //! always carries the accessible name.
 
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { cn } from "../lib/utils";
 
 const INITIAL_DELAY_MS = 300;
 const WARM_WINDOW_MS = 500;
+const VIEWPORT_PADDING = 8;
 
 let lastTooltipActiveAt = 0;
 
 function isTooltipWarm(): boolean {
   return Date.now() - lastTooltipActiveAt < WARM_WINDOW_MS;
+}
+
+function clampHorizontal(left: number): number {
+  const max = Math.max(VIEWPORT_PADDING, window.innerWidth - VIEWPORT_PADDING);
+  return Math.min(Math.max(left, VIEWPORT_PADDING), max);
 }
 
 export interface TooltipProps {
@@ -28,7 +40,7 @@ export interface TooltipProps {
   portal?: boolean;
   /** Side relative to the trigger (defaults to "bottom"). */
   side?: "top" | "bottom" | "right";
-  /** Horizontal alignment in inline mode (defaults to "center"). */
+  /** Horizontal alignment for top/bottom tooltips (defaults to "center"). */
   align?: "center" | "start" | "end";
 }
 
@@ -45,6 +57,7 @@ export default function Tooltip({
   align = "center",
 }: TooltipProps) {
   const anchorRef = useRef<HTMLSpanElement>(null);
+  const bubbleRef = useRef<HTMLSpanElement>(null);
   const delayRef = useRef<number | null>(null);
   const [position, setPosition] = useState<BubblePosition | null>(null);
   const [instant, setInstant] = useState(false);
@@ -58,6 +71,28 @@ export default function Tooltip({
 
   useEffect(() => clearPendingDelay, []);
 
+  // Clamp rendered portal bubble inside [8px, window.innerWidth - 8px] when
+  // layout measurements are available (real browser / WebView2).
+  useLayoutEffect(() => {
+    if (!portal || position === null || side === "right") return;
+    const bubble = bubbleRef.current;
+    if (bubble === null) return;
+    const rect = bubble.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const maxRight = window.innerWidth - VIEWPORT_PADDING;
+    let delta = 0;
+    if (rect.left < VIEWPORT_PADDING) {
+      delta = VIEWPORT_PADDING - rect.left;
+    } else if (rect.right > maxRight) {
+      delta = maxRight - rect.right;
+    }
+    if (Math.abs(delta) >= 0.5) {
+      setPosition((prev) =>
+        prev === null ? null : { ...prev, left: prev.left + delta }
+      );
+    }
+  }, [portal, position, side]);
+
   const openNow = (immediate: boolean) => {
     const anchor = anchorRef.current;
     if (anchor === null) return;
@@ -66,12 +101,18 @@ export default function Tooltip({
     if (side === "right") {
       setPosition({
         top: rect.top + rect.height / 2,
-        left: rect.right + 8,
+        left: clampHorizontal(rect.right + 8),
       });
     } else {
+      const rawLeft =
+        align === "start"
+          ? rect.left
+          : align === "end"
+            ? rect.right
+            : rect.left + rect.width / 2;
       setPosition({
         top: side === "top" ? rect.top - 8 : rect.bottom + 6,
-        left: rect.right,
+        left: clampHorizontal(rawLeft),
       });
     }
     lastTooltipActiveAt = Date.now();
@@ -149,17 +190,26 @@ export default function Tooltip({
       {children}
       {createPortal(
         <span
+          ref={bubbleRef}
           data-slot="tooltip-bubble"
           data-side={side}
+          data-align={align}
           data-instant={instant ? "true" : undefined}
           data-state={position === null ? "closed" : "open"}
           className={cn(
             "nex-tooltip-portal-bubble pointer-events-none fixed z-[var(--nex-sys-z-tooltip)]",
             side === "right"
               ? "-translate-y-1/2 origin-left"
-              : side === "top"
-                ? "-translate-x-full -translate-y-full origin-bottom"
-                : "-translate-x-full origin-top",
+              : cn(
+                  side === "top"
+                    ? "-translate-y-full origin-bottom"
+                    : "origin-top",
+                  align === "start"
+                    ? ""
+                    : align === "end"
+                      ? "-translate-x-full"
+                      : "-translate-x-1/2"
+                ),
             "rounded-md border border-border bg-popover px-2 py-1 text-xs whitespace-nowrap text-popover-foreground shadow-[var(--nex-sys-elevation-level1)]",
             position === null ? "hidden" : "block"
           )}

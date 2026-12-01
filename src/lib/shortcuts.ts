@@ -169,6 +169,22 @@ export const COMBO_SPLIT_TOGGLE: ShortcutCombo = {
   shift: "any",
   ci: true,
 };
+export const COMBO_SIDEBAR_TOGGLE_CTRL: ShortcutCombo = {
+  key: "b",
+  ctrl: true,
+  alt: false,
+  meta: false,
+  shift: false,
+  ci: true,
+};
+export const COMBO_SIDEBAR_TOGGLE_META: ShortcutCombo = {
+  key: "b",
+  ctrl: false,
+  alt: false,
+  meta: true,
+  shift: false,
+  ci: true,
+};
 export const COMBO_PALETTE_K: ShortcutCombo = {
   key: "k",
   ctrl: true,
@@ -298,6 +314,15 @@ export const SHORTCUTS: readonly ShortcutEntry[] = [
     combos: [COMBO_TAB_CLOSE],
   },
   // Layout.
+  {
+    id: "layout.sidebar",
+    keys: ["Ctrl+B"],
+    group: "Layout",
+    scope: "Global (any focus, no open modal dialog)",
+    description: "Toggle left sidebar",
+    source: "App.tsx (sidebar toggle effect)",
+    combos: [COMBO_SIDEBAR_TOGGLE_CTRL, COMBO_SIDEBAR_TOGGLE_META],
+  },
   {
     id: "layout.split",
     keys: ["Alt+S"],

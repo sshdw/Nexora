@@ -63,7 +63,7 @@ function renderPanel(overrides: Partial<SessionsPanelProps> = {}) {
 const filter = () => screen.getByRole("searchbox", { name: "Filter sessions" });
 
 describe("sessions panel — list", () => {
-  it("lists every conversation with its title", () => {
+  it("lists active conversations by default and collapses Archived (N) behind a disclosure toggle", () => {
     renderPanel();
     expect(
       screen.getByRole("button", { name: /Alpha thread/ })
@@ -72,16 +72,27 @@ describe("sessions panel — list", () => {
       screen.getByRole("button", { name: /Beta thread/ })
     ).toBeInTheDocument();
     expect(
+      screen.queryByRole("button", { name: /Old alpha notes/ })
+    ).toBeNull();
+
+    const archivedToggle = screen.getByRole("button", {
+      name: "Archived (1)",
+    });
+    expect(archivedToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(archivedToggle);
+    expect(archivedToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
       screen.getByRole("button", { name: /Old alpha notes/ })
     ).toBeInTheDocument();
   });
 
-  it("groups active and archived without re-sorting", () => {
+  it("groups active and archived without re-sorting when Archived is expanded", () => {
     const { container } = renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
     const groups = [...container.querySelectorAll(".nex-dock-panel-group")].map(
       (node) => node.textContent
     );
-    expect(groups).toEqual(["Active", "Archived"]);
+    expect(groups).toEqual(["Active"]);
     // The store is already `updated_at DESC`; the partition keeps that order.
     const rows = [...container.querySelectorAll(".nex-sessions-row-title")].map(
       (node) => node.textContent
@@ -354,12 +365,14 @@ describe("sessions panel — archive and restore", () => {
     expect(onArchive).toHaveBeenCalledWith(1);
     expect(onRestore).not.toHaveBeenCalled();
 
+    fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
     fireEvent.click(action("Old alpha notes", "Restore conversation"));
     expect(onRestore).toHaveBeenCalledWith(3);
   });
 
   it("offers only the action the row's own status allows", () => {
     renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
     expect(
       within(rowActions("Alpha thread")).queryByRole("button", {
         name: "Restore conversation",
@@ -528,6 +541,9 @@ describe("sessions panel — export", () => {
     "exports exact inactive row %i without navigation or mutation",
     (id, title) => {
       const props = renderPanel({ activeId: 1 });
+      if (id === 3) {
+        fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
+      }
       const button = action(title, "Export conversation");
       button.focus();
       fireEvent.click(button);
@@ -548,7 +564,11 @@ describe("sessions panel — export", () => {
         [...props.container.querySelectorAll(".nex-sessions-row-title")].map(
           (row) => row.textContent
         )
-      ).toEqual(["Alpha thread", "Beta thread", "Old alpha notes"]);
+      ).toEqual(
+        id === 3
+          ? ["Alpha thread", "Beta thread", "Old alpha notes"]
+          : ["Alpha thread", "Beta thread"]
+      );
     }
   );
 
@@ -576,6 +596,7 @@ describe("sessions panel — export", () => {
     window.localStorage.setItem("nexora.locale", "ru");
     try {
       renderPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Архив (1)" }));
       expect(
         screen.getAllByRole("button", { name: "Экспортировать разговор" })
       ).toHaveLength(3);

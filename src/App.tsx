@@ -9,7 +9,6 @@ import ActivityHealthPanel from "./components/ActivityHealthPanel";
 import AuditPanel from "./components/AuditPanel";
 import DebtPanel from "./components/DebtPanel";
 import Dock from "./components/Dock";
-import DockPanel, { type DockPanelId } from "./components/DockPanel";
 import SessionsPanel from "./components/SessionsPanel";
 import DocsPanel from "./components/DocsPanel";
 import ReleasePanel from "./components/ReleasePanel";
@@ -35,6 +34,8 @@ import {
   COMBO_HELP_SLASH,
   COMBO_PALETTE_K,
   COMBO_PALETTE_P,
+  COMBO_SIDEBAR_TOGGLE_CTRL,
+  COMBO_SIDEBAR_TOGGLE_META,
   COMBO_SPLIT_TOGGLE,
   COMBO_TAB_CLOSE,
   COMBO_TAB_NEXT_PAGEDOWN,
@@ -103,6 +104,27 @@ export function buildConnectionGroups(
         group.models.length > 0 ||
         group.connectionId === selectedProvider
     );
+}
+
+const SIDEBAR_DOCK_BREAKPOINT = 1180;
+const SIDEBAR_STORAGE_KEY = "nexora.sidebarExpanded";
+
+function isNarrowViewport(): boolean {
+  return (
+    typeof window !== "undefined" && window.innerWidth < SIDEBAR_DOCK_BREAKPOINT
+  );
+}
+
+function readInitialSidebarExpanded(narrow: boolean): boolean {
+  if (narrow) return false;
+  try {
+    const stored = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (stored === "true") return true;
+    if (stored === "false") return false;
+  } catch {
+    // Storage unavailable — fall back to viewport default.
+  }
+  return true;
 }
 
 function AppShell() {
@@ -368,6 +390,62 @@ function AppShell() {
     router.closeAll();
   };
 
+  // Unified collapsible left sidebar (CFS-3, left-sidebar-spec.md):
+  // 256px expanded by default at >= 1180px (persisted in nexora.sidebarExpanded),
+  // 52px collapsed rail at < 1180px (expanding renders an overlay drawer).
+  const [narrowViewport, setNarrowViewport] =
+    useState<boolean>(isNarrowViewport);
+  const [sidebarExpanded, setSidebarExpanded] = useState<boolean>(() =>
+    readInitialSidebarExpanded(isNarrowViewport())
+  );
+
+  useEffect(() => {
+    const onResize = () => {
+      const nextNarrow = isNarrowViewport();
+      setNarrowViewport((prevNarrow) => {
+        if (prevNarrow !== nextNarrow && nextNarrow) {
+          setSidebarExpanded(false);
+        }
+        return nextNarrow;
+      });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarExpanded((prev) => {
+      const next = !prev;
+      if (!narrowViewport) {
+        try {
+          window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+        } catch {
+          // Storage unavailable.
+        }
+      }
+      return next;
+    });
+  }, [narrowViewport]);
+
+  const collapseSidebar = useCallback(() => {
+    setSidebarExpanded(false);
+    if (!narrowViewport) {
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, "false");
+      } catch {
+        // Storage unavailable.
+      }
+    }
+  }, [narrowViewport]);
+
+  const liveStatuses = useLiveSessionStatuses(tabs.activeId);
+  const dockAttentionCount = useMemo(
+    () =>
+      Object.values(liveStatuses).filter((status) => status === "approval")
+        .length,
+    [liveStatuses]
+  );
+
   // Leading-edge guard for conversation creation: synchronous rapid clicks on
   // "New Conversation" all land before the button's disabled state re-renders,
   // so re-entrant calls are dropped here until the in-flight create resolves.
@@ -382,7 +460,7 @@ function AppShell() {
       const id = await create();
       if (id !== null) {
         tabs.open(id);
-        setDockPanel(null);
+        if (narrowViewport) setSidebarExpanded(false);
         // Verbatim from the pre-router body: every overlay EXCEPT Settings
         // closes (pre-existing asymmetry, preserved — new conversations stay
         // behind an open Settings panel).
@@ -399,46 +477,18 @@ function AppShell() {
     } finally {
       creatingInFlight.current = false;
     }
-  }, [create, tabs, router]);
-
-  // Dock panel toggle (wired to Dock's onPanelToggle). Settings opens the
-  // full Settings overlay (O-11: 720 modal, not a Dock panel); the three
-  // workspace destinations open the overlay card defined in DockPanel.tsx.
-  // Before this, only Settings did anything — three of five Dock buttons
-  // were dead ends and the shell had no way back to a closed conversation.
-  const [dockPanel, setDockPanel] = useState<DockPanelId | null>(null);
-  const liveStatuses = useLiveSessionStatuses(tabs.activeId);
-  const dockAttentionCount = useMemo(
-    () =>
-      Object.values(liveStatuses).filter((status) => status === "approval")
-        .length,
-    [liveStatuses]
-  );
-  const handlePanelToggle = useCallback(
-    (panel: "sessions" | "settings") => {
-      if (panel === "settings") {
-        setDockPanel(null);
-        router.openSettings();
-        return;
-      }
-      setDockPanel((prev) => (prev === panel ? null : panel));
-    },
-    [router]
-  );
-  const closeDockPanel = useCallback(() => setDockPanel(null), []);
+  }, [create, tabs, router, narrowViewport]);
 
   // Stabilized with useCallback (NEX-FE-002): consumed by the memoized
   // navigation context value.
   const handleSelect = useCallback(
     (id: number) => {
       tabs.open(id);
-      // Opening a conversation (including from a search result or the
-      // Sessions panel) leaves every overlay — the panel's job is done the
-      // moment the thing it was pointing at is on screen (O-14).
-      setDockPanel(null);
+      // Below 1180px, selecting a conversation auto-collapses the overlay drawer.
+      if (narrowViewport) setSidebarExpanded(false);
       router.closeAll();
     },
-    [tabs, router]
+    [tabs, router, narrowViewport]
   );
 
   // FR-007 "Use": stage the prompt's content into the active pane's composer,
@@ -644,6 +694,31 @@ function AppShell() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  // Sidebar toggle (shortcut:layout.sidebar — Ctrl+B / Cmd+B): instant 0ms
+  // toggle on docked wide viewports; toggles overlay drawer below 1180px.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        !matchesAnyCombo(event, [
+          COMBO_SIDEBAR_TOGGLE_CTRL,
+          COMBO_SIDEBAR_TOGGLE_META,
+        ])
+      ) {
+        return;
+      }
+      if (router.hasOverlay) return;
+      if (
+        document.querySelector('[role="dialog"][aria-modal="true"]') !== null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      toggleSidebar();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [router.hasOverlay, toggleSidebar]);
 
   // Tasks shortcut (shortcut:go.tasks — Ctrl+Shift+T): same guarded pattern
   // (opens from anywhere including typing targets — the combo inserts no
@@ -1000,44 +1075,39 @@ function AppShell() {
 
   return (
     <SnackbarProvider>
-      <div className={"nex-app" + (!showOverlays ? " has-dock" : "")}>
+      <div className="nex-app">
         <a className="nex-skip-link" href="#nex-main-content">
           {t("app.skipLink")}
         </a>
         {!showOverlays && (
           <NavigationProvider value={navigation}>
             <Dock
-              onNew={handleNewConversation}
-              onPanelToggle={handlePanelToggle}
-              activePanel={dockPanel}
+              expanded={sidebarExpanded}
+              overlay={narrowViewport && sidebarExpanded}
+              canDismissOverlay={exportTargetId === null}
+              settingsActive={router.settingsOpen}
               attentionCount={dockAttentionCount}
+              onNew={handleNewConversation}
+              onToggleExpanded={toggleSidebar}
+              onCollapse={collapseSidebar}
+              onOpenSettings={openDefaultSettings}
+              sessions={
+                <SessionsPanel
+                  conversations={conversations}
+                  loading={loading}
+                  activeId={tabs.activeId}
+                  liveStatuses={liveStatuses}
+                  busy={working}
+                  onOpen={handleSelect}
+                  onExport={setExportTargetId}
+                  onRename={rename}
+                  onArchive={archive}
+                  onRestore={restore}
+                  onDelete={remove}
+                />
+              }
             />
           </NavigationProvider>
-        )}
-        {!showOverlays && dockPanel === "sessions" && (
-          <DockPanel
-            id="sessions"
-            title={t("dock.sessions")}
-            onClose={() => {
-              // Export owns interaction until its modal closes. Keep the row
-              // mounted so Modal can restore focus to the exact invoker.
-              if (exportTargetId === null) closeDockPanel();
-            }}
-          >
-            <SessionsPanel
-              conversations={conversations}
-              loading={loading}
-              activeId={tabs.activeId}
-              liveStatuses={liveStatuses}
-              busy={working}
-              onOpen={handleSelect}
-              onExport={setExportTargetId}
-              onRename={rename}
-              onArchive={archive}
-              onRestore={restore}
-              onDelete={remove}
-            />
-          </DockPanel>
         )}
         <div className="nex-main" id="nex-main-content" tabIndex={-1}>
           {!showOverlays && (

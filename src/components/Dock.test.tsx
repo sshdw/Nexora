@@ -1,6 +1,6 @@
-//! Dock — Stage 13 (`CFS-3`, `#33`) behaviour, accessibility, and reduced-motion gate.
+//! Unified Collapsible Left Sidebar — Stage 13 (`CFS-3`, `left-sidebar-spec.md`).
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readRepoFile } from "../test/readRepoFile";
@@ -12,30 +12,37 @@ afterEach(() => {
 });
 
 function renderDock(overrides: Partial<DockProps> = {}) {
-  const { activePanel, ...rest } = overrides;
   return render(
     <Dock
-      activePanel={activePanel ?? null}
+      expanded={false}
       onNew={vi.fn()}
-      onPanelToggle={vi.fn()}
-      {...rest}
+      onToggleExpanded={vi.fn()}
+      onCollapse={vi.fn()}
+      onOpenSettings={vi.fn()}
+      {...overrides}
     />
   );
 }
 
-describe("dock — shell (CFS-3, #33)", () => {
-  it("renders a full-height 52px navigation landmark labelled Dock", () => {
-    renderDock();
-    const nav = screen.getByRole("navigation", { name: "Dock" });
-    expect(nav).toBeInTheDocument();
-    expect(nav).toHaveClass("inset-y-0");
-    expect(nav).toHaveClass("left-0");
-    expect(nav).toHaveClass("bg-[var(--bg-surface-1)]");
-    expect(nav).toHaveClass("border-r");
+describe("sidebar — collapsed 52px rail (CFS-3)", () => {
+  it("renders a full-height collapsed <aside> with integer-snapped rail padding", () => {
+    renderDock({ expanded: false });
+    const aside = screen.getByRole("complementary", { name: "Dock" });
+    expect(aside).toBeInTheDocument();
+    expect(aside).toHaveAttribute("data-sidebar-state", "collapsed");
+    expect(aside).toHaveClass("nex-sidebar");
+    expect(aside).toHaveClass("is-collapsed");
+    expect(aside).toHaveClass("bg-[var(--bg-surface-1)]");
+    expect(aside).toHaveClass("border-r");
+    expect(aside).toHaveClass("pl-[7px]");
+    expect(aside).toHaveClass("pr-[8px]");
   });
 
-  it("renders strictly New, Sessions, and Settings (Activity/Tasks retired)", () => {
-    renderDock();
+  it("renders strictly Expand, New, Sessions, and Settings (Activity/Tasks retired)", () => {
+    renderDock({ expanded: false });
+    expect(
+      screen.getByRole("button", { name: "Expand sidebar (Ctrl+B)" })
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New" })).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Sessions" })
@@ -48,8 +55,8 @@ describe("dock — shell (CFS-3, #33)", () => {
     expect(screen.queryByRole("button", { name: "Zen" })).toBeNull();
   });
 
-  it("draws every Dock glyph on the 20 step with zero native title attributes", () => {
-    renderDock();
+  it("draws every rail glyph on the 20 step with zero native title attributes", () => {
+    renderDock({ expanded: false });
     for (const name of ["New", "Sessions", "Settings"]) {
       const btn = screen.getByRole("button", { name });
       expect(btn).not.toHaveAttribute("title");
@@ -59,44 +66,9 @@ describe("dock — shell (CFS-3, #33)", () => {
       expect(svg).toHaveAttribute("height", "20");
     }
   });
-});
 
-describe("dock — panel buttons", () => {
-  it("exposes aria-expanded / aria-controls on panel buttons", () => {
-    renderDock({ activePanel: "sessions" });
-    const ses = screen.getByRole("button", { name: "Sessions" });
-    expect(ses).toHaveAttribute("aria-expanded", "true");
-    expect(ses).toHaveAttribute("aria-controls", "nex-dock-panel-sessions");
-
-    const settings = screen.getByRole("button", { name: "Settings" });
-    expect(settings).toHaveAttribute("aria-expanded", "false");
-    expect(settings).toHaveAttribute(
-      "aria-controls",
-      "nex-dock-panel-settings"
-    );
-  });
-
-  it("omits aria-expanded / aria-controls from the New command button", () => {
-    renderDock();
-    const newBtn = screen.getByRole("button", { name: "New" });
-    expect(newBtn).not.toHaveAttribute("aria-expanded");
-    expect(newBtn).not.toHaveAttribute("aria-controls");
-  });
-
-  it("paints the active panel with --bg-elevated and a 2px left --tick", () => {
-    renderDock({ activePanel: "sessions" });
-    const active = screen.getByRole("button", { name: "Sessions" });
-    expect(active).toHaveClass("bg-[var(--bg-elevated)]");
-    expect(active).toHaveClass("text-foreground");
-    const tick = active.querySelector('span[class*="bg-[var(--tick)]"]');
-    expect(tick).not.toBeNull();
-    expect(tick).toHaveClass("w-[2px]");
-  });
-});
-
-describe("dock — attention dot on Sessions", () => {
   it("renders a static --state-warn dot on Sessions when attention is set", () => {
-    renderDock({ attentionCount: 2 });
+    renderDock({ expanded: false, attentionCount: 2 });
     const sessions = screen.getByRole("button", {
       name: "Sessions, 2 needs you",
     });
@@ -106,28 +78,102 @@ describe("dock — attention dot on Sessions", () => {
     expect(dot).not.toHaveClass(/animate/);
   });
 
-  it("omits the dot when there is no attention", () => {
-    renderDock({ attentionCount: 0 });
+  it("omits the attention dot when there is no attention", () => {
+    renderDock({ expanded: false, attentionCount: 0 });
     const sessions = screen.getByRole("button", { name: "Sessions" });
     expect(
       sessions.querySelector('span[class*="bg-[var(--state-warn)]"]')
     ).toBeNull();
   });
-});
 
-describe("dock — Portal tooltip", () => {
-  it("renders Portal tooltips to document.body and suppresses the expanded panel tooltip", () => {
-    renderDock({ activePanel: "sessions" });
+  it("renders Portal tooltips to document.body for collapsed rail controls", () => {
+    renderDock({ expanded: false });
     const bubbles = [
       ...document.body.querySelectorAll('[data-slot="tooltip-bubble"]'),
     ].map((node) => node.textContent);
-    expect(bubbles).toContain("New");
+    expect(bubbles).toContain("New Conversation");
+    expect(bubbles).toContain("Sessions");
     expect(bubbles).toContain("Settings");
-    expect(bubbles).not.toContain("Sessions");
   });
 });
 
-describe("dock — reduced-motion gate", () => {
+describe("sidebar — expanded 256px unified aside (left-sidebar-spec.md)", () => {
+  it("renders header with Nexora brand, collapse toggle, + New Conversation, sessions body, and Settings footer", () => {
+    const onNew = vi.fn();
+    const onToggleExpanded = vi.fn();
+    const onOpenSettings = vi.fn();
+
+    renderDock({
+      expanded: true,
+      onNew,
+      onToggleExpanded,
+      onOpenSettings,
+      sessions: <div data-testid="sessions-body">Sessions list</div>,
+    });
+
+    const aside = screen.getByRole("complementary", { name: "Dock" });
+    expect(aside).toHaveAttribute("data-sidebar-state", "expanded");
+    expect(aside).toHaveClass("is-expanded");
+    expect(aside).not.toHaveClass("is-overlay");
+    expect(screen.getByText("Nexora")).toBeInTheDocument();
+    expect(screen.getByTestId("sessions-body")).toBeInTheDocument();
+
+    const collapseBtn = screen.getByRole("button", {
+      name: "Collapse sidebar (Ctrl+B)",
+    });
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(collapseBtn);
+    expect(onToggleExpanded).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "New Conversation" }));
+    expect(onNew).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders overlay mode (< 1180px) with rail spacer and dismisses on Escape or outside pointerdown", () => {
+    const onCollapse = vi.fn();
+    const { container } = renderDock({
+      expanded: true,
+      overlay: true,
+      onCollapse,
+      sessions: <div>Overlay sessions</div>,
+    });
+
+    expect(container.querySelector(".nex-sidebar-rail-spacer")).not.toBeNull();
+    const aside = screen.getByRole("complementary", { name: "Dock" });
+    expect(aside).toHaveAttribute("data-sidebar-state", "overlay");
+    expect(aside).toHaveClass("is-overlay");
+
+    // Pressing inside does not dismiss
+    fireEvent.pointerDown(screen.getByText("Overlay sessions"));
+    expect(onCollapse).not.toHaveBeenCalled();
+
+    // Outside press dismisses
+    fireEvent.pointerDown(document.body);
+    expect(onCollapse).toHaveBeenCalledTimes(1);
+
+    // Escape dismisses
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCollapse).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not dismiss overlay on Escape or outside pointerdown when a modal dialog owns interaction", () => {
+    const onCollapse = vi.fn();
+    renderDock({
+      expanded: true,
+      overlay: true,
+      canDismissOverlay: false,
+      onCollapse,
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerDown(document.body);
+    expect(onCollapse).not.toHaveBeenCalled();
+  });
+});
+
+describe("sidebar — reduced-motion gate", () => {
   it("collapses transition duration under prefers-reduced-motion", () => {
     const css = readRepoFile("src/styles/motion.css").replace(
       /\/\*[\s\S]*?\*\//g,

@@ -109,6 +109,11 @@ export const ru: Record<StringKey, string> = {
   "dock.sessionsApproval": "Одобрение",
   "dock.sessionsRunning": "Выполняется",
   "dock.sessionsNeedsYou": "Сессии, требует внимания: {count}",
+  "dock.collapseSidebar": "Свернуть боковую панель (Ctrl+B)",
+  "dock.expandSidebar": "Развернуть боковую панель (Ctrl+B)",
+  "dock.newConversation": "Новый разговор",
+  "dock.archivedCount": "Архив ({count})",
+  "dock.clearFilter": "Очистить фильтр",
   "dock.activityEmpty": "Ничего не выполняется",
   "dock.activityEmptyText":
     "Задачи агента и их прогресс появятся здесь, пока они выполняются.",

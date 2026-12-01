@@ -1,12 +1,206 @@
 /* ============================================================
-   Dock panels — Stage 13 (`#29`, `#33`)
+   Unified Collapsible Left Sidebar & Sessions — Stage 13 (`CFS-3`)
 
-   Overlay drawer anchored beside the 52px full-height left rail
-   (`left: calc(var(--dock-width) + var(--space-xs))`). Never
-   reflows the thread or composer. Uses Stage 13 monochrome
-   tokens exclusively (no raw hex, no raw ms literals).
+   Single full-height `<aside className="nex-sidebar">` glued to
+   the left edge (`100vh`, `--bg-surface-1`, `1px solid var(--border)`).
+   - Expanded (`256px`, `--sidebar-width`): docked flex child at `>= 1180px`,
+     or fixed overlay drawer with `--nex-sys-elevation-level1` at `< 1180px`.
+   - Collapsed (`52px`, `--dock-width`): integer-snapped 3-icon rail.
+   Never animates `width` on the docked flex container (zero reflow jank).
+   Uses Stage 13 monochrome tokens exclusively (no raw hex, no raw ms literals).
    ============================================================ */
 
+.nex-sidebar-rail-spacer {
+  flex: none;
+  width: var(--dock-width);
+  height: 100%;
+}
+
+.nex-sidebar {
+  flex: none;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface-1);
+  border-inline-end: 1px solid var(--border);
+  overflow: hidden;
+  user-select: none;
+}
+
+.nex-sidebar.is-expanded {
+  width: var(--sidebar-width);
+}
+
+.nex-sidebar.is-collapsed {
+  width: var(--dock-width);
+  align-items: center;
+  justify-content: space-between;
+  padding-block: var(--space-xs) var(--space-sm);
+  padding-inline: 7px 8px;
+}
+
+/* Narrow (< 1180px) expanded overlay drawer: GPU transform + opacity only */
+.nex-sidebar.is-overlay {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: var(--nex-sys-z-popover);
+  box-shadow: var(--nex-sys-elevation-level1);
+  transform-origin: left center;
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity var(--nex-sys-motion-panel-enter-duration) var(--ease-out),
+    transform var(--nex-sys-motion-panel-enter-duration) var(--ease-out);
+}
+
+@starting-style {
+  .nex-sidebar.is-overlay {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+
+/* ---- Expanded Top Header (40px, aligns with ConversationTabs) ---- */
+.nex-sidebar-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  height: var(--chrome-height);
+  padding-inline: var(--space-sm) var(--space-xs);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.nex-sidebar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.nex-sidebar-brand-mark {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.nex-sidebar-brand-name {
+  font-size: var(--type-size-body-medium);
+  font-weight: var(--type-weight-semibold);
+  color: var(--foreground);
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Expanded Primary Action (+ New Conversation) ---- */
+.nex-sidebar-actions {
+  flex: none;
+  padding: var(--space-xs) var(--space-xs) var(--space-xxs);
+}
+
+.nex-sidebar-new-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  width: 100%;
+  height: var(--control-h-tall);
+  padding-inline: var(--space-sm);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline-soft);
+  background: var(--bg-surface-2);
+  color: var(--foreground);
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    transform var(--motion-duration-press) var(--ease-out),
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    border-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-sidebar-new-btn:hover {
+    background: var(--bg-elevated);
+    border-color: var(--border);
+  }
+}
+
+.nex-sidebar-new-btn:active {
+  transform: scale(var(--motion-scale-press));
+}
+
+.nex-sidebar-new-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* ---- Expanded Scrollable Body ---- */
+.nex-sidebar-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- Expanded Pinned Bottom Footer (44px) ---- */
+.nex-sidebar-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: var(--space-xxs) var(--space-xs);
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.nex-sidebar-footer-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  width: 100%;
+  height: var(--control-h-tall);
+  padding-inline: var(--space-sm);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    transform var(--motion-duration-press) var(--ease-out),
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-sidebar-footer-btn:hover {
+    background: var(--bg-surface-2);
+    color: var(--foreground);
+  }
+}
+
+.nex-sidebar-footer-btn.is-active {
+  background: var(--bg-elevated);
+  border-color: var(--hairline-soft);
+  color: var(--foreground);
+}
+
+.nex-sidebar-footer-btn:active {
+  transform: scale(var(--motion-scale-press));
+}
+
+.nex-sidebar-footer-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* ---- Legacy DockPanel shell (kept for DockPanel primitive & tests) ---- */
 .nex-dock-panel {
   position: fixed;
   left: calc(var(--dock-width) + var(--space-xs));
@@ -90,9 +284,57 @@
 
 .nex-dock-panel-group {
   margin: var(--space-xs) var(--space-xs) var(--space-xxs);
-  font-size: var(--type-size-label-medium);
+  font-size: var(--type-size-label-small);
   font-weight: var(--type-weight-medium);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   color: var(--text-3);
+}
+
+.nex-sessions-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  width: 100%;
+  margin: var(--space-xs) 0 var(--space-xxs);
+  padding: var(--space-xxs) var(--space-xs);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: var(--type-size-label-small);
+  font-weight: var(--type-weight-medium);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    color var(--motion-duration-hover) var(--ease-hover),
+    background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-sessions-group-toggle:hover {
+    color: var(--muted-foreground);
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-sessions-group-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.nex-sessions-group-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform var(--motion-duration-micro) var(--ease-out);
+}
+
+.nex-sessions-group-toggle[aria-expanded="true"] .nex-sessions-group-chevron {
+  transform: rotate(90deg);
 }
 
 .nex-dock-panel-note {
@@ -129,14 +371,18 @@
   gap: var(--space-xxxs);
   width: 100%;
   padding: var(--space-1-5) var(--space-sm);
-  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
   color: var(--foreground);
   text-align: start;
-  transition: background-color var(--motion-duration-hover) var(--ease-hover);
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    border-color var(--motion-duration-hover) var(--ease-hover);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .nex-sessions-row:hover {
+  .nex-sessions-row:hover,
+  .nex-sessions-item:hover .nex-sessions-row:not(.is-current):not(.is-static) {
     background: var(--bg-surface-2);
   }
 }
@@ -152,11 +398,13 @@
 
 .nex-sessions-row.is-current {
   background: var(--bg-elevated);
+  border-color: var(--hairline-soft);
   padding-inline-start: var(--space-sm);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .nex-sessions-row.is-current:hover {
+  .nex-sessions-row.is-current:hover,
+  .nex-sessions-item:hover .nex-sessions-row.is-current {
     background: var(--bg-elevated);
   }
 }
@@ -255,7 +503,7 @@
 
 .nex-sessions-search {
   flex: none;
-  padding: var(--space-xxs) var(--space-xxs) var(--space-xs);
+  padding: var(--space-xxs) var(--space-xs) var(--space-xs);
 }
 
 .nex-sessions-search-field {
@@ -264,14 +512,45 @@
   gap: var(--space-xs);
   height: var(--control-h-std);
   padding-inline: var(--space-sm);
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--input);
   background: var(--bg-canvas);
   transition: border-color var(--motion-duration-hover) var(--ease-hover);
 }
 
+:root[data-theme="light"] .nex-sessions-search-field {
+  background: var(--bg-elevated);
+}
+
 .nex-sessions-search-field:focus-within {
   border-color: var(--ring);
+}
+
+.nex-sessions-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  color: var(--text-3);
+  cursor: pointer;
+  transition:
+    color var(--motion-duration-hover) var(--ease-hover),
+    background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-sessions-search-clear:hover {
+    color: var(--foreground);
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-sessions-search-clear:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
 }
 
 .nex-sessions-search-icon {
@@ -364,6 +643,11 @@
     background: var(--bg-surface-2);
     opacity: 1;
     pointer-events: auto;
+  }
+
+  .nex-sessions-item:has(.nex-sessions-row.is-current):hover
+    .nex-sessions-row-actions {
+    background: var(--bg-elevated);
   }
 }
 

@@ -11,14 +11,14 @@
    live in components.css.
    ============================================================ */
 
-/* ---- App shell: single column (Dock is a fixed overlay) ----
-   The navigation rail is gone: App.tsx renders the Dock as a fixed
-   overlay outside this grid, so `.nex-main` is the only in-flow child
-   and a single track is the honest structure. A second column would
-   auto-place `.nex-main` into it and leave an empty `1fr` beside it. */
+/* ---- App shell: flex row (<LeftSidebar /> + .nex-main) ----
+   Unified collapsible left sidebar sits in flow as a flex child
+   (256px expanded at >= 1180px, 52px collapsed rail). Below 1180px,
+   expanding renders an overlay drawer while a 52px rail spacer holds
+   stage geometry steady so .nex-main never reflows. */
 .nex-app {
-  display: grid;
-  grid-template-columns: 1fr;
+  display: flex;
+  flex-direction: row;
   width: 100vw;
   height: 100vh;
   background: var(--bg-canvas);
@@ -28,14 +28,6 @@
   font-weight: var(--type-weight-regular);
   line-height: var(--type-line-height-normal);
   overflow: hidden;
-}
-
-/* When the full-height 52px Dock rail is visible, reserve its width on the
-   shell's start edge so ConversationTabs and the conversation stage sit
-   cleanly to its right without overlapping the rail or wasting a symmetric
-   right-side gutter. */
-.nex-app.has-dock {
-  padding-inline-start: var(--dock-width);
 }
 
 /* ---- Skip link: first Tab stop into the shell, held offscreen until

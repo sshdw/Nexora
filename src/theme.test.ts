@@ -229,6 +229,7 @@ const NON_COLOUR_VARS = new Set([
   "--chrome-height",
   "--pane-header-height",
   "--dock-width",
+  "--sidebar-width",
   "--sessions-panel-width",
   "--layout-prose-max",
   "--inspector-width-default",

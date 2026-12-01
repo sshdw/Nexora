@@ -1,10 +1,9 @@
-//! Stage + 52px Full-Height Left Rail Dock contract (Stage 13 `CFS-3`).
+//! Stage + Unified Collapsible Left Sidebar layout contract (Stage 13 `CFS-3`).
 //!
-//! The Dock is a full-height 52px rail pinned to the left edge (`inset-y-0 left-0`),
-//! sized from `--dock-width` in `src/index.css`. When visible, `.nex-app.has-dock`
-//! reserves `padding-inline-start: var(--dock-width)` so both `ConversationTabs`
-//! and `.nex-main-conversation` sit cleanly beside the rail without symmetric
-//! right-side padding or negative-margin hacks.
+//! `.nex-app` uses clean horizontal flex layout (`<LeftSidebar />` + `.nex-main`
+//! with `flex: 1; min-width: 0`) so no `padding-inline-start` hack is needed.
+//! `--sidebar-width` (`256px`) and `--dock-width` (`52px`) are single-source
+//! theme-independent tokens in `src/index.css`.
 
 import { describe, expect, it } from "vitest";
 
@@ -69,7 +68,7 @@ const indexSheet = code("src/index.css");
 const stageSheet = code("src/styles/conversation.css");
 const composerSheet = code("src/styles/composer.css");
 const shellSheet = code("src/styles.css");
-const dockSource = readRepoFile("src/components/Dock.tsx");
+const dockPanelsSheet = code("src/styles/dockPanels.css");
 const viewSource = readRepoFile("src/components/ConversationView.tsx");
 
 function divDepthAt(index: number): number {
@@ -79,31 +78,44 @@ function divDepthAt(index: number): number {
   return opens - closes;
 }
 
-describe("--dock-width — one source of truth for the 52px full-height rail (CFS-3)", () => {
-  it("declares --dock-width at 52px, exactly once, in src/index.css", () => {
-    const declarations = [
+describe("unified collapsible left sidebar tokens & flex shell (CFS-3)", () => {
+  it("declares --dock-width (52px) and --sidebar-width (256px) once in src/index.css", () => {
+    const dockDecls = [
       ...indexSheet.matchAll(/(?:^|[;{\s])--dock-width\s*:\s*([^;]+);/g),
     ].map((match) => (match[1] ?? "").trim());
-    expect(declarations).toEqual(["52px"]);
+    expect(dockDecls).toEqual(["52px"]);
+
+    const sidebarDecls = [
+      ...indexSheet.matchAll(/(?:^|[;{\s])--sidebar-width\s*:\s*([^;]+);/g),
+    ].map((match) => (match[1] ?? "").trim());
+    expect(sidebarDecls).toEqual(["256px"]);
   });
 
-  it("keeps the token theme-independent", () => {
+  it("keeps both width tokens theme-independent", () => {
     const lightBlock = ruleBody(indexSheet, ':root[data-theme="light"]');
     expect(declaration(lightBlock, "--dock-width")).toBeUndefined();
+    expect(declaration(lightBlock, "--sidebar-width")).toBeUndefined();
     expect(resolve("var(--dock-width)")).toBe("52px");
+    expect(resolve("var(--sidebar-width)")).toBe("256px");
   });
 
-  it("sizes the Dock from the token and spells no rail width literal", () => {
-    expect(dockSource).toContain('width: "var(--dock-width)"');
-    expect(dockSource).not.toMatch(/\bwidth:\s*52\b/);
-    expect(dockSource).not.toMatch(/\bwidth:\s*60\b/);
+  it("sizes .nex-sidebar expanded/collapsed from tokens without animating width", () => {
+    const expanded = ruleBody(dockPanelsSheet, ".nex-sidebar.is-expanded");
+    expect(declaration(expanded, "width")).toBe("var(--sidebar-width)");
+
+    const collapsed = ruleBody(dockPanelsSheet, ".nex-sidebar.is-collapsed");
+    expect(declaration(collapsed, "width")).toBe("var(--dock-width)");
+
+    const base = ruleBody(dockPanelsSheet, ".nex-sidebar");
+    expect(declaration(base, "transition")).toBeUndefined();
   });
 
-  it("reserves the left rail width on .nex-app.has-dock instead of symmetric stage padding", () => {
-    const hasDock = ruleBody(shellSheet, ".nex-app.has-dock");
-    expect(declaration(hasDock, "padding-inline-start")).toBe(
-      "var(--dock-width)"
-    );
+  it("uses flex-row layout on .nex-app without padding-inline-start hacks", () => {
+    const app = ruleBody(shellSheet, ".nex-app");
+    expect(declaration(app, "display")).toBe("flex");
+    expect(declaration(app, "flex-direction")).toBe("row");
+    expect(shellSheet).not.toContain(".nex-app.has-dock");
+
     const stage = ruleBody(stageSheet, ".nex-main-conversation");
     expect(declaration(stage, "padding-inline")).toBeUndefined();
     expect(stageSheet).not.toMatch(/--dock-width/);

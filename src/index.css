@@ -203,6 +203,7 @@
   --chrome-height: 40px;
   --pane-header-height: 32px;
   --dock-width: 52px;
+  --sidebar-width: 256px;
   --sessions-panel-width: 300px;
   --layout-tab-label-max: 280px;
   --layout-measure-max: 760px;

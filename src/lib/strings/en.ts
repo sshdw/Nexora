@@ -108,6 +108,11 @@ export const en = {
   "dock.sessionsApproval": "Approval",
   "dock.sessionsRunning": "Running",
   "dock.sessionsNeedsYou": "Sessions, {count} needs you",
+  "dock.collapseSidebar": "Collapse sidebar (Ctrl+B)",
+  "dock.expandSidebar": "Expand sidebar (Ctrl+B)",
+  "dock.newConversation": "New Conversation",
+  "dock.archivedCount": "Archived ({count})",
+  "dock.clearFilter": "Clear filter",
   "dock.activityEmpty": "Nothing running",
   "dock.activityEmptyText":
     "Queued agent tasks and their progress appear here while they run.",

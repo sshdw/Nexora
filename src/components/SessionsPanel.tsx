@@ -19,6 +19,8 @@ import Toolbar from "./Toolbar";
 import { Spinner } from "./ui/spinner";
 import {
   ArchiveIcon,
+  ChevronRightIcon,
+  CloseIcon,
   ExportIcon,
   PencilIcon,
   SearchIcon,
@@ -57,6 +59,7 @@ export default function SessionsPanel({
 }: SessionsPanelProps) {
   const { t, locale } = useStrings();
   const [query, setQuery] = useState("");
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
@@ -71,6 +74,7 @@ export default function SessionsPanel({
 
   const active = filtered.filter((c) => c.status === "active");
   const archived = filtered.filter((c) => c.status !== "active");
+  const showArchived = archivedExpanded || query.trim() !== "";
 
   const returnFocus = (id: number) => {
     window.setTimeout(() => rowRefs.current.get(id)?.focus(), 0);
@@ -267,6 +271,16 @@ export default function SessionsPanel({
             aria-label={t("dock.sessionsFilter")}
             onChange={(event) => setQuery(event.target.value)}
           />
+          {query !== "" && (
+            <button
+              type="button"
+              className="nex-sessions-search-clear"
+              aria-label={t("dock.clearFilter")}
+              onClick={() => setQuery("")}
+            >
+              <CloseIcon size={16} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -288,8 +302,22 @@ export default function SessionsPanel({
           )}
           {archived.length > 0 && (
             <>
-              <p className="nex-dock-panel-group">{t("common.archived")}</p>
-              <ul className="nex-sessions-list">{archived.map(row)}</ul>
+              <button
+                type="button"
+                className="nex-sessions-group-toggle"
+                aria-expanded={showArchived}
+                onClick={() => setArchivedExpanded((prev) => !prev)}
+              >
+                <span className="nex-sessions-group-chevron" aria-hidden="true">
+                  <ChevronRightIcon size={16} />
+                </span>
+                <span>
+                  {t("dock.archivedCount", { count: archived.length })}
+                </span>
+              </button>
+              {showArchived && (
+                <ul className="nex-sessions-list">{archived.map(row)}</ul>
+              )}
             </>
           )}
         </div>
