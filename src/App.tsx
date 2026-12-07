@@ -3,8 +3,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Composer from "./components/Composer";
 import CommandPalette from "./components/CommandPalette";
 import ConversationPane, { type PaneSlot } from "./components/ConversationPane";
+import type { ConversationRunsSnapshot } from "./components/ConversationView";
 import type { ModelConnectionGroup } from "./components/ModelPicker";
 import ConversationTabs, { type TabEntry } from "./components/ConversationTabs";
+import RightOverviewPanel, {
+  INSPECTOR_WIDTH_DEFAULT,
+  INSPECTOR_WIDTH_MAX,
+  INSPECTOR_WIDTH_MIN,
+  type InspectorTab,
+} from "./components/RightOverviewPanel";
+import type { FileDeepLink } from "./components/inspector/FilesTab";
+import type { SubagentSelection } from "./components/inspector/SubagentsTab";
 import ActivityHealthPanel from "./components/ActivityHealthPanel";
 import AuditPanel from "./components/AuditPanel";
 import DebtPanel from "./components/DebtPanel";
@@ -25,13 +34,13 @@ import SettingsView from "./components/SettingsView";
 import ShortcutsDialog from "./components/ShortcutsDialog";
 import { SnackbarProvider } from "./components/SnackbarHost";
 import TaskPanel from "./components/TaskPanel";
-import TerminalDrawer from "./components/TerminalDrawer";
 import VersionControlPanel from "./components/VersionControlPanel";
 import { buildCommands, recordUse, type PaletteCommand } from "./lib/commands";
 import {
   COMBO_HELP_F1,
   COMBO_HELP_QUESTION,
   COMBO_HELP_SLASH,
+  COMBO_INSPECTOR_TOGGLE,
   COMBO_PALETTE_K,
   COMBO_PALETTE_P,
   COMBO_SIDEBAR_TOGGLE_CTRL,
@@ -42,6 +51,7 @@ import {
   COMBO_TAB_NEXT_TAB,
   COMBO_TAB_PREV_PAGEDUP,
   COMBO_TASKS_OPEN,
+  COMBO_TERMINAL_TOGGLE,
   matchesAnyCombo,
   matchesCombo,
 } from "./lib/shortcuts";
@@ -108,12 +118,37 @@ export function buildConnectionGroups(
 }
 
 const SIDEBAR_DOCK_BREAKPOINT = 1180;
+const WIDE_BOTH_BREAKPOINT = 1440;
+const SIDEBAR_EXPANDED_WIDTH = 256;
+const SIDEBAR_COLLAPSED_WIDTH = 52;
+const MIN_CENTER_STAGE_PX = 440;
 const SIDEBAR_STORAGE_KEY = "nexora.sidebarExpanded";
+const INSPECTOR_WIDTH_STORAGE_KEY = "nexora.inspectorWidth";
+
+function readViewportWidth(): number {
+  return typeof window !== "undefined" ? window.innerWidth : WIDE_BOTH_BREAKPOINT;
+}
+
+function readInitialInspectorWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(INSPECTOR_WIDTH_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        return Math.max(
+          INSPECTOR_WIDTH_MIN,
+          Math.min(INSPECTOR_WIDTH_MAX, Math.round(parsed))
+        );
+      }
+    }
+  } catch {
+    // Storage unavailable — fall back to default width.
+  }
+  return INSPECTOR_WIDTH_DEFAULT;
+}
 
 function isNarrowViewport(): boolean {
-  return (
-    typeof window !== "undefined" && window.innerWidth < SIDEBAR_DOCK_BREAKPOINT
-  );
+  return readViewportWidth() < SIDEBAR_DOCK_BREAKPOINT;
 }
 
 function readInitialSidebarExpanded(narrow: boolean): boolean {
@@ -208,16 +243,32 @@ function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Shortcuts help dialog (Ctrl+/): grouped table over lib/shortcuts.ts.
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  // Workspace terminal drawer (Stage 7 M10/P09): bottom drawer below threads.
-  const [terminalOpen, setTerminalOpen] = useState(false);
-  const toggleTerminal = useCallback(() => {
-    if (router.hasOverlay) {
-      router.closeAll();
-      setTerminalOpen(true);
-      return;
+  // Right Overview Panel (Stage 13 CFS-1, UI-PR 5): 6-tab right dock inspector
+  // (400px docked on >= 1180px, 380px overlay drawer on < 1180px).
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("diff");
+  const [inspectorWidth, setInspectorWidth] = useState<number>(
+    readInitialInspectorWidth
+  );
+  const [inspectorTargetFile, setInspectorTargetFile] =
+    useState<FileDeepLink | null>(null);
+  const [selectedSubagent, setSelectedSubagent] =
+    useState<SubagentSelection | null>(null);
+  const [activeRunsSnapshot, setActiveRunsSnapshot] =
+    useState<ConversationRunsSnapshot | null>(null);
+
+  const handleInspectorWidthChange = useCallback((nextWidth: number) => {
+    const clamped = Math.max(
+      INSPECTOR_WIDTH_MIN,
+      Math.min(INSPECTOR_WIDTH_MAX, Math.round(nextWidth))
+    );
+    setInspectorWidth(clamped);
+    try {
+      window.localStorage.setItem(INSPECTOR_WIDTH_STORAGE_KEY, String(clamped));
+    } catch {
+      // Storage unavailable.
     }
-    setTerminalOpen((prev) => !prev);
-  }, [router]);
+  }, []);
   // Simplified first-run onboarding (3-step overlay): auto-shows once on
   // fresh installs (no usable provider AND no workspace root — see
   // useOnboarding for the documented signal). Any dismissal marks
@@ -398,29 +449,101 @@ function AppShell() {
   // Unified collapsible left sidebar (CFS-3, left-sidebar-spec.md):
   // 256px expanded by default at >= 1180px (persisted in nexora.sidebarExpanded),
   // 52px collapsed rail at < 1180px (expanding renders an overlay drawer).
-  const [narrowViewport, setNarrowViewport] =
-    useState<boolean>(isNarrowViewport);
+  const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
+  const narrowViewport = viewportWidth < SIDEBAR_DOCK_BREAKPOINT;
   const [sidebarExpanded, setSidebarExpanded] = useState<boolean>(() =>
     readInitialSidebarExpanded(isNarrowViewport())
   );
 
   useEffect(() => {
     const onResize = () => {
-      const nextNarrow = isNarrowViewport();
-      setNarrowViewport((prevNarrow) => {
-        if (prevNarrow !== nextNarrow && nextNarrow) {
+      const nextWidth = readViewportWidth();
+      setViewportWidth((prevWidth) => {
+        const wasNarrow = prevWidth < SIDEBAR_DOCK_BREAKPOINT;
+        const nextNarrow = nextWidth < SIDEBAR_DOCK_BREAKPOINT;
+        if (!wasNarrow && nextNarrow) {
           setSidebarExpanded(false);
         }
-        return nextNarrow;
+        return nextWidth;
       });
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  // Responsive coordination with LeftSidebar (left-sidebar-spec.md §2):
+  // - On < 1180px: opening Inspector closes Left overlay; opening Left closes Inspector overlay.
+  // - On 1180..1439px: opening Inspector auto-collapses Left Sidebar to 52px if needed so
+  //   center thread stays >= 440px (and generously wide).
+  const openInspector = useCallback(
+    (tab?: InspectorTab) => {
+      if (router.hasOverlay) {
+        router.closeAll();
+      }
+      if (tab) {
+        setInspectorTab(tab);
+      }
+      const vw = readViewportWidth();
+      if (vw < SIDEBAR_DOCK_BREAKPOINT) {
+        setSidebarExpanded(false);
+      } else if (vw < WIDE_BOTH_BREAKPOINT) {
+        setSidebarExpanded(false);
+      }
+      setInspectorOpen(true);
+    },
+    [router]
+  );
+
+  const toggleInspector = useCallback(() => {
+    if (inspectorOpen) {
+      setInspectorOpen(false);
+      return;
+    }
+    openInspector();
+  }, [inspectorOpen, openInspector]);
+
+  const toggleTerminal = useCallback(() => {
+    if (router.hasOverlay) {
+      router.closeAll();
+      openInspector("terminal");
+      return;
+    }
+    if (inspectorOpen && inspectorTab === "terminal") {
+      setInspectorOpen(false);
+      return;
+    }
+    openInspector("terminal");
+  }, [router, inspectorOpen, inspectorTab, openInspector]);
+
+  const handleOpenFile = useCallback(
+    (path: string) => {
+      setInspectorTargetFile({ path, token: Date.now() });
+      openInspector("files");
+    },
+    [openInspector]
+  );
+
+  const handleInspectSubagent = useCallback(
+    (runId: number, subagentId: string) => {
+      setSelectedSubagent({ runId, subagentId });
+      openInspector("subagents");
+    },
+    [openInspector]
+  );
+
+  const handleRunsChange = useCallback(
+    (snapshot: ConversationRunsSnapshot) => {
+      setActiveRunsSnapshot(snapshot);
+    },
+    []
+  );
+
   const toggleSidebar = useCallback(() => {
     setSidebarExpanded((prev) => {
       const next = !prev;
+      if (next && narrowViewport) {
+        setInspectorOpen(false);
+      }
       if (!narrowViewport) {
         try {
           window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
@@ -755,6 +878,30 @@ function AppShell() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [router.hasOverlay, toggleSidebar]);
 
+  // Right Overview Panel toggle (shortcut:layout.inspector — Ctrl+Alt+O) and
+  // Terminal toggle (shortcut:layout.terminal — Ctrl+`).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        document.querySelector('[role="dialog"][aria-modal="true"]') !== null
+      ) {
+        return;
+      }
+      if (matchesCombo(event, COMBO_INSPECTOR_TOGGLE)) {
+        if (router.hasOverlay) return;
+        event.preventDefault();
+        toggleInspector();
+        return;
+      }
+      if (matchesCombo(event, COMBO_TERMINAL_TOGGLE)) {
+        event.preventDefault();
+        toggleTerminal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [router.hasOverlay, toggleInspector, toggleTerminal]);
+
   // Tasks shortcut (shortcut:go.tasks — Ctrl+Shift+T): same guarded pattern
   // (opens from anywhere including typing targets — the combo inserts no
   // text — while an open dialog still owns the keyboard).
@@ -930,7 +1077,43 @@ function AppShell() {
     onOpenSettings: openDefaultSettings,
     onMessageSent: () => void reload(),
     workspace,
+    onOpenFile: handleOpenFile,
+    onInspectSubagent: handleInspectSubagent,
+    onRunsChange: handleRunsChange,
   };
+
+  const activeRuns =
+    activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
+      ? activeRunsSnapshot.runs
+      : [];
+  const activeContextRevision =
+    activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
+      ? activeRunsSnapshot.contextRevision
+      : "";
+  const activeKillSubagent =
+    activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
+      ? (runId: number, subagentId: string) => {
+          void activeRunsSnapshot.killSubagent(runId, subagentId);
+        }
+      : undefined;
+  const activeLoadRunSteps =
+    activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
+      ? (runId: number) => {
+          void activeRunsSnapshot.loadRunSteps(runId);
+        }
+      : undefined;
+
+  const leftDockedWidth =
+    !narrowViewport && sidebarExpanded
+      ? SIDEBAR_EXPANDED_WIDTH
+      : SIDEBAR_COLLAPSED_WIDTH;
+  const maxInspectorDockedWidth = Math.min(
+    INSPECTOR_WIDTH_MAX,
+    Math.max(
+      INSPECTOR_WIDTH_MIN,
+      viewportWidth - leftDockedWidth - MIN_CENTER_STAGE_PX
+    )
+  );
 
   // Live pane content, extracted so Settings/Library overlays render above
   // still-mounted panes (hidden via CSS, never unmounted) instead of
@@ -1165,8 +1348,8 @@ function AppShell() {
               onClose={tabs.close}
               splitOpen={tabs.splitId !== null}
               onToggleSplit={handleToggleSplit}
-              terminalOpen={terminalOpen}
-              onToggleTerminal={toggleTerminal}
+              inspectorOpen={inspectorOpen}
+              onToggleInspector={toggleInspector}
             />
           )}
           {showOverlays ? (
@@ -1252,15 +1435,40 @@ function AppShell() {
           ) : (
             conversationContent
           )}
-          {!showOverlays && (
-            <TerminalDrawer
-              open={terminalOpen}
-              onClose={() => setTerminalOpen(false)}
-              selectedProvider={providers.selectedProvider}
-              selectedModel={providers.selectedModel}
-            />
-          )}
         </div>
+        {!showOverlays && (
+          <RightOverviewPanel
+            open={inspectorOpen}
+            activeTab={inspectorTab}
+            onTabChange={setInspectorTab}
+            onClose={() => setInspectorOpen(false)}
+            overlay={narrowViewport}
+            width={inspectorWidth}
+            onWidthChange={handleInspectorWidthChange}
+            maxDockedWidth={maxInspectorDockedWidth}
+            conversationId={tabs.activeId}
+            runs={activeRuns}
+            selectedSubagent={selectedSubagent}
+            onSelectSubagent={setSelectedSubagent}
+            onKillSubagent={activeKillSubagent}
+            onLoadRunSteps={activeLoadRunSteps}
+            targetFile={inspectorTargetFile}
+            onOpenFile={handleOpenFile}
+            selectedProvider={providers.selectedProvider}
+            selectedModel={providers.selectedModel}
+            contextRevision={activeContextRevision}
+            onSendToAgent={
+              hasActiveConversation
+                ? (prompt: string) => {
+                    if (tabs.activeId !== null) {
+                      setDraftFor(tabs.activeId)(prompt);
+                    }
+                  }
+                : undefined
+            }
+            onOpenFullTasks={router.openTasks}
+          />
+        )}
         {exportTargetId !== null &&
           (() => {
             const target = conversations.find((c) => c.id === exportTargetId);

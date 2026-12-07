@@ -1978,4 +1978,66 @@ export const ru: Record<StringKey, string> = {
   "agent.continueHint":
     "Продолжит без повторного запуска завершённых инструментов.",
   "agent.continuedBadge": "Продолжен",
+
+  // ---- Right Overview Panel (Stage 13 UI-PR 5) -----------------------------
+  "inspector.regionAria": "Панель обзора",
+  "inspector.tabsAria": "Вкладки панели обзора",
+  "inspector.toggleLabel": "Обзор",
+  "inspector.toggleTooltip": "Переключить панель обзора (Ctrl+Alt+O)",
+  "inspector.close": "Закрыть панель обзора",
+  "inspector.resizeAria": "Изменить ширину панели обзора",
+  "inspector.tabDiff": "Изменения / Diff",
+  "inspector.tabDiffShort": "Diff",
+  "inspector.tabFiles": "Файлы",
+  "inspector.tabFilesShort": "Файлы",
+  "inspector.tabTerminal": "Терминал",
+  "inspector.tabTerminalShort": "Терминал",
+  "inspector.tabSubagents": "Субагенты",
+  "inspector.tabSubagentsShort": "Субагенты",
+  "inspector.tabTasks": "Фоновые задачи",
+  "inspector.tabTasksShort": "Задачи",
+  "inspector.tabContext": "Контекст",
+  "inspector.tabContextShort": "Контекст",
+
+  "inspector.filesFilterPh": "Фильтр или путь к файлу…",
+  "inspector.filesFilterAria": "Фильтр или открытие файла рабочей папки",
+  "inspector.filesOpenPath": "Открыть",
+  "inspector.filesRefresh": "Обновить",
+  "inspector.filesListAria": "Файлы рабочей папки",
+  "inspector.filesEmpty": "Файлы рабочей папки пока не обнаружены.",
+  "inspector.filesNoMatch": "Нет файлов по этому фильтру.",
+  "inspector.filesNoConversation":
+    "Откройте или начните разговор, чтобы просматривать файлы.",
+  "inspector.filesSelectHint": "Выберите файл выше для просмотра содержимого.",
+  "inspector.filesTruncated":
+    "Предпросмотр ограничен лимитом безопасности рабочей папки.",
+  "inspector.filesLineRange": "Стр. {start}–{end}",
+  "inspector.filesLineSingle": "Стр. {start}",
+  "inspector.filesLoading": "Загрузка файла…",
+
+  "inspector.subagentsActive": "Активные ({n})",
+  "inspector.subagentsCompleted": "Завершённые ({n})",
+  "inspector.subagentsEmpty": "В этом разговоре ещё не запускались субагенты.",
+  "inspector.subagentsBack": "Назад",
+  "inspector.subagentsPromptHeading": "Переданный промпт",
+  "inspector.subagentsPromptUnavailable":
+    "Исходный промпт для этого субагента недоступен.",
+  "inspector.subagentsStepsHeading": "Шаги ({n})",
+  "inspector.subagentsChangedFilesHeading": "Изменённые файлы ({n})",
+  "inspector.subagentsWorktreeBadge": "Worktree",
+  "inspector.subagentsPatchApplied": "Патч применён",
+  "inspector.subagentsPatchConflict": "Конфликт патча",
+  "inspector.subagentsTurns": "{taken}/{max} ходов",
+
+  "inspector.tasksActive": "Активные ({n})",
+  "inspector.tasksRecent": "Недавние ({n})",
+  "inspector.tasksEmpty": "Нет активных или недавних фоновых задач.",
+  "inspector.tasksRunningCommand": "Выполняется команда",
+  "inspector.tasksManage": "Все задачи",
+  "inspector.tasksElapsed": "Прошло {time}",
+
+  "inspector.contextNoConversation":
+    "Откройте или начните разговор, чтобы посмотреть контекст.",
+  "inspector.contextCompactNow": "Сжать сейчас",
+  "inspector.contextLoading": "Загрузка данных контекста…",
 };

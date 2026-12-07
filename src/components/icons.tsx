@@ -29,6 +29,7 @@ import {
   Archive,
   ArrowCounterClockwise,
   ArrowDown,
+  ArrowLeft,
   ArrowsClockwise,
   ArrowUp,
   BookOpen,
@@ -46,6 +47,7 @@ import {
   FolderSimple,
   GearSix,
   GitBranch,
+  GitDiff,
   Globe,
   Hand,
   ListChecks,
@@ -61,6 +63,7 @@ import {
   SidebarSimple,
   SlidersHorizontal,
   Square,
+  SquareHalf,
   Stack,
   Tag,
   Terminal,
@@ -172,6 +175,9 @@ export const RetryIcon = uiIcon(ArrowsClockwise, "RetryIcon");
 export const ChevronUpIcon = uiIcon(CaretUp, "ChevronUpIcon");
 export const GlobeIcon = uiIcon(Globe, "GlobeIcon");
 export const RobotIcon = uiIcon(Robot, "RobotIcon");
+export const ArrowLeftIcon = uiIcon(ArrowLeft, "ArrowLeftIcon");
+export const DiffIcon = uiIcon(GitDiff, "DiffIcon");
+export const InspectorIcon = uiIcon(SquareHalf, "InspectorIcon");
 
 /* ================================================================== */
 /* custom, not from the library                                       */

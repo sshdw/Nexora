@@ -49,7 +49,7 @@ import {
   type PromptContextView,
 } from "../lib/tauri";
 import type { AutonomyStore } from "../lib/useAutonomy";
-import { useAgentRun } from "../lib/useAgentRun";
+import { useAgentRun, type AgentRunView } from "../lib/useAgentRun";
 import { useAttachments } from "../lib/useAttachments";
 import { useComposerContext, type ComposerPromptDraftStore } from "../lib/useComposerContext";
 import { useConversation } from "../lib/useConversation";
@@ -73,6 +73,14 @@ import { ArrowDownIcon, CheckIcon, CopyIcon, RetryIcon } from "./icons";
 import LoadingIndicator from "./LoadingIndicator";
 
 const AT_BOTTOM_THRESHOLD_PX = 48;
+
+export interface ConversationRunsSnapshot {
+  conversationId: number;
+  runs: AgentRunView[];
+  contextRevision: string;
+  killSubagent: (runId: number, subagentId: string) => Promise<void>;
+  loadRunSteps: (runId: number) => Promise<void>;
+}
 
 export interface ConversationViewProps {
   conversationId: number;
@@ -126,6 +134,8 @@ export interface ConversationViewProps {
   onOpenFile?: (path: string) => void;
   /** Optional handler when clicking a compact subagent row in AgentRunSteps (UI-PR 5). */
   onInspectSubagent?: (runId: number, subagentId: string) => void;
+  /** Live run snapshot reported for the active conversation to feed RightOverviewPanel (UI-PR 5). */
+  onRunsChange?: (snapshot: ConversationRunsSnapshot) => void;
   /** Whether this pane is the primary/active pane (used to scope Ctrl+F in Split view). */
   isActive?: boolean;
 }
@@ -156,6 +166,7 @@ export default function ConversationView({
   onInitialPromptConsumed,
   onOpenFile,
   onInspectSubagent,
+  onRunsChange,
   isActive = true,
 }: ConversationViewProps) {
   const { t } = useStrings();
@@ -1122,6 +1133,25 @@ export default function ConversationView({
   const emptyStage = !loading && threadItems.length === 0;
 
   const findContentVersion = `${contextRevision}:${streamingText?.length ?? 0}:${activeRun?.streaming_text?.length ?? 0}`;
+
+  useEffect(() => {
+    if (!isActive || !onRunsChange) return;
+    onRunsChange({
+      conversationId,
+      runs,
+      contextRevision,
+      killSubagent,
+      loadRunSteps,
+    });
+  }, [
+    isActive,
+    onRunsChange,
+    conversationId,
+    runs,
+    contextRevision,
+    killSubagent,
+    loadRunSteps,
+  ]);
 
   return (
     <div

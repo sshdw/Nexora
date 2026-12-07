@@ -3,7 +3,7 @@
 //! Renders open session tabs with `0ms` instant switching, `2px` bottom
 //! `--tick` on the active tab, live lifecycle indicators (running monochrome
 //! `Spinner`, pending approval `--state-warn` dot, completed unread dot on
-//! background tabs), and aligned trailing `[Split]` + `[Terminal]` controls.
+//! background tabs), and aligned trailing `[Split]` + `[Overview]` controls.
 //! Uses custom Portal `<Tooltip>` (zero native HTML `title=` tooltips).
 
 import { useEffect, useRef } from "react";
@@ -14,7 +14,7 @@ import Button from "./Button";
 import IconButton from "./IconButton";
 import Tooltip from "./Tooltip";
 import { Spinner } from "./ui/spinner";
-import { CloseIcon, TerminalIcon } from "./icons";
+import { CloseIcon, InspectorIcon } from "./icons";
 
 export interface TabEntry {
   id: number;
@@ -32,8 +32,8 @@ export interface ConversationTabsProps {
   onClose: (id: number) => void;
   splitOpen: boolean;
   onToggleSplit: () => void;
-  terminalOpen?: boolean;
-  onToggleTerminal?: () => void;
+  inspectorOpen?: boolean;
+  onToggleInspector?: () => void;
 }
 
 export default function ConversationTabs({
@@ -44,8 +44,8 @@ export default function ConversationTabs({
   onClose,
   splitOpen,
   onToggleSplit,
-  terminalOpen = false,
-  onToggleTerminal,
+  inspectorOpen = false,
+  onToggleInspector,
 }: ConversationTabsProps) {
   const { t } = useStrings();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -194,16 +194,21 @@ export default function ConversationTabs({
             {splitOpen ? t("app.splitClose") : t("app.split")}
           </Button>
         </Tooltip>
-        {onToggleTerminal && (
-          <Tooltip label={t("term.title")} portal side="bottom">
+        {onToggleInspector && (
+          <Tooltip
+            label={t("inspector.toggleTooltip")}
+            portal
+            side="bottom"
+            align="end"
+          >
             <Button
               variant="quiet"
               size="sm"
-              onClick={onToggleTerminal}
-              aria-pressed={terminalOpen}
+              onClick={onToggleInspector}
+              aria-pressed={inspectorOpen}
             >
-              <TerminalIcon size={16} />
-              {t("term.toggleLabel")}
+              <InspectorIcon size={16} />
+              {t("inspector.toggleLabel")}
             </Button>
           </Tooltip>
         )}

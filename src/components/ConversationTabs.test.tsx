@@ -331,16 +331,16 @@ describe("tab strip grammar (MAP row 4)", () => {
     ).not.toBeNull();
   });
 
-  it("aligns Split and Terminal controls in the trailing action group without native title", () => {
-    const onToggleTerminal = vi.fn();
-    tabStrip({ onToggleTerminal, terminalOpen: true });
+  it("aligns Split and Overview controls in the trailing action group without native title", () => {
+    const onToggleInspector = vi.fn();
+    tabStrip({ onToggleInspector, inspectorOpen: true });
     const splitBtn = screen.getByRole("button", { name: "Split" });
-    const termBtn = screen.getByRole("button", { name: "Terminal" });
+    const overviewBtn = screen.getByRole("button", { name: "Overview" });
     expect(splitBtn).not.toHaveAttribute("title");
-    expect(termBtn).not.toHaveAttribute("title");
-    expect(termBtn).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(termBtn);
-    expect(onToggleTerminal).toHaveBeenCalledTimes(1);
+    expect(overviewBtn).not.toHaveAttribute("title");
+    expect(overviewBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(overviewBtn);
+    expect(onToggleInspector).toHaveBeenCalledTimes(1);
   });
 });
 

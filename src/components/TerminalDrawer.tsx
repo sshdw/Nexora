@@ -15,6 +15,7 @@ import {
   type TerminalPtyOutputEvent,
 } from "../lib/tauri";
 import { useStrings } from "../lib/useLocale";
+import { useReducedMotion } from "../lib/useReducedMotion";
 import Button from "./Button";
 import IconButton from "./IconButton";
 import { CloseIcon, TerminalIcon } from "./icons";
@@ -22,6 +23,10 @@ import { CloseIcon, TerminalIcon } from "./icons";
 export interface TerminalDrawerProps {
   open: boolean;
   onClose: () => void;
+  /** When true, renders full-height inside RightOverviewPanel without a close button. */
+  embedded?: boolean;
+  /** When embedded inside a tab bar, indicates whether this tab is currently visible. */
+  active?: boolean;
   selectedProvider?: string | null;
   selectedModel?: string | null;
 }
@@ -33,6 +38,7 @@ const MIN_SYNC_ROWS = 4;
 const TERMINAL_FONT_FAMILY =
   '"Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Segoe UI Mono", Consolas, monospace';
 const TERMINAL_FONT_SIZE = 13;
+const TERMINAL_LINE_HEIGHT = 1.2;
 
 function readCssVar(
   style: CSSStyleDeclaration,
@@ -46,35 +52,42 @@ function readTerminalTheme(): ITheme {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return {};
   }
-  const style = window.getComputedStyle(document.documentElement);
-  const bg = readCssVar(style, "--color-surface-container-lowest");
-  const fg = readCssVar(style, "--color-on-surface");
-  const muted = readCssVar(style, "--color-on-surface-variant");
-  const tertiary = readCssVar(style, "--color-on-surface-tertiary");
-  const faint = readCssVar(style, "--color-on-surface-faint");
+  const root = document.documentElement;
+  const isLight = root.getAttribute("data-theme") === "light";
+  const style = window.getComputedStyle(root);
+  const bg =
+    readCssVar(style, "--bg-canvas") ??
+    readCssVar(style, "--color-surface-container-lowest");
+  const fg =
+    readCssVar(style, "--foreground") ??
+    readCssVar(style, "--color-on-surface");
+  const muted =
+    readCssVar(style, "--muted-foreground") ??
+    readCssVar(style, "--color-on-surface-variant");
+  const tertiary =
+    readCssVar(style, "--text-3") ??
+    readCssVar(style, "--color-on-surface-tertiary");
   const selection = readCssVar(style, "--state-selected");
   const scrollThumb = readCssVar(style, "--scrollbar-thumb");
   const scrollThumbHover = readCssVar(style, "--scrollbar-thumb-hover");
-  const err = readCssVar(style, "--color-error");
-  const ok = readCssVar(style, "--color-success");
+  const err =
+    readCssVar(style, "--state-err") ?? readCssVar(style, "--color-error");
+  const ok =
+    readCssVar(style, "--state-ok") ?? readCssVar(style, "--color-success");
 
-  const theme: ITheme = {};
-  if (bg) {
-    theme.background = bg;
-    theme.cursorAccent = bg;
-    theme.black = bg;
-  } else {
-    theme.cursorAccent = "#09090b";
-  }
-  if (fg) {
-    theme.foreground = fg;
-    theme.cursor = fg;
-    theme.white = fg;
-    theme.brightWhite = fg;
-  } else {
-    theme.cursor = "#f4f4f5";
-  }
-  if (faint) theme.brightBlack = faint;
+  const fallbackBg = isLight ? "#FFFFFF" : "#0E0E11";
+  const fallbackFg = isLight ? "#18181B" : "#EDEAE7";
+
+  const theme: ITheme = {
+    background: bg ?? fallbackBg,
+    foreground: fg ?? fallbackFg,
+    cursor: fg ?? fallbackFg,
+    cursorAccent: bg ?? fallbackBg,
+    black: bg ?? fallbackBg,
+    white: fg ?? fallbackFg,
+    brightWhite: fg ?? fallbackFg,
+  };
+  if (tertiary) theme.brightBlack = tertiary;
   if (err) {
     theme.red = err;
     theme.brightRed = err;
@@ -104,15 +117,16 @@ function readTerminalTheme(): ITheme {
   return theme;
 }
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-export default function TerminalDrawer({ open, onClose }: TerminalDrawerProps) {
+export default function TerminalDrawer({
+  open,
+  onClose,
+  embedded = false,
+  active = true,
+}: TerminalDrawerProps) {
   const { t } = useStrings();
+  const reducedMotion = useReducedMotion();
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   const [sessionInfo, setSessionInfo] = useState<PtySessionInfo | null>(null);
   const [starting, setStarting] = useState(false);
   const [exitedCode, setExitedCode] = useState<number | null | undefined>(
@@ -251,9 +265,12 @@ export default function TerminalDrawer({ open, onClose }: TerminalDrawerProps) {
     const term = new Terminal({
       fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: TERMINAL_FONT_SIZE,
+      lineHeight: TERMINAL_LINE_HEIGHT,
       cursorStyle: "block",
+      cursorWidth: 2,
       cursorInactiveStyle: "outline",
-      cursorBlink: !prefersReducedMotion(),
+      cursorBlink: !reducedMotionRef.current,
+      customGlyphs: true,
       convertEol: false,
       scrollback: 5000,
       theme: readTerminalTheme(),
@@ -263,6 +280,24 @@ export default function TerminalDrawer({ open, onClose }: TerminalDrawerProps) {
     term.open(container);
     termRef.current = term;
     fitAddonRef.current = fitAddon;
+
+    // Re-measure character cells once bundled monospace webfonts settle (#32)
+    // so Unicode box-drawing glyphs in full-screen TUIs align cleanly.
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (disposedRef.current || termRef.current !== term) return;
+        term.clearTextureAtlas?.();
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            if (!disposedRef.current) {
+              syncPtySize(true);
+            }
+          });
+        } else {
+          syncPtySize(true);
+        }
+      });
+    }
 
     const dataDisposable = term.onData((data) => {
       const sid = sessionIdRef.current;
@@ -372,6 +407,30 @@ export default function TerminalDrawer({ open, onClose }: TerminalDrawerProps) {
     };
   }, [open, startSession, syncPtySize]);
 
+  // Live reactive reduced-motion sync for cursor blinking (#32).
+  useEffect(() => {
+    if (termRef.current) {
+      termRef.current.options.cursorBlink = !reducedMotion;
+    }
+  }, [reducedMotion]);
+
+  // When embedded inside RightOverviewPanel, re-fit & focus on returning to tab.
+  useEffect(() => {
+    if (!open || !active || !termRef.current) return;
+    if (typeof requestAnimationFrame === "function") {
+      const id = requestAnimationFrame(() => {
+        if (!disposedRef.current) {
+          syncPtySize(true);
+          termRef.current?.focus();
+        }
+      });
+      return () => cancelAnimationFrame(id);
+    }
+    syncPtySize(true);
+    termRef.current.focus();
+    return undefined;
+  }, [open, active, syncPtySize]);
+
   const handleClear = useCallback(() => {
     termRef.current?.clear();
     termRef.current?.focus();
@@ -398,18 +457,20 @@ export default function TerminalDrawer({ open, onClose }: TerminalDrawerProps) {
       : null;
 
   return (
-    <section className="nex-terminal-drawer" aria-label={t("term.title")}>
+    <section
+      className={"nex-terminal-drawer" + (embedded ? " is-embedded" : "")}
+      aria-label={t("term.title")}
+    >
       <header className="nex-terminal-drawer-header">
         <div className="nex-terminal-drawer-title">
-          <TerminalIcon size={16} />
-          <span>{t("term.title")}</span>
+          {!embedded && (
+            <>
+              <TerminalIcon size={16} />
+              <span>{t("term.title")}</span>
+            </>
+          )}
           {metaLabel && (
-            <span
-              className="nex-terminal-drawer-meta"
-              title={sessionInfo?.cwd ?? undefined}
-            >
-              {metaLabel}
-            </span>
+            <span className="nex-terminal-drawer-meta">{metaLabel}</span>
           )}
           {exitedLabel && (
             <span className="nex-terminal-drawer-status is-exited" role="status">
@@ -435,9 +496,11 @@ export default function TerminalDrawer({ open, onClose }: TerminalDrawerProps) {
           >
             {t("term.restart")}
           </Button>
-          <IconButton size="sm" label={t("term.close")} onClick={onClose}>
-            <CloseIcon size={16} />
-          </IconButton>
+          {!embedded && (
+            <IconButton size="sm" label={t("term.close")} onClick={onClose}>
+              <CloseIcon size={16} />
+            </IconButton>
+          )}
         </div>
       </header>
 

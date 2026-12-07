@@ -109,6 +109,8 @@ function shortHash(hash: string): string {
 
 export interface VersionControlPanelProps {
   onClose: () => void;
+  /** When true, embeds cleanly inside RightOverviewPanel without a Back button. */
+  embedded?: boolean;
   /** Palette-raised action (refresh / focus-commit). The token identifies
    * the request so a re-render never replays it; mount already loads, so
    * refresh is an idempotent re-read that also keeps the selection. */
@@ -120,6 +122,7 @@ export interface VersionControlPanelProps {
 
 export default function VersionControlPanel({
   onClose,
+  embedded = false,
   request = null,
   onSendToAgent,
 }: VersionControlPanelProps) {
@@ -223,7 +226,11 @@ export default function VersionControlPanel({
   };
 
   return (
-    <div className="nex-vcs" role="group" aria-label={t("vcs.group")}>
+    <div
+      className={"nex-vcs" + (embedded ? " is-embedded" : "")}
+      role="group"
+      aria-label={t("vcs.group")}
+    >
       <header className="nex-vcs-header">
         <div className="nex-vcs-heading">
           <h2 className="nex-vcs-title">{t("vcs.title")}</h2>
@@ -238,9 +245,11 @@ export default function VersionControlPanel({
           <Button variant="quiet" onClick={vcs.refresh} disabled={loading}>
             {loading ? t("vcs.refreshing") : t("vcs.refresh")}
           </Button>
-          <Button variant="quiet" onClick={onClose}>
-            {t("common.backToConversations")}
-          </Button>
+          {!embedded && (
+            <Button variant="quiet" onClick={onClose}>
+              {t("common.backToConversations")}
+            </Button>
+          )}
         </div>
       </header>
 

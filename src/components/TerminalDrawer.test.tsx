@@ -115,6 +115,7 @@ vi.mock("@xterm/xterm", () => {
     reset = vi.fn();
     focus = vi.fn();
     dispose = vi.fn();
+    clearTextureAtlas = vi.fn();
     onData = vi.fn((cb: (data: string) => void) => {
       this.dataHandlers.push(cb);
       return {
@@ -234,6 +235,7 @@ describe("TerminalDrawer (interactive PTY)", () => {
     expect(term.options.fontSize).toBe(13);
     expect(term.options.cursorStyle).toBe("block");
     expect(term.options.cursorInactiveStyle).toBe("outline");
+    expect(term.options.customGlyphs).toBe(true);
     expect((term.options.theme as { cursor?: string } | undefined)?.cursor).toBeTruthy();
 
     // Streams matching session output and ignores foreign sessions.
@@ -388,5 +390,46 @@ describe("TerminalDrawer (interactive PTY)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "the interactive terminal session could not be started"
     );
+  });
+
+  it("disables cursorBlink when prefers-reduced-motion is active and supports embedded inspector mode", async () => {
+    const realMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_pty_spawn") {
+        return {
+          session_id: "pty-embedded",
+          shell_name: "pwsh",
+          cwd: "D:\\projects\\nx",
+        };
+      }
+      return null;
+    });
+
+    try {
+      renderDrawer({ embedded: true, active: true });
+      await waitFor(() =>
+        expect(mockInvoke).toHaveBeenCalledWith("terminal_pty_spawn", {
+          cols: 80,
+          rows: 24,
+        })
+      );
+      expect(xtermInstances[0]!.options.cursorBlink).toBe(false);
+      expect(xtermInstances[0]!.options.customGlyphs).toBe(true);
+      expect(
+        screen.queryByRole("button", { name: "Close terminal" })
+      ).toBeNull();
+    } finally {
+      window.matchMedia = realMatchMedia;
+    }
   });
 });

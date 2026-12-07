@@ -36,6 +36,7 @@
 @import "./styles/importExport.css" layer(base);
 @import "./styles/tabs.css" layer(base);
 @import "./styles/dockPanels.css" layer(base);
+@import "./styles/overviewPanel.css" layer(base);
 @import "./styles/versionControl.css" layer(base);
 @import "./styles/terminal.css" layer(base);
 @import "./styles/activityHealth.css" layer(base);

@@ -190,7 +190,18 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
         case "list_run_questions":
         case "list_work_queue":
         case "list_prompt_skills":
+        case "git_branches":
+        case "git_stash_list":
           return [];
+        case "git_info":
+          return {
+            branch: "main",
+            files: [],
+            files_overflow: 0,
+            commits: [],
+            conflicts: [],
+            merge_in_progress: false,
+          };
         case "preview_prompt_context": {
           if ((args?.selector as ContextSelector).kind === "diff") {
             return {
@@ -1104,5 +1115,64 @@ describe("App — Stage5 PR5A shell integration", () => {
     expect(
       mockInvoke.mock.calls.filter(([cmd]) => cmd === "create_conversation")
     ).toHaveLength(1);
+  });
+
+  it("toggles RightOverviewPanel via Overview button / Ctrl+Alt+O and coordinates with LeftSidebar across breakpoints", async () => {
+    const prevWidth = window.innerWidth;
+    window.localStorage.removeItem("nexora.sidebarExpanded");
+    window.localStorage.removeItem("nexora.inspectorWidth");
+
+    // 1. Medium-wide (1280px): opening Inspector auto-collapses Left Sidebar to 52px.
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 1280,
+    });
+    try {
+      const view = render(<App />);
+      await screen.findByRole("textbox", { name: "Message" });
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "expanded");
+
+      const overviewBtn = screen.getByRole("button", { name: "Overview" });
+      fireEvent.click(overviewBtn);
+
+      const panel = await screen.findByLabelText("Overview panel");
+      expect(panel).toHaveAttribute("data-mode", "docked");
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "collapsed");
+
+      // Ctrl+Alt+O closes the inspector.
+      fireEvent.keyDown(window, { key: "o", ctrlKey: true, altKey: true });
+      expect(screen.queryByLabelText("Overview panel")).toBeNull();
+      view.unmount();
+
+      // 2. Narrow (< 1180px): opening Inspector renders overlay drawer and closes Left overlay.
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 960,
+      });
+      render(<App />);
+      await screen.findByRole("textbox", { name: "Message" });
+      fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "overlay");
+
+      fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+      const overlayPanel = await screen.findByLabelText("Overview panel");
+      expect(overlayPanel).toHaveAttribute("data-mode", "overlay");
+      expect(
+        screen.getByRole("complementary", { name: "Dock" })
+      ).toHaveAttribute("data-sidebar-state", "collapsed");
+    } finally {
+      window.localStorage.removeItem("nexora.sidebarExpanded");
+      window.localStorage.removeItem("nexora.inspectorWidth");
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: prevWidth,
+      });
+    }
   });
 });
