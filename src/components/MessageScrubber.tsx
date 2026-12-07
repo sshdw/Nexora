@@ -224,13 +224,12 @@ function MessageScrubber({
                 current: previewTick.turnIndex,
                 total: previewTick.totalTurns,
               })}
-              {" · "}
-              <time
-                dateTime={new Date(previewTick.createdAt * 1000).toISOString()}
-              >
-                {formatClockTime(previewTick.createdAt)}
-              </time>
             </span>
+            <time
+              dateTime={new Date(previewTick.createdAt * 1000).toISOString()}
+            >
+              {formatClockTime(previewTick.createdAt)}
+            </time>
           </div>
         </div>
       )}

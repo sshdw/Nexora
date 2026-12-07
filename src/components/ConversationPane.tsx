@@ -137,6 +137,7 @@ export default function ConversationPane({
           <ConversationView
             key={conversation.id}
             conversationId={conversation.id}
+            isActive={!secondary}
             selectedProvider={selectedProvider}
             selectedModel={selectedModel}
             models={models}

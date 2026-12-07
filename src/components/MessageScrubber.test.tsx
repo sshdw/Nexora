@@ -88,7 +88,8 @@ describe("MessageScrubber (CFS-2, #14)", () => {
     const preview = screen.getByRole("tooltip");
     expect(preview).toHaveTextContent("User prompt number 5");
     expect(preview).toHaveTextContent("Assistant answer summary 5");
-    expect(preview).toHaveTextContent(/5 of 8 · \d{2}:\d{2}/);
+    expect(preview).toHaveTextContent("5 of 8");
+    expect(preview).toHaveTextContent(/\d{2}:\d{2}/);
 
     fireEvent.click(tick5);
     expect(onJumpToMessage).toHaveBeenCalledWith(9);
@@ -115,6 +116,8 @@ describe("MessageScrubber (CFS-2, #14)", () => {
       name: "Перейти к сообщению 2 из 4",
     });
     fireEvent.focus(tick2);
-    expect(screen.getByRole("tooltip")).toHaveTextContent(/2 из 4 · \d{2}:\d{2}/);
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("2 из 4");
+    expect(tooltip).toHaveTextContent(/\d{2}:\d{2}/);
   });
 });

@@ -14,6 +14,7 @@ import { ChevronDownIcon, ChevronUpIcon, CloseIcon, SearchIcon } from "./icons";
 
 const HIGHLIGHT_ALL = "nex-thread-find";
 const HIGHLIGHT_ACTIVE = "nex-thread-find-active";
+let activeHighlightOwner: symbol | null = null;
 
 interface HighlightRegistryLike {
   set: (name: string, highlight: unknown) => void;
@@ -98,6 +99,10 @@ export default function ThreadFindBar({
   const reducedMotion = useReducedMotion();
   const inputRef = useRef<HTMLInputElement>(null);
   const rangesRef = useRef<Range[]>([]);
+  const ownerIdRef = useRef<symbol | null>(null);
+  if (ownerIdRef.current === null) {
+    ownerIdRef.current = Symbol("nex-thread-find");
+  }
   const [query, setQuery] = useState("");
   const [matchCount, setMatchCount] = useState(0);
   const [activeIdx, setActiveIdx] = useState(-1);
@@ -116,7 +121,10 @@ export default function ThreadFindBar({
       const registry = getCssHighlights();
       if (registry) {
         if (ranges.length === 0) {
-          clearThreadHighlights();
+          if (activeHighlightOwner === ownerIdRef.current) {
+            clearThreadHighlights();
+            activeHighlightOwner = null;
+          }
         } else {
           const all = createHighlight(ranges);
           if (all) registry.set(HIGHLIGHT_ALL, all);
@@ -127,6 +135,7 @@ export default function ThreadFindBar({
           } else {
             registry.delete(HIGHLIGHT_ACTIVE);
           }
+          activeHighlightOwner = ownerIdRef.current;
         }
       }
       if (shouldScroll && index >= 0 && ranges[index]) {
@@ -147,7 +156,10 @@ export default function ThreadFindBar({
       rangesRef.current = [];
       setMatchCount(0);
       setActiveIdx(-1);
-      clearThreadHighlights();
+      if (activeHighlightOwner === ownerIdRef.current) {
+        clearThreadHighlights();
+        activeHighlightOwner = null;
+      }
       return;
     }
     const root = containerRef.current;
@@ -155,7 +167,10 @@ export default function ThreadFindBar({
       rangesRef.current = [];
       setMatchCount(0);
       setActiveIdx(-1);
-      clearThreadHighlights();
+      if (activeHighlightOwner === ownerIdRef.current) {
+        clearThreadHighlights();
+        activeHighlightOwner = null;
+      }
       return;
     }
     const ranges = collectMatches(root, query);
@@ -167,8 +182,12 @@ export default function ThreadFindBar({
   }, [open, query, contentVersion, containerRef, paintHighlights]);
 
   useEffect(() => {
+    const ownerId = ownerIdRef.current;
     return () => {
-      clearThreadHighlights();
+      if (activeHighlightOwner === ownerId) {
+        clearThreadHighlights();
+        activeHighlightOwner = null;
+      }
     };
   }, []);
 
@@ -212,7 +231,8 @@ export default function ThreadFindBar({
       <SearchIcon size={16} className="nex-find-icon" />
       <input
         ref={inputRef}
-        type="search"
+        type="text"
+        role="searchbox"
         className="nex-find-input"
         aria-label={t("conv.findAria")}
         placeholder={t("conv.findPlaceholder")}

@@ -126,6 +126,8 @@ export interface ConversationViewProps {
   onOpenFile?: (path: string) => void;
   /** Optional handler when clicking a compact subagent row in AgentRunSteps (UI-PR 5). */
   onInspectSubagent?: (runId: number, subagentId: string) => void;
+  /** Whether this pane is the primary/active pane (used to scope Ctrl+F in Split view). */
+  isActive?: boolean;
 }
 
 export default function ConversationView({
@@ -154,6 +156,7 @@ export default function ConversationView({
   onInitialPromptConsumed,
   onOpenFile,
   onInspectSubagent,
+  isActive = true,
 }: ConversationViewProps) {
   const { t } = useStrings();
   const reducedMotion = useReducedMotion();
@@ -222,6 +225,7 @@ export default function ConversationView({
   const [compactBusy, setCompactBusy] = useState<boolean>(false);
   const [manualCompactVersion, setManualCompactVersion] = useState<number>(0);
   const [compactNotice, setCompactNotice] = useState<string | null>(null);
+  const paneRootRef = useRef<HTMLDivElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const chatDraftRef = useRef<{ conversationId: number; draft: string } | null>(
     null
@@ -427,8 +431,24 @@ export default function ConversationView({
         !event.shiftKey &&
         event.key.toLowerCase() === "f"
       ) {
+        const root = paneRootRef.current;
+        if (!root || root.closest('[aria-hidden="true"], .nex-main-hidden')) {
+          return;
+        }
         if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
           return;
+        }
+        const activeEl = document.activeElement;
+        const focusInsideThisPane =
+          activeEl instanceof Node && root.contains(activeEl);
+        if (!focusInsideThisPane) {
+          const focusInsideOtherPane =
+            activeEl instanceof Element &&
+            activeEl.closest(".nex-main-conversation") !== null;
+          if (focusInsideOtherPane || !isActive) {
+            setFindOpen(false);
+            return;
+          }
         }
         event.preventDefault();
         setFindOpen(true);
@@ -436,7 +456,7 @@ export default function ConversationView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [isActive]);
 
   const scrubberTurns = useMemo(
     () => buildScrubberTurns(messages),
@@ -818,15 +838,18 @@ export default function ConversationView({
       content: string,
       useAgentMode: boolean,
       usePlanMode: boolean,
-      overrideAttachmentIds?: number[]
+      overrideAttachmentIds?: number[],
+      options?: { preserveDraft?: boolean }
     ) => {
       if (!content || !selectedProvider || !selectedModel) return;
       shouldAutoScrollRef.current = true;
       setShowScrollDown(false);
+      const preserveDraft = options?.preserveDraft === true;
       const attachmentIds =
         overrideAttachmentIds ?? attachments.map((attachment) => attachment.id);
+      const references = preserveDraft ? undefined : promptContext.references;
       const hasAutomaticSkills = Boolean(
-        promptContext.references?.automatic_skills?.length
+        references?.automatic_skills?.length
       );
       // Agent path: opt-in streaming via start_agent_run (DP-3, DP-4).
       if (useAgentMode) {
@@ -842,10 +865,12 @@ export default function ConversationView({
             effectiveEffort,
             useAgentMode && usePlanMode,
             attachmentIds,
-            ...(promptContext.references ? [promptContext.references] : [])
+            ...(references ? [references] : [])
           );
-          clearAcceptedDraft(submittedDraft);
-          promptContext.consumeSelection();
+          if (!preserveDraft) {
+            clearAcceptedDraft(submittedDraft);
+            promptContext.consumeSelection();
+          }
           // User message persisted before spawn; refresh both histories.
           await Promise.all([refreshAttachments(), reloadAgent()]);
           onMessageSent?.();
@@ -869,13 +894,13 @@ export default function ConversationView({
         selectedModel,
         attachmentIds,
         effectiveEffort,
-        ...(promptContext.references ? [promptContext.references] : [])
+        ...(references ? [references] : [])
       );
       // Admission can reject before the user message is persisted. Keep the
       // draft for every failure, including provider requests. On success the
       // tab owns draft reconciliation even if this pane has unmounted.
       // History remains exclusively backend-owned (DATABASE.md §7.2).
-      if (failure === null) {
+      if (failure === null && !preserveDraft) {
         clearAcceptedDraft(submittedDraft);
         promptContext.consumeSelection();
       }
@@ -1073,7 +1098,9 @@ export default function ConversationView({
       if (!ready || sending || agentBusy || hasActiveRun) return;
       const prompt = retryPromptByAssistantId.get(assistantMessageId);
       if (!prompt) return;
-      void submitContent(prompt, agentMode, planMode, []);
+      void submitContent(prompt, agentMode, planMode, [], {
+        preserveDraft: true,
+      });
     },
     [
       agentBusy,
@@ -1094,13 +1121,18 @@ export default function ConversationView({
   // another field is never robbed.
   const emptyStage = !loading && threadItems.length === 0;
 
+  const findContentVersion = `${contextRevision}:${streamingText?.length ?? 0}:${activeRun?.streaming_text?.length ?? 0}`;
+
   return (
-    <div className={"nex-main-conversation" + (emptyStage ? " is-empty" : "")}>
+    <div
+      ref={paneRootRef}
+      className={"nex-main-conversation" + (emptyStage ? " is-empty" : "")}
+    >
       <ThreadFindBar
         open={findOpen}
         containerRef={threadRef}
         onClose={() => setFindOpen(false)}
-        contentVersion={contextRevision}
+        contentVersion={findContentVersion}
       />
       <div
         className="nex-thread"
