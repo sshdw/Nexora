@@ -199,11 +199,18 @@
    ============================================================ */
 
 .nex-main-conversation {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-canvas);
+}
+
+.nex-scroll-to-bottom-anchor {
+  position: relative;
+  height: 0;
+  flex-shrink: 0;
 }
 
 .nex-thread {
@@ -216,31 +223,42 @@
   flex-direction: column;
   align-items: stretch;
   gap: var(--space-lg);
-  padding: var(--space-xl) var(--space-md) var(--space-md);
+  padding: var(--space-lg) var(--space-xl) var(--space-xl) var(--space-md);
 }
 
+/* Floating scroll-to-bottom FAB: positioned absolutely inside `.nex-scroll-to-bottom-anchor`
+   so toggling visibility produces zero layout shift (CLS = 0, #23). */
 .nex-scroll-to-bottom {
-  align-self: center;
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-sm);
+  transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
-  margin-top: calc(var(--space-sm) * -1);
-  margin-bottom: var(--space-xs);
-  border-radius: var(--shape-full);
-  border: 1px solid var(--color-outline-variant);
-  background: var(--color-surface-container-high);
-  color: var(--color-on-surface);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--foreground);
   box-shadow: var(--nex-sys-elevation-level1);
   cursor: pointer;
-  z-index: 5;
-  transition: background var(--nex-sys-motion-micro-duration)
-    var(--nex-sys-motion-micro-easing);
+  z-index: 15;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    transform var(--motion-duration-press) var(--ease-out),
+    opacity var(--motion-duration-micro) var(--ease-out);
 }
 
-.nex-scroll-to-bottom:hover {
-  background: var(--color-surface-container-highest);
+@media (hover: hover) and (pointer: fine) {
+  .nex-scroll-to-bottom:hover {
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-scroll-to-bottom:active {
+  transform: translateX(-50%) scale(var(--motion-scale-press));
 }
 
 .nex-scroll-to-bottom:focus-visible {
@@ -252,17 +270,246 @@
   .nex-scroll-to-bottom {
     transition: none;
   }
+  .nex-scroll-to-bottom:active {
+    transform: translateX(-50%);
+  }
+}
+
+/* ---- Ctrl+F Find-in-Thread Bar (0ms instant keyboard tool, #13) ---- */
+.nex-find-bar {
+  position: absolute;
+  top: var(--space-xs);
+  right: var(--space-2xl);
+  z-index: 20;
+  width: min(300px, calc(100% - var(--space-2xl)));
+  height: var(--control-h-tall);
+  padding: 0 var(--space-1-5) 0 var(--space-sm);
+  display: flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--nex-sys-elevation-level1);
+  color: var(--foreground);
+}
+
+.nex-find-icon {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.nex-find-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--type-size-body-small);
+  outline: none;
+}
+
+.nex-find-input::placeholder {
+  color: var(--text-3);
+}
+
+.nex-find-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.nex-find-count {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  padding-inline: var(--space-xxs);
+}
+
+.nex-find-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: var(--radius-xs);
+  color: var(--muted-foreground);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-find-btn:hover:not(:disabled) {
+    background: var(--bg-surface-2);
+    color: var(--foreground);
+  }
+}
+
+.nex-find-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+::highlight(nex-thread-find) {
+  background-color: color-mix(in oklch, var(--primary) 22%, transparent);
+  color: var(--foreground);
+}
+
+::highlight(nex-thread-find-active) {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* ---- Right-Edge Message Scrubber (CFS-2, #14) ---- */
+.nex-scrubber {
+  position: absolute;
+  right: var(--space-sm);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-height: 60%;
+}
+
+@media (max-width: 639px) {
+  .nex-scrubber {
+    display: none;
+  }
+}
+
+.nex-scrubber-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-xxs);
+  padding: var(--space-xxs) 0;
+}
+
+.nex-scrubber-tick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 20px;
+  height: 10px;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.nex-scrubber-tick:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.nex-scrubber-tick-bar {
+  display: block;
+  width: 8px;
+  height: 2px;
+  border-radius: var(--radius-full);
+  background: var(--border);
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    transform var(--motion-duration-micro) var(--ease-out);
+  transform-origin: right center;
+}
+
+.nex-scrubber-tick.is-hovered .nex-scrubber-tick-bar {
+  background: var(--muted-foreground);
+  transform: scaleX(1.4);
+}
+
+.nex-scrubber-tick.is-active .nex-scrubber-tick-bar {
+  background: var(--foreground);
+  transform: scaleX(1.75);
+}
+
+.nex-scrubber-preview {
+  position: absolute;
+  right: calc(100% + var(--space-xs));
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+  width: 260px;
+  padding: var(--space-sm);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--nex-sys-elevation-level1), var(--surface-top-highlight);
+  pointer-events: none;
+  transform-origin: right center;
+  transition:
+    opacity var(--motion-duration-micro) var(--ease-out),
+    transform var(--motion-duration-micro) var(--ease-out);
+}
+
+@starting-style {
+  .nex-scrubber-preview {
+    opacity: 0;
+    transform: translateY(-50%) scale(var(--motion-scale-popover));
+  }
+}
+
+.nex-scrubber-preview[data-instant="true"] {
+  transition: none;
+}
+
+.nex-scrubber-preview-prompt {
+  margin: 0;
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-semibold);
+  line-height: 1.35;
+  color: var(--foreground);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nex-scrubber-preview-summary {
+  margin: var(--space-xxs) 0 0;
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-regular);
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nex-scrubber-preview-meta {
+  margin-top: var(--space-1-5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  font-size: var(--type-size-label-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nex-scrubber-tick-bar {
+    transition: none;
+  }
+  .nex-scrubber-preview {
+    transition: none;
+  }
 }
 
 .nex-thread-status {
   font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
   max-width: var(--layout-measure-max);
   margin-inline: auto;
   width: 100%;
 }
 
-/* ---- Messages ---- */
+/* ---- Messages (Stage 13 UI-PR 4: right monochrome user bubble + bare left assistant) ---- */
 .nex-message {
   display: flex;
   flex-direction: column;
@@ -273,86 +520,122 @@
   padding: 0;
 }
 
-/* User turns: a plain flat block, full measure like the assistant turn.
-   Row 7 ("user text plain; flat stacked blocks, tone separation") — no
-   filled surface, no border, no shrink-to-fit width, no right alignment,
-   no bubble radius. Tone separation is carried by the meta author label
-   ("You", on-surface-variant ink vs the assistant name, on-surface ink)
-   and by inter-turn spacing, both achromatic; nothing here reads as a
-   card or a bubble per event. The base `.nex-message-body` styles the
-   text; there is no surface to remove on fold or re-group. */
+.nex-message-user {
+  align-items: flex-end;
+}
 
-/* Assistant turns: bare canvas, full measure. Markdown HTML uses normal
-   whitespace so HTML line breaks between blocks never stack onto margins. */
+.nex-message-assistant {
+  align-items: flex-start;
+}
+
+.nex-message-bubble {
+  max-width: min(75%, var(--layout-prose-max));
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: var(--space-sm);
+  color: var(--foreground);
+}
+
+.nex-message-user .nex-message-body {
+  font-size: var(--type-size-body-medium);
+  line-height: var(--type-line-height-normal);
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
 .nex-message-assistant .nex-message-body {
+  width: 100%;
   padding: var(--space-xxxs) 0;
   white-space: normal;
-  line-height: var(--type-line-height-normal);
+  font-size: var(--type-size-body-medium);
+  line-height: 1.55;
+  color: var(--foreground);
+  text-wrap: pretty;
 }
 
-/* The meta line is ONE fact — who, with which model — and a timestamp.
-   `space-between` used to spread all three across the full 760 px, so the
-   model name floated in the middle of the line and read as a column of a
-   table rather than as a qualifier of the author. The pair is now grouped
-   on the left and the time is pushed to the far edge. */
-.nex-message-meta {
-  display: flex;
-  align-items: baseline;
+/* Hover / focus-within action bar below each turn (timestamp + Copy + Retry) */
+.nex-message-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: 22px;
+  opacity: 0;
+  transition: opacity var(--motion-duration-hover) var(--ease-hover);
+}
+
+.nex-message-actions-user {
+  justify-content: flex-end;
+  padding-inline-end: var(--space-xxs);
+}
+
+.nex-message-actions-assistant {
   justify-content: flex-start;
-  gap: var(--space-xs);
-  padding: 0 var(--space-xxs);
 }
 
-.nex-message-time {
-  margin-inline-start: auto;
+@media (hover: hover) and (pointer: fine) {
+  .nex-message:hover .nex-message-actions {
+    opacity: 1;
+  }
 }
 
-/* 12/500 — the closed ladder's label step. This line used 600, which is
-   not on the ladder at 12 px and made a meta label louder than the body
-   it introduces. */
-.nex-message-author {
-  font-size: var(--type-size-label-medium);
-  font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface-variant);
-}
-
-.nex-message-assistant .nex-message-author {
-  /* #230 P3: SIXTH HUE CARRIER, and the one the old comment here got
-     wrong. This read "Accent role for the assistant voice … hierarchy
-     never depends on this hue" and then painted `--nex-sys-color-primary`
-     — tokens.css:504, #a9824a dark / #e3c07c light. The comment claimed
-     a property the rule did not have, which is exactly what stopped the
-     next reader from looking: the assistant's name in every thread was
-     amber and the sheet said that was fine.
-
-     MAP row 7 says the thread separates "by tone, never colour", and
-     THEME §1 bans a permanent amber outright. The assistant voice now
-     reads at full ink against the user's tertiary ink — a LIGHTNESS step,
-     which is the sanctioned way to say "this side is the reply" in a
-     monochrome system, and the one THEME §3 ranks ahead of colour
-     ("hierarchy by size/weight/space first, colour never"). The weight
-     difference between the two author lines is unchanged, so the roles
-     were already separable; this makes them separable at a glance too. */
-  color: var(--color-on-surface);
-}
-
-.nex-message-origin {
-  font-family: var(--type-family-mono);
-  font-size: var(--type-size-label-small);
-  color: var(--color-on-surface-faint);
+.nex-message:focus-within .nex-message-actions {
+  opacity: 1;
 }
 
 .nex-message-time {
   font-size: var(--type-size-label-small);
-  color: var(--color-on-surface-faint);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+.nex-message-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  color: var(--text-3);
+  transition:
+    color var(--motion-duration-hover) var(--ease-hover),
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    transform var(--motion-duration-press) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-message-action-btn:hover:not(:disabled) {
+    color: var(--foreground);
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-message-action-btn:active:not(:disabled) {
+  transform: scale(var(--motion-scale-press));
+}
+
+.nex-message-action-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nex-message-actions,
+  .nex-message-action-btn {
+    transition: none;
+  }
+  .nex-message-action-btn:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 .nex-message-body {
-  font-size: var(--type-size-body-large);
-  line-height: var(--type-line-height-relaxed);
-  color: var(--color-on-surface);
+  font-size: var(--type-size-body-medium);
+  line-height: 1.55;
+  color: var(--foreground);
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   /* Reading surface stays selectable/copyable (accessibility.md). */
   user-select: text;
 }
@@ -361,217 +644,422 @@
   white-space: normal;
 }
 
-/* Code containment: fenced or inline code inside a message reads inside
-   a quiet tone container — never bare accent text on the canvas. */
-.nex-message-body pre {
-  margin: var(--space-xs) 0 0;
-  padding: var(--space-xs) var(--space-sm);
-  border-radius: var(--shape-extra-small);
-  background: var(--color-surface-container-high);
-  border: 1px solid var(--color-outline-variant);
-  font-family: var(--type-family-mono);
+/* Inline code */
+.nex-message-body :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: var(--type-size-body-small);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-xs);
+  padding: 1px var(--space-1-5);
+  color: var(--foreground);
+}
+
+/* Fenced code blocks (`MdFence` with language header + Copy button) */
+.nex-md-fence {
+  margin-block: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-1);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  max-width: var(--layout-measure-max);
+}
+
+.nex-md-fence-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  min-height: var(--control-h-compact);
+  padding: 0 var(--space-xs) 0 var(--space-sm);
+  border-bottom: 1px solid var(--hairline-soft);
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-small);
+  color: var(--text-3);
+}
+
+.nex-md-fence-lang {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nex-md-fence-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  padding: var(--space-xxxs) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-small);
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition:
+    color var(--motion-duration-hover) var(--ease-hover),
+    background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-md-fence-copy:hover {
+    color: var(--foreground);
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-md-fence-copy:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.nex-md-fence pre {
+  margin: 0;
+  padding: var(--space-sm);
+  border: none;
+  border-radius: var(--shape-none);
+  background: transparent;
+  font-family: var(--font-mono);
   font-size: var(--type-size-body-small);
   line-height: var(--type-line-height-normal);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: pre;
   overflow-x: auto;
+  color: var(--foreground);
   user-select: text;
 }
-.nex-message-body code {
-  font-family: var(--type-family-mono);
-  font-size: var(--type-size-body-small);
-  background: var(--color-surface-container-high);
-  border-radius: var(--shape-extra-small);
-  padding: 0 var(--space-xxxs);
-}
+
 .nex-message-body pre code {
   background: transparent;
+  border: none;
   border-radius: var(--shape-none);
   padding: 0;
 }
 
-/* ---- Markdown bodies (ADD-01, MessageMarkdown.tsx) ----
-   Assistant bodies parse into block elements INSIDE `.nex-message-body`;
-   user turns stay plain text and never match these descendant rules, so
-   nothing here reaches them. All paint comes from the flat token set —
-   no new hex, durations or radii (AGENTS.md UI rule). One beat of rhythm
-   above each block, mirroring the existing `pre` offset. */
-.nex-message-body p,
-.nex-message-body ul,
-.nex-message-body ol,
-.nex-message-body blockquote,
-.nex-message-body table,
-.nex-message-body hr {
-  margin: var(--space-xxs) 0 0;
-}
-/* The first block continues the meta line's rhythm; it carries no extra
-   offset of its own. */
-.nex-message-body > :first-child {
-  margin-top: 0;
+/* ---- Markdown prose rhythm & restored ul/ol markers (#5, #16, #27) ---- */
+.nex-message-body > p {
+  margin: 0 0 var(--space-xs);
+  max-width: var(--layout-prose-max);
 }
 
-/* In-prose headings are structure, not page titles: one quiet step up from
-   the 15px body by size, then weight — never a new hue, never a louder
-   ladder step than the chrome uses (THEME §3). */
-.nex-message-body h1,
-.nex-message-body h2 {
-  margin: var(--space-xs) 0 0;
-  font-size: var(--type-size-title-medium);
-  line-height: var(--type-line-height-normal);
-  font-weight: var(--type-weight-semibold);
+.nex-message-body > :last-child {
+  margin-bottom: 0;
 }
+
+.nex-message-body h1,
+.nex-message-body h2,
 .nex-message-body h3,
 .nex-message-body h4,
 .nex-message-body h5,
 .nex-message-body h6 {
-  margin: var(--space-xs) 0 0;
-  font-size: var(--type-size-title-small);
-  line-height: var(--type-line-height-normal);
+  margin: var(--space-md) 0 var(--space-1-5);
+  line-height: 1.3;
   font-weight: var(--type-weight-semibold);
+  color: var(--foreground);
+}
+
+.nex-message-body h1 {
+  font-size: var(--type-size-title-medium);
+}
+
+.nex-message-body h2 {
+  font-size: var(--type-size-title-small);
+}
+
+.nex-message-body h3,
+.nex-message-body h4,
+.nex-message-body h5,
+.nex-message-body h6 {
+  font-size: var(--type-size-body-medium);
+}
+
+.nex-message-body > h1:first-child,
+.nex-message-body > h2:first-child,
+.nex-message-body > h3:first-child,
+.nex-message-body > h4:first-child {
+  margin-top: 0;
 }
 
 .nex-message-body ul,
 .nex-message-body ol {
+  margin: var(--space-1-5) 0 var(--space-xs);
   padding-inline-start: var(--space-lg);
+  max-width: var(--layout-prose-max);
 }
+
 .nex-message-body ul {
   list-style-type: disc;
 }
-.nex-message-body ol {
-  list-style-type: decimal;
-}
+
 .nex-message-body ul ul {
   list-style-type: circle;
+  margin-block: var(--space-xxs);
 }
+
 .nex-message-body ul ul ul {
   list-style-type: square;
 }
+
+.nex-message-body ol {
+  list-style-type: decimal;
+}
+
+.nex-message-body ol ol {
+  list-style-type: lower-alpha;
+  margin-block: var(--space-xxs);
+}
+
+.nex-message-body li {
+  padding-inline-start: var(--space-xxxs);
+}
+
 .nex-message-body li + li {
-  margin-top: var(--space-xxxs);
+  margin-top: var(--space-xxs);
 }
+
 .nex-message-body li > p {
-  margin-top: 0;
+  margin: 0 0 var(--space-xxs);
 }
-.nex-message-body li > ul,
-.nex-message-body li > ol {
-  margin: var(--space-xxxs) 0 0;
+
+.nex-message-body li > p:last-child {
+  margin-bottom: 0;
 }
-/* Task lists (GFM): the disabled checkbox replaces the bullet, so the item
-   pulls back into the marker column instead of leaving a dead indent. */
+
+.nex-message-body li::marker {
+  color: var(--text-3);
+}
+
+/* Task lists (GFM): disabled checkbox replaces the bullet cleanly. */
 .nex-message-body li.task-list-item {
   list-style: none;
   margin-inline-start: calc(var(--space-md) * -1);
 }
+
 .nex-message-body li.task-list-item input[type="checkbox"] {
   margin-inline-end: var(--space-xxs);
 }
 
 .nex-message-body blockquote {
-  padding-inline-start: var(--space-sm);
-  border-inline-start: 2px solid var(--color-outline-variant);
-  color: var(--color-on-surface-variant);
+  margin: var(--space-xs) 0;
+  padding: var(--space-xxxs) 0 var(--space-xxxs) var(--space-sm);
+  border-inline-start: 2px solid var(--border);
+  color: var(--muted-foreground);
+  max-width: var(--layout-prose-max);
 }
 
 .nex-message-body table {
   display: block;
-  max-width: 100%;
+  width: 100%;
+  max-width: var(--layout-measure-max);
   overflow-x: auto;
   border-collapse: collapse;
+  margin: var(--space-xs) 0 var(--space-sm);
   font-size: var(--type-size-body-small);
 }
+
 .nex-message-body th,
 .nex-message-body td {
-  border: 1px solid var(--color-outline-variant);
-  padding: var(--space-xxs) var(--space-sm);
+  border-bottom: 1px solid var(--hairline-soft);
+  padding: var(--space-1-5) var(--space-sm);
   text-align: start;
 }
+
 .nex-message-body th {
-  background: var(--color-surface-container-low);
-  font-weight: var(--type-weight-medium);
+  font-weight: var(--type-weight-semibold);
+  color: var(--foreground);
+  border-bottom-color: var(--border);
 }
 
 .nex-message-body hr {
   border: 0;
-  border-top: 1px solid var(--color-outline-variant);
-}
-.nex-message-body del {
-  color: var(--color-on-surface-variant);
+  border-top: 1px solid var(--hairline-soft);
+  margin: var(--space-sm) 0;
 }
 
-/* Copy-only links (02-SECURITY §4.2 req 3): the label is emphasized text,
-   never a control; the destination renders beside it verbatim so the user
-   always sees what a copy puts on the clipboard; the copy affordance is a
-   real button with the pane's focus ring. */
+.nex-message-body del {
+  color: var(--muted-foreground);
+}
+
+/* Clickable workspace file chips (#27 — triggers onOpenFile) */
+.nex-md-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  height: 20px;
+  padding: 0 var(--space-1-5);
+  vertical-align: -2px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-medium);
+  line-height: 1;
+  color: var(--foreground);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    border-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-md-file-chip:hover {
+    background: var(--bg-elevated);
+    border-color: var(--input);
+  }
+}
+
+.nex-md-file-chip:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.nex-md-file-chip-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.nex-md-file-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Safe external URL links & inert non-http(s) fallbacks (M04-safe <button>) */
 .nex-md-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-xxxs);
   overflow-wrap: anywhere;
 }
+
+.nex-md-link-safe {
+  align-items: center;
+}
+
+.nex-md-link-inline {
+  display: inline;
+  font-weight: var(--type-weight-medium);
+  color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--text-3);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-md-link-inline:hover {
+    text-decoration-color: var(--foreground);
+  }
+}
+
+.nex-md-link-inline:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.nex-md-link-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  vertical-align: -2px;
+  border-radius: var(--radius-xs);
+  color: var(--text-3);
+  opacity: 0.65;
+  cursor: pointer;
+  transition:
+    opacity var(--motion-duration-hover) var(--ease-hover),
+    color var(--motion-duration-hover) var(--ease-hover),
+    background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-md-link-copy:hover {
+    opacity: 1;
+    color: var(--foreground);
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-md-link-copy:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
 .nex-md-link-text {
   font-weight: var(--type-weight-medium);
 }
+
 .nex-md-link-target {
   margin-inline-start: var(--space-xxs);
   font-size: var(--type-size-label-medium);
-  color: var(--color-on-surface-faint);
+  color: var(--text-3);
 }
+
 .nex-md-copy {
   margin-inline-start: var(--space-xxs);
   padding: 0 var(--space-xxs);
   font-size: var(--type-size-label-medium);
   line-height: var(--type-line-height-normal);
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
   background: transparent;
-  border: 1px solid var(--color-outline);
-  border-radius: var(--shape-extra-small);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
   cursor: pointer;
 }
-.nex-md-copy:hover {
-  color: var(--color-on-surface);
-  background: var(--color-surface-container-high);
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-md-copy:hover {
+    color: var(--foreground);
+    background: var(--bg-surface-2);
+  }
 }
+
 .nex-md-copy:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
+
 .nex-md-copy-failed {
   margin-inline-start: var(--space-xxs);
   font-size: var(--type-size-label-medium);
-  color: var(--color-on-surface-faint);
+  color: var(--state-err);
 }
 
-/* Images: app-generated attachment sources render; every model-authored
-   source is stripped by the renderer hook and surfaces as its alt text
-   (or its destination when there is no alt) in the muted meta tone. */
+@media (prefers-reduced-motion: reduce) {
+  .nex-md-fence-copy,
+  .nex-md-file-chip,
+  .nex-md-link-copy {
+    transition: none;
+  }
+}
+
+/* Images: app-generated attachment sources render; remote/data strip to alt text. */
 .nex-md-img {
   max-width: 100%;
-  border-radius: var(--shape-extra-small);
-  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
 }
+
 .nex-md-img-alt {
   font-size: var(--type-size-label-medium);
-  color: var(--color-on-surface-faint);
+  color: var(--text-3);
   overflow-wrap: anywhere;
 }
 
-/* Fence overflow note (02-SECURITY §4.2 req 4): the cap is honest, not
-   silent — the note resets to the sans family because it is UI chrome,
-   not code (mono is for code/ids only, THEME §3). */
 .nex-md-code-note {
   display: block;
   margin-top: var(--space-xxs);
-  font-family: var(--type-family);
+  font-family: var(--font-sans);
   font-size: var(--type-size-label-medium);
-  color: var(--color-on-surface-faint);
+  color: var(--text-3);
 }
 
-/* Turn clustering: consecutive same-role messages group via tighter
-   spacing (tone + spacing group items, never per-row borders). */
+/* Turn clustering: consecutive same-role messages group via tighter spacing. */
 .nex-thread > .nex-message-grouped {
   margin-top: calc(var(--space-xs) * -1);
-}
-.nex-message-grouped .nex-message-meta {
-  /* Clustered turns share one reading beat: the repeat author line
-     stays but compresses toward the body. */
-  margin-bottom: calc(var(--space-xxxs) * -1);
 }
 
 /* Contained waiting state: the quiet M3 loading pill sits in the
@@ -709,7 +1197,8 @@
 .nex-agent-run-state-completed .nex-agent-run-status {
   color: var(--state-ok);
 }
-.nex-agent-run-state-paused .nex-agent-run-status {
+.nex-agent-run-state-paused .nex-agent-run-status,
+.nex-agent-run-parked .nex-agent-run-status {
   color: var(--state-warn);
 }
 .nex-agent-run-state-budget .nex-agent-run-status,
@@ -823,84 +1312,255 @@
   color: var(--color-error);
 }
 
-/* A DECISION, not a card (O-02 / §6.4): a 2 px warning rule on the leading
-   edge, no fill, no radius. It used to be a third filled box inside the run
-   card, at the same tone as the steps around it, so the one thing on screen
-   that was waiting for a human looked like another piece of output. The rule
-   is the only amber in the thread — which is exactly the punctuation D-08
-   allows a state colour to be. */
+/* Compact Approval card above Composer (#24, Stage 13 UI-PR 4). */
 .nex-agent-approval {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-sm);
-  padding: var(--space-xxs) 0 var(--space-xxs) var(--space-sm);
-  border-radius: var(--shape-none);
-  background: transparent;
-  border: none;
-  border-inline-start: 2px solid var(--state-warn);
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  box-shadow: var(--surface-top-highlight);
 }
 
-.nex-composer-adjacent .nex-agent-approval {
-  padding: var(--space-sm) var(--space-md);
-  border-radius: var(--shape-medium);
-  background: var(--color-surface-container);
-  border: 1px solid var(--color-outline-variant);
-  border-inline-start: 2px solid var(--state-warn);
+.nex-agent-approval-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+}
+
+.nex-agent-approval-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  color: var(--muted-foreground);
+}
+
+.nex-agent-approval-countdown {
+  font-size: var(--type-size-label-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
 }
 
 .nex-agent-approval-headline {
-  color: var(--color-on-surface);
-  margin-bottom: var(--space-xxs);
+  font-size: var(--type-size-body-medium);
+  font-weight: var(--type-weight-semibold);
+  color: var(--foreground);
+  line-height: 1.35;
 }
 
-.nex-agent-approval-meta p,
-p.nex-agent-approval-meta {
-  margin: 0 0 var(--space-xxs);
-  color: var(--color-on-surface-variant);
+.nex-agent-approval-subtitle {
+  margin: var(--space-xxxs) 0 0;
+  font-size: var(--type-size-label-medium);
+  color: var(--muted-foreground);
+  line-height: 1.4;
+}
+
+.nex-agent-approval-meta-item {
+  display: inline;
+}
+
+.nex-agent-approval-meta-sep {
+  color: var(--text-3);
 }
 
 .nex-agent-approval-target {
-  margin-top: var(--space-xxs);
-  padding: var(--space-xxs) var(--space-xs);
-  border-radius: var(--shape-extra-small);
-  background: var(--color-surface-canvas);
-  border: 1px solid var(--color-outline-variant);
-  color: var(--color-on-surface);
-  overflow-x: auto;
+  margin: var(--space-xs) 0 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--hairline-soft);
+  color: var(--foreground);
+  font-size: var(--type-size-body-small);
+  line-height: 1.45;
+  max-height: 88px;
+  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .nex-agent-approval-text {
-  flex: 1 1 auto;
   min-width: 0;
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-variant);
 }
 
 .nex-agent-approval-actions {
-  display: inline-flex;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: var(--space-xs);
-  flex-shrink: 0;
+  padding-top: var(--space-xxxs);
 }
 
-/* Park-deadline notice (NEX-AGENT-004): a full-width second row inside the
- * approval flex box (never a squeezed third column), with zeroed paragraph
- * margins. The pending countdown stays quiet tertiary; the elapsed and the
- * server-confirmed cancelled states reuse the existing secondary tone so
- * expiry reads as distinct without any new loud color. */
+.nex-agent-approval-deny {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--control-h-std);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    transform var(--motion-duration-press) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-agent-approval-deny:hover {
+    background: var(--bg-elevated);
+  }
+}
+
+.nex-agent-approval-deny:active {
+  transform: scale(var(--motion-scale-press));
+}
+
+.nex-agent-approval-deny:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.nex-agent-approval-split {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.nex-agent-approval-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--control-h-std);
+  padding: 0 var(--space-sm);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    transform var(--motion-duration-press) var(--ease-out);
+}
+
+.nex-agent-approval-primary.is-single {
+  border-radius: var(--radius-md);
+}
+
+.nex-agent-approval-split-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: var(--control-h-std);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-inline-start: 1px solid
+    color-mix(in oklch, var(--primary-foreground) 18%, transparent);
+  cursor: pointer;
+  transition: background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-agent-approval-primary:hover,
+  .nex-agent-approval-split-toggle:hover {
+    background: var(--primary-hover);
+  }
+}
+
+.nex-agent-approval-primary:active {
+  transform: scale(var(--motion-scale-press));
+}
+
+.nex-agent-approval-primary:focus-visible,
+.nex-agent-approval-split-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.nex-agent-approval-menu {
+  min-width: 210px;
+  padding: var(--space-xxs);
+  gap: var(--space-xxxs);
+}
+
+.nex-agent-approval-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: var(--control-h-std);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-sm);
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  color: var(--foreground);
+  cursor: pointer;
+  transition: background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-agent-approval-menu-item:hover {
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-agent-approval-menu-item:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.nex-kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px var(--space-xxs);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-surface-1);
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-small);
+  line-height: 1.2;
+}
+
+.nex-kbd-hint.is-primary {
+  border-color: color-mix(in oklch, var(--primary-foreground) 22%, transparent);
+  background: color-mix(in oklch, var(--primary-foreground) 12%, transparent);
+  color: var(--primary-foreground);
+}
+
 .nex-agent-approval-timeout {
-  flex-basis: 100%;
   margin: 0;
   font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-tertiary);
+  color: var(--text-3);
 }
 
 .nex-agent-approval-timeout-expired,
 .nex-agent-approval-timeout-confirmed {
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nex-agent-approval-deny,
+  .nex-agent-approval-primary,
+  .nex-agent-approval-split-toggle,
+  .nex-agent-approval-menu-item {
+    transition: none;
+  }
+  .nex-agent-approval-deny:active,
+  .nex-agent-approval-primary:active {
+    transform: none;
+  }
 }
 
 /* Shared panel empty-state line. NOT part of the run card: 22 call sites
@@ -1031,16 +1691,13 @@ p.nex-agent-approval-meta {
   color: var(--color-on-surface-tertiary);
 }
 
-/* A repeat's members. One level of indent off the group line that
-   disclosed them, and a hairline on the leading edge so the reader can
-   see the list belongs to the row above it rather than floating. */
+/* A repeat's members: clean indentation without vertical side-bars (#9). */
 .nex-agent-step-group {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 2px 0 2px var(--space-sm);
-  border-inline-start: 1px solid var(--color-outline-variant);
-  margin: 2px 0 2px var(--space-xs);
+  padding: var(--space-xxxs) 0 var(--space-xxxs) var(--space-md);
+  margin: var(--space-xxxs) 0;
 }
 
 .nex-agent-step-duration {
@@ -1425,156 +2082,22 @@ p.nex-agent-approval-meta {
 }
 
 /* ============================================================
-   Agent Activity Spine + run-state visuals (issue 153)
-
-   brief §7 (spine) · §13.9 (temporal fade) · §13.33 (tool group
-   folding) · §15 (motion + reduced motion) · §16 (accent as thin
-   indicator) · §18 (small rounding, never a pill) · §19 (structural,
-   not decorative)
-
-   Budget for this block: ONE hairline rail per run (the run's
-   timeline frame, mounted for every run whatever its state), ONE
-   connector segment per row, ONE travelling accent segment while the
-   run executes, ONE summary row for a folded finished run. No new
-   surface, no second panel, no per-row border standing in for the
-   rail (brief §19: borders are structural, not decorative).
+   Agent Timeline — borderless indented steps (#9, Stage 13 UI-PR 4)
+   Noisy vertical spine bars and per-row horizontal ticks are removed;
+   clean 16px indentation carries step hierarchy.
    ============================================================ */
 
-/* Timeline: the rail gutter is structural space, not a border. No
-   `display` here — `AgentRunSteps` toggles the `hidden` attribute to
-   fold, and an author `display` would defeat it. */
 .nex-agent-timeline {
   position: relative;
-  padding-inline-start: var(--space-lg);
+  padding-inline-start: var(--space-md);
 }
 
-/* The rail itself: one continuous hairline, `--nex-sys-color-
-   outline-variant` at rest so it stays a boundary and not an accent.
-   Shell-seam is reserved for shell pane boundaries. */
-.nex-agent-spine {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: calc(var(--space-lg) / 2);
-  inline-size: 1px;
-  background: var(--color-outline-variant);
-  pointer-events: none;
-}
-
-/* The pulse: a short indicator segment that travels the rail. Mounted
-   only while the run executes (the component decides) AND animated
-   only from the run-status class (defence in depth), so no state can
-   reach a moving segment by accident. Keyframes start and end at
-   opacity 0, so the loop has no visible seam.
-
-   #230 P3: `--color-tick`, not `--nex-sys-color-accent-indicator` — the
-   latter aliases the legacy amber `--nex-sys-color-primary`
-   (tokens.css:213 → #a9824a), so the travelling segment was amber. See
-   the connector note below for the full reasoning; same token, same
-   reason, and this is the P2 tab-tick precedent applied to the run
-   spine. */
-.nex-agent-spine-pulse {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-start: 0;
-  inline-size: 1px;
-  block-size: 22%;
-  background: var(--color-tick);
-  opacity: 0;
-  will-change: transform, opacity;
-}
-.nex-agent-run-state-running:not(.nex-agent-run-parked) .nex-agent-spine-pulse {
-  animation: nex-agent-spine-flow var(--nex-sys-motion-loop-skeleton)
-    var(--nex-sys-motion-easing-standard) infinite;
-}
-@keyframes nex-agent-spine-flow {
-  0% {
-    opacity: 0;
-    transform: translateY(-40%);
-  }
-  22% {
-    opacity: 1;
-  }
-  78% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-    transform: translateY(450%);
-  }
-}
-
-/* Reduced motion: the global motion.css gate would freeze the pulse
-   on its transparent last frame and leave a live run looking dead.
-   `animation: none` drops the name outright (the gate only forces
-   duration/iteration), so the segment survives as a static accent
-   mark: same information, zero motion (brief §15:885-887). */
-@media (prefers-reduced-motion: reduce) {
-  .nex-agent-run-state-running:not(.nex-agent-run-parked)
-    .nex-agent-spine-pulse {
-    animation: none;
-    opacity: 1;
-    transform: translateY(150%);
-  }
-}
-
-/* Connector segment: one per row, joining the rail to the row. A
-   background on a positioned pseudo-element, never a border on the
-   row box (`overflow: hidden` would clip that anyway). */
 .nex-agent-step-slot {
   position: relative;
 }
-.nex-agent-step-slot::before {
-  content: "";
-  position: absolute;
-  inset-block-start: calc(var(--space-md) + var(--space-xxxs));
-  inset-inline-start: calc(-1 * var(--space-lg));
-  inline-size: var(--space-lg);
-  block-size: 1px;
-  background: var(--color-outline-variant);
-  pointer-events: none;
-}
-/* The run's current row carries the accent — §16 "thin indicator",
-   never a filled surface. A failed row keeps the error tone
-   findable (§13.29) without borrowing the accent. */
-/* The run's current row carries the indicator — §16 "thin indicator",
-   never a filled surface. A failed row keeps the error tone
-   findable (§13.29) without borrowing it.
 
-   #230 P3: repointed off `--nex-sys-color-accent-indicator`. That token
-   is an ALIAS of `--nex-sys-color-primary` (tokens.css:213), which is
-   still the legacy amber — so the "accent" connector was amber, the same
-   defect P2 fixed in the tab tick and the same defect the Context legend
-   had one file over. It now takes the mono theme's indicator role,
-   `--color-tick` (-> `--tick`, src/index.css: chroma ~0.005), which is
-   what the active tab uses after #230 P2. One indicator role, one token:
-   a tab tick and a run's current row now read as the same system. */
-.nex-agent-step-slot-current::before {
-  background: var(--color-tick);
-}
-/* Failure keeps the sanctioned state ink, never the indicator. */
-.nex-agent-step-slot-failed::before {
-  background: var(--state-err);
-}
-
-/* High contrast: HC drops shadow and lets BORDERS carry separation
-   (tokens.css HC header, brief §19), and that contract sets the 3:1
-   non-text floor - but the HC `outline-variant` (#57534a) reaches only
-   2.18:1 against the old run card's `surface-container-high` (#1e1d24); the
-   line now sits on the stage canvas, and the hairline is still the sole
-   carrier of the rail in this theme. So the rail and its
-   resting connectors step up to `outline` (#8a8478, 4.50:1). The current
-   (accent) and failed (error) segments are already far above the floor
-   and keep their own tones, so the `:not()`s keep this override off them:
-   a plain `[data-theme=…] .nex-agent-step-slot::before` out-specifies
-   `.nex-agent-step-slot-current::before` and would grey both out. Scoped
-   by the theme ATTRIBUTE, matching the HC mechanism in tokens.css — no
-   media query. */
-[data-theme="high-contrast"] .nex-agent-spine,
-[data-theme="high-contrast"]
-  .nex-agent-step-slot:not(.nex-agent-step-slot-current):not(
-    .nex-agent-step-slot-failed
-  )::before {
-  background: var(--color-outline);
+.nex-agent-step-slot-failed .nex-agent-step-verify {
+  color: var(--state-err);
 }
 
 /* Temporal fade (brief §13.9): inactive rows step their ink DOWN the
@@ -1695,8 +2218,8 @@ p.nex-agent-approval-meta {
    leaves the chrome row pinned to the top where it belongs. */
 .nex-main-conversation.is-empty .nex-thread {
   flex: 0 1 auto;
-  overflow: visible;
   margin-top: auto;
+  overflow: visible;
   padding-block: 0;
 }
 
@@ -2079,8 +2602,7 @@ p.nex-agent-approval-meta {
 }
 
 .nex-agent-run .nex-thinking-body {
-  padding: var(--space-xxs) 0 var(--space-xs) var(--space-sm);
-  border-inline-start: 1px solid var(--color-outline-variant);
+  padding: var(--space-xxs) 0 var(--space-xs) var(--space-md);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2113,39 +2635,40 @@ p.nex-agent-approval-meta {
   white-space: nowrap;
 }
 
-/* ---- Visible task-scoped subagent cards (M19 / P27) ---- */
+/* ---- Compact clickable subagent rows (#25, Stage 13 UI-PR 4) ---- */
 .nex-subagents-section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xs);
-  margin-top: var(--space-sm);
+  gap: var(--space-xxs);
+  margin-top: var(--space-xs);
 }
 
 .nex-subagents-heading {
   font-size: var(--type-size-label-small);
   font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface-tertiary);
+  color: var(--text-3);
 }
 
 .nex-subagents-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xs);
+  gap: var(--space-xxs);
 }
 
 .nex-subagent-card {
   display: flex;
   flex-direction: column;
-  border-radius: var(--shape-medium);
-  background: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-1);
+  border: 1px solid var(--hairline-soft);
 }
 
 .nex-subagent-header {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
-  padding: var(--space-xs) var(--space-sm);
+  min-height: var(--control-h-std);
+  padding: var(--space-xxs) var(--space-sm);
 }
 
 .nex-subagent-toggle {
@@ -2153,36 +2676,71 @@ p.nex-agent-approval-meta {
   min-width: 0;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--space-xs);
-  color: var(--color-on-surface);
+  color: var(--foreground);
   font-size: var(--type-size-body-small);
-  transition: color var(--nex-sys-motion-duration-fast)
-    var(--nex-sys-motion-easing-standard);
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: color var(--motion-duration-hover) var(--ease-hover);
 }
 
-.nex-subagent-toggle:hover {
-  color: var(--color-on-surface);
+@media (hover: hover) and (pointer: fine) {
+  .nex-subagent-card:hover {
+    background: var(--bg-surface-2);
+  }
 }
 
-.nex-subagent-chevron {
-  flex: none;
-  color: var(--color-on-surface-tertiary);
+.nex-subagent-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.nex-subagent-icon {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.nex-subagent-spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 2px;
+  flex-shrink: 0;
 }
 
 .nex-subagent-title {
   font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface);
+  color: var(--foreground);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 24rem;
+  min-width: 0;
 }
 
-.nex-subagent-turns {
+.nex-subagent-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
   margin-left: auto;
+  flex-shrink: 0;
   font-size: var(--type-size-label-small);
-  color: var(--color-on-surface-tertiary);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+
+.nex-subagent-conflict-text {
+  color: var(--state-err);
+}
+
+.nex-subagent-chevron {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--text-3);
+  transition: transform var(--motion-duration-micro) var(--ease-out);
+}
+
+.nex-subagent-chevron[data-expanded="true"] {
+  transform: rotate(90deg);
 }
 
 .nex-subagent-actions {
@@ -2191,17 +2749,12 @@ p.nex-agent-approval-meta {
   align-items: center;
 }
 
-.nex-subagent-badge-conflict {
-  color: var(--state-error);
-  border-color: var(--state-error);
-}
-
 .nex-subagent-body {
   display: flex;
   flex-direction: column;
   gap: var(--space-xs);
   padding: var(--space-xs) var(--space-sm) var(--space-sm);
-  border-top: 1px solid var(--color-outline-variant);
+  border-top: 1px solid var(--hairline-soft);
 }
 
 .nex-subagent-steps {
@@ -2215,9 +2768,9 @@ p.nex-agent-approval-meta {
   flex-direction: column;
   gap: var(--space-xxs);
   padding: var(--space-xxs) var(--space-xs);
-  border-radius: var(--shape-small);
-  background: var(--color-surface-canvas);
-  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-xs);
+  background: var(--bg-canvas);
+  border: 1px solid var(--hairline-soft);
 }
 
 .nex-subagent-step-row {
@@ -2230,13 +2783,13 @@ p.nex-agent-approval-meta {
 
 .nex-subagent-step-kind {
   font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface);
+  color: var(--foreground);
 }
 
 .nex-subagent-step-target {
-  font-family: var(--type-family-mono);
+  font-family: var(--font-mono);
   font-size: var(--type-size-label-small);
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2244,19 +2797,19 @@ p.nex-agent-approval-meta {
 .nex-subagent-step-status {
   margin-left: auto;
   font-size: var(--type-size-label-small);
-  color: var(--color-on-surface-tertiary);
+  color: var(--text-3);
 }
 
 .nex-subagent-step-obs {
   font-size: var(--type-size-label-small);
-  color: var(--color-on-surface-variant);
+  color: var(--muted-foreground);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .nex-subagent-empty {
   font-size: var(--type-size-label-medium);
-  color: var(--color-on-surface-tertiary);
+  color: var(--text-3);
 }
 
 .nex-subagent-summary,
@@ -2265,31 +2818,32 @@ p.nex-agent-approval-meta {
   flex-direction: column;
   gap: var(--space-xxs);
   padding-top: var(--space-xxs);
-  border-top: 1px solid var(--color-outline-variant);
+  border-top: 1px solid var(--hairline-soft);
 }
 
 .nex-subagent-section-label {
   font-size: var(--type-size-label-small);
   font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface-tertiary);
+  color: var(--text-3);
 }
 
 .nex-subagent-summary-text {
   font-size: var(--type-size-body-small);
-  color: var(--color-on-surface);
+  color: var(--foreground);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .nex-subagent-error-text {
   font-size: var(--type-size-body-small);
-  color: var(--state-error);
+  color: var(--state-err);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nex-subagent-toggle {
+  .nex-subagent-toggle,
+  .nex-subagent-chevron {
     transition: none;
   }
 }

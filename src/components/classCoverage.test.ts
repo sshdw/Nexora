@@ -148,10 +148,6 @@ const UNSTYLED_HOOKS = new Map<string, string>([
     "structural hook: Tailwind positions the rail, and DockPanel uses the class to exempt the Dock from its outside-press close",
   ],
   [
-    "nex-message-user",
-    "role modifier: the base `.nex-message` carries the row; `.nex-message-assistant` carries the assistant-only rules",
-  ],
-  [
     "nex-activity-section",
     "semantic <section> hook (each one has its own aria-label); `.nex-activity-section-title` carries the type",
   ],

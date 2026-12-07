@@ -46,6 +46,8 @@ export interface ConversationPaneProps {
   split?: boolean;
   initialPrompt?: ConversationViewProps["initialPrompt"];
   onInitialPromptConsumed?: ConversationViewProps["onInitialPromptConsumed"];
+  onOpenFile?: ConversationViewProps["onOpenFile"];
+  onInspectSubagent?: ConversationViewProps["onInspectSubagent"];
 }
 
 /** The props every pane receives identically (AC-305, review 03 §2): App
@@ -98,6 +100,8 @@ export default function ConversationPane({
   split = false,
   initialPrompt,
   onInitialPromptConsumed,
+  onOpenFile,
+  onInspectSubagent,
 }: ConversationPaneProps) {
   const { t } = useStrings();
   const isArchived = conversation.status === "archived";
@@ -133,6 +137,7 @@ export default function ConversationPane({
           <ConversationView
             key={conversation.id}
             conversationId={conversation.id}
+            isActive={!secondary}
             selectedProvider={selectedProvider}
             selectedModel={selectedModel}
             models={models}
@@ -155,6 +160,8 @@ export default function ConversationPane({
             workspace={workspace}
             initialPrompt={initialPrompt}
             onInitialPromptConsumed={onInitialPromptConsumed}
+            onOpenFile={onOpenFile}
+            onInspectSubagent={onInspectSubagent}
           />
         </ErrorBoundary>
       </div>

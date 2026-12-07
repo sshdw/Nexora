@@ -1672,10 +1672,11 @@
 .nex-question-panel,
 .nex-queue-strip,
 .nex-plan-decision-panel {
-  background: var(--card);
+  background: var(--bg-surface-2);
   color: var(--foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
+  box-shadow: var(--surface-top-highlight);
   padding: var(--space-sm) var(--space-md);
   display: flex;
   flex-direction: column;
@@ -1731,23 +1732,67 @@
 
 .nex-question-option {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-xs);
-  padding: var(--space-xs) var(--space-sm);
+  min-height: var(--control-h-tall);
+  padding: var(--space-1-5) var(--space-sm);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
   cursor: pointer;
   font-size: var(--type-size-body-small);
-  transition: background-color var(--nex-sys-motion-duration-fast)
-    var(--nex-sys-motion-easing-standard);
+  transition:
+    background-color var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard),
+    border-color var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard);
 }
 
 .nex-question-option:hover,
 .nex-question-option.is-selected {
-  background: var(--accent);
-  color: var(--accent-foreground);
+  background: var(--bg-elevated);
+  color: var(--foreground);
   border-color: var(--ring);
+}
+
+.nex-question-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--space-xxs);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-surface-1);
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-small);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.nex-question-radio-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--input);
+  background: var(--bg-surface-1);
+  color: var(--primary-foreground);
+  flex-shrink: 0;
+}
+
+.nex-question-radio-indicator.is-checked {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.nex-question-option:focus-within {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .nex-question-option-label {

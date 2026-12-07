@@ -1,12 +1,14 @@
-//! Composer-adjacent clarifying question prompt (`ask_user_question`, Stage 6 PR 6A).
+//! Composer-adjacent clarifying question prompt (`ask_user_question`, `#20`, Stage 13 UI-PR 4).
 //!
-//! Renders single-select or multi-select options plus optional free-text input
-//! for the currently parked run while leaving other panes and tabs unblocked.
+//! Renders clean human-readable single-select or multi-select monochrome rows
+//! with numbered index badges plus optional free-text input — zero raw JSON
+//! dumps or internal schema keys (`allow_free_text`, `multi_select`).
 
 import { useEffect, useState } from "react";
 
 import { formatIpcError, type PendingQuestionView } from "../lib/tauri";
 import { useStrings } from "../lib/useLocale";
+import { CheckIcon } from "./icons";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 
@@ -93,7 +95,7 @@ export default function QuestionPanel({
             role={question.multi_select ? "group" : "radiogroup"}
             aria-label={question.question}
           >
-            {question.options.map((option) => {
+            {question.options.map((option, idx) => {
               const checked = selected.includes(option);
               return (
                 <label
@@ -102,6 +104,9 @@ export default function QuestionPanel({
                     "nex-question-option" + (checked ? " is-selected" : "")
                   }
                 >
+                  <kbd className="nex-question-index" aria-hidden="true">
+                    {idx + 1}
+                  </kbd>
                   {question.multi_select ? (
                     <Checkbox
                       checked={checked}
@@ -109,13 +114,25 @@ export default function QuestionPanel({
                       onCheckedChange={() => toggleOption(option)}
                     />
                   ) : (
-                    <input
-                      type="radio"
-                      name={`question-${question.question_id}`}
-                      checked={checked}
-                      disabled={submitting}
-                      onChange={() => toggleOption(option)}
-                    />
+                    <>
+                      <input
+                        type="radio"
+                        className="nex-sr-only"
+                        name={`question-${question.question_id}`}
+                        checked={checked}
+                        disabled={submitting}
+                        onChange={() => toggleOption(option)}
+                      />
+                      <span
+                        className={
+                          "nex-question-radio-indicator" +
+                          (checked ? " is-checked" : "")
+                        }
+                        aria-hidden="true"
+                      >
+                        {checked && <CheckIcon size={16} />}
+                      </span>
+                    </>
                   )}
                   <span className="nex-question-option-label">{option}</span>
                 </label>
@@ -166,7 +183,9 @@ export default function QuestionPanel({
             variant="default"
             disabled={submitting}
           >
-            {submitting ? t("agent.questionSubmitting") : t("agent.questionSubmit")}
+            {submitting
+              ? t("agent.questionSubmitting")
+              : t("agent.questionSubmit")}
           </Button>
         </div>
       </form>

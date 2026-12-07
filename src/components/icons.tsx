@@ -29,20 +29,24 @@ import {
   Archive,
   ArrowCounterClockwise,
   ArrowDown,
+  ArrowsClockwise,
   ArrowUp,
   BookOpen,
   BoxArrowUp,
   CaretDown,
   CaretRight,
+  CaretUp,
   Check,
   CircleNotch,
   Code,
+  Copy,
   Eye,
   FileText,
   FlagPennant,
   FolderSimple,
   GearSix,
   GitBranch,
+  Globe,
   Hand,
   ListChecks,
   MagnifyingGlass,
@@ -50,6 +54,7 @@ import {
   PencilSimple,
   Plus,
   Record,
+  Robot,
   SealCheck,
   ShieldCheck,
   ShieldWarning,
@@ -162,6 +167,11 @@ export const FileTextIcon = uiIcon(FileText, "FileTextIcon");
 export const CodeIcon = uiIcon(Code, "CodeIcon");
 export const UndoIcon = uiIcon(ArrowCounterClockwise, "UndoIcon");
 export const SidebarLeftIcon = uiIcon(SidebarSimple, "SidebarLeftIcon");
+export const CopyIcon = uiIcon(Copy, "CopyIcon");
+export const RetryIcon = uiIcon(ArrowsClockwise, "RetryIcon");
+export const ChevronUpIcon = uiIcon(CaretUp, "ChevronUpIcon");
+export const GlobeIcon = uiIcon(Globe, "GlobeIcon");
+export const RobotIcon = uiIcon(Robot, "RobotIcon");
 
 /* ================================================================== */
 /* custom, not from the library                                       */

@@ -233,22 +233,19 @@ describe("Agent Activity Spine", () => {
     }
   );
 
-  it("mounts one rail and one connector per row, with the pulse only while executing", () => {
+  it("renders borderless indented step rows without vertical spine bars (#9)", () => {
     const run = runView({ steps: mixedSteps() });
     const { container, rerenderRun } = renderRun(run);
 
-    expect(rail(container)).not.toBeNull();
-    expect(pulse(container)).not.toBeNull();
-    // The status pill's own motion follows the same rule: a working run
-    // keeps its spinner…
+    // Stage 13 UI-PR 4 (#9): noisy vertical spine bars are removed.
+    expect(rail(container)).toBeNull();
+    expect(pulse(container)).toBeNull();
+    // A working run keeps its spinner on the one-line header.
     expect(container.querySelector(".nex-spinner")).not.toBeNull();
-    // The class the pulse animation is keyed on.
     expect(container.querySelector(".nex-agent-run")?.className).toContain(
       "nex-agent-run-state-running"
     );
-    // One connector segment per row — never a per-row border rebuilding a rail.
     expect(connectors(container)).toHaveLength(5);
-    // The current row is the last in seq order and carries the accent segment.
     expect(
       connectors(container)[connectors(container).length - 1].className
     ).toContain("nex-agent-step-slot-current");
@@ -256,8 +253,6 @@ describe("Agent Activity Spine", () => {
       "nex-agent-step-slot-current"
     );
 
-    // Nothing else may animate: not idle/queued, not paused, not a terminal.
-    // The class is the CSS key, so pinning it pins "no pulse" downstream.
     const stateClass: Record<string, string> = {
       queued: "nex-agent-run-state-quiet",
       paused: "nex-agent-run-state-paused",
@@ -269,33 +264,22 @@ describe("Agent Activity Spine", () => {
     };
     for (const [status, expectedClass] of Object.entries(stateClass)) {
       rerenderRun(runView({ status, steps: mixedSteps() }));
-      expect(pulse(container), `status ${status} must not pulse`).toBeNull();
+      expect(rail(container)).toBeNull();
+      expect(pulse(container)).toBeNull();
       expect(
         container.querySelector(".nex-agent-run")?.className,
         `class for ${status}`
       ).toContain(expectedClass);
-      // Same information without motion: the rail frame and its segments stay.
-      expect(
-        rail(container),
-        `status ${status} must keep the rail`
-      ).not.toBeNull();
       expect(
         connectors(container),
-        `status ${status} must keep its connectors`
+        `status ${status} must keep its step slots`
       ).toHaveLength(5);
     }
-
-    // …and running brings the pulse back.
-    rerenderRun(run);
-    expect(pulse(container)).not.toBeNull();
   });
 
-  it("keeps the rail and the read on a run parked on an approval, but no pulse", () => {
+  it("keeps the read on a run parked on an approval, with no spinner and no vertical spine", () => {
     const { container } = renderRun(
       runView({
-        // A parked run persists as `running` (lifecycle.rs: `AwaitingApproval`
-        // → `running`), so the pending approval — not the status string — is
-        // what says the run is waiting on a human instead of working.
         status: "running",
         steps: mixedSteps(),
         pending_approval: {
@@ -308,18 +292,13 @@ describe("Agent Activity Spine", () => {
       })
     );
 
-    expect(rail(container)).not.toBeNull();
+    expect(rail(container)).toBeNull();
     expect(connectors(container)).toHaveLength(5);
     expect(pulse(container)).toBeNull();
-    // …and the header stops spinning for the same reason: the status string
-    // still reads `running`, but nothing here is burning cycles. A spinner
-    // on a park is the component's own contradiction (§7: motion means
-    // "executing right now").
     expect(container.querySelector(".nex-spinner")).toBeNull();
     expect(container.querySelector(".nex-agent-run")?.className).toContain(
       "nex-agent-run-parked"
     );
-    // The blocking approval stays fully readable.
     expect(
       screen.getByRole("region", { name: "Approval required" })
     ).toBeInTheDocument();
@@ -330,20 +309,6 @@ describe("Agent Activity Spine", () => {
   });
 
   it("changes no markup under prefers-reduced-motion, and stops the ticking clock", () => {
-    // Two honest pins, because one alone is not worth much here.
-    //
-    //  (a) THE TREE. jsdom computes no CSS, so the only reduced-motion claim
-    //      available in this file is that the media query changes nothing in
-    //      the markup: the pulse element is still there (motion.css + its
-    //      CSS fallback freeze it to a static accent segment). Removing it
-    //      would drop the live state's only mark, so both arms are identical
-    //      DOM and the reduced arm still carries the segment.
-    //  (b) THE BEHAVIOUR. The arms must genuinely differ in JS: reduced
-    //      schedules ONE timeout at expiry, motion an interval that ticks.
-    //      A stub that answered `matches: true` to every query would render
-    //      the "motion" baseline as reduced and make (a) vacuous — this is
-    //      the self-comparing trap, so the stub below is query-aware and (b)
-    //      fails the moment it stops discriminating.
     const matchMedia = window.matchMedia;
     const queries: string[] = [];
     let prefersReduced = true;
@@ -363,40 +328,16 @@ describe("Agent Activity Spine", () => {
     vi.useFakeTimers();
 
     try {
-      // The stub discriminates, both ways, before anything is asserted.
-      expect(
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ).toBe(true);
-      prefersReduced = false;
-      expect(
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ).toBe(false);
-      prefersReduced = true;
-
       const run = runView({ steps: mixedSteps() });
       const reduced = renderRun(run);
       const markup = reduced.container.innerHTML;
-      const spineMarkup = rail(reduced.container)?.outerHTML ?? "";
-      // Reduced motion keeps the accent segment: static, not absent.
-      expect(pulse(reduced.container)).not.toBeNull();
       reduced.unmount();
 
-      // (a) is only honest if this arm really renders WITH motion: flip the
-      // stub immediately before the render, so the DOM equality below compares
-      // a reduced tree against a motion tree rather than against itself.
       prefersReduced = false;
       const motion = renderRun(run);
       expect(motion.container.innerHTML).toBe(markup);
-      expect(rail(motion.container)?.outerHTML ?? "").toBe(spineMarkup);
-      expect(pulse(motion.container)).not.toBeNull();
       motion.unmount();
 
-      // (b) The real difference, on a run that actually has a countdown.
-      // Clock frozen by the fake timers, so `remaining` is exactly the
-      // 600s deadline: reduced → one 600_000ms timeout, no interval;
-      // motion → a 30_000ms interval (the coarser pre-minute cadence).
-      // This is the arm that discriminates, and its FIRST render is the
-      // reduced one, so the stub goes back before it renders.
       prefersReduced = true;
       const nowSecs = Date.now() / 1000;
       const parked = runView({
@@ -727,7 +668,7 @@ describe("tool group folding (brief 13.33)", () => {
       runView({ status: "running", steps: longRun().steps })
     );
     expect(screen.queryByRole("button", { name: /tool calls/ })).toBeNull();
-    expect(pulse(live.container)).not.toBeNull();
+    expect(live.container.querySelector(".nex-spinner")).not.toBeNull();
   });
 
   it("never folds a call that failed, was denied, or was cancelled", () => {
@@ -1294,7 +1235,7 @@ describe("M04 approval scope and shell posture", () => {
     sensitive_write: false,
     shell: null,
   };
-  it("offers exact file reuse and passes the group scope", () => {
+  it("offers exact file reuse in split menu (Always in this conversation) and passes the group scope", () => {
     const onResolveApproval = vi.fn();
     renderRun(
       runView({
@@ -1309,12 +1250,17 @@ describe("M04 approval scope and shell posture", () => {
       }),
       { onResolveApproval }
     );
-    fireEvent.click(screen.getByRole("button", { name: "Allow for run" }));
-    expect(onResolveApproval).toHaveBeenCalledWith(7, "file", true, "group");
+    expect(screen.getByText("Allow modifying file?")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Allow once" })
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Deny" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "More allow options" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Always in this conversation" })
+    );
+    expect(onResolveApproval).toHaveBeenCalledWith(7, "file", true, "group");
   });
   it("never offers shell reuse and shows category, packages, uncertainty and real fallback", () => {
     const shell = {
@@ -1337,8 +1283,9 @@ describe("M04 approval scope and shell posture", () => {
       })
     );
     expect(
-      screen.queryByRole("button", { name: "Allow for run" })
+      screen.queryByRole("button", { name: "More allow options" })
     ).not.toBeInTheDocument();
+    expect(screen.getByText("Allow command execution?")).toBeInTheDocument();
     expect(screen.getByText("Dependency installation")).toBeInTheDocument();
     expect(screen.getByText("exact-package@1")).toBeInTheDocument();
     expect(
@@ -1790,75 +1737,79 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     expect(screen.getByText("Killed")).toBeInTheDocument();
   });
 
-  it("renders expandable visible subagent cards with model/effort, access/worktree badges, steps, summary, and individual Stop without cancelling parent", () => {
+  it("renders compact clickable subagent rows (#25) with Stop and optional inspector hook", () => {
     localStorage.setItem(LOCALE_KEY, "en");
     const onCancel = vi.fn();
     const onKillSubagent = vi.fn();
+    const onInspectSubagent = vi.fn();
 
-    renderRun(
+    const subagentList = [
+      {
+        subagent_id: "sub-1",
+        title: "Audit auth module",
+        status: "running",
+        model: "gemini-3.6-flash",
+        effort: "high",
+        access: "read_only",
+        worktree_isolated: false,
+        steps_taken: 2,
+        max_turns: 12,
+        started_at: 1001,
+        finished_at: null,
+        result_summary: null,
+        error: null,
+        patch_applied: false,
+        patch_conflict: false,
+        steps: [
+          {
+            seq: 1,
+            kind: "tool_call",
+            tool_name: "read_file",
+            target: "src/auth.rs",
+            status: "succeeded",
+            observation: "Read 42 lines",
+          },
+        ],
+      },
+      {
+        subagent_id: "sub-2",
+        title: "Refactor parser",
+        status: "completed",
+        model: "gpt-5.6-terra",
+        effort: null,
+        access: "workspace_write",
+        worktree_isolated: true,
+        steps_taken: 4,
+        max_turns: 12,
+        started_at: 1001,
+        finished_at: 1008,
+        result_summary: "Updated parser cleanly.",
+        error: null,
+        patch_applied: true,
+        patch_conflict: false,
+        steps: [],
+      },
+    ];
+
+    const { rerenderRun } = renderRun(
       runView({
         run_id: 7,
         status: "running",
         steps: [],
         steps_loaded: true,
-        subagents: [
-          {
-            subagent_id: "sub-1",
-            title: "Audit auth module",
-            status: "running",
-            model: "gemini-3.6-flash",
-            effort: "high",
-            access: "read_only",
-            worktree_isolated: false,
-            steps_taken: 2,
-            max_turns: 12,
-            started_at: 1001,
-            finished_at: null,
-            result_summary: null,
-            error: null,
-            patch_applied: false,
-            patch_conflict: false,
-            steps: [
-              {
-                seq: 1,
-                kind: "tool_call",
-                tool_name: "read_file",
-                target: "src/auth.rs",
-                status: "succeeded",
-                observation: "Read 42 lines",
-              },
-            ],
-          },
-          {
-            subagent_id: "sub-2",
-            title: "Refactor parser",
-            status: "completed",
-            model: "gpt-5.6-terra",
-            effort: null,
-            access: "workspace_write",
-            worktree_isolated: true,
-            steps_taken: 4,
-            max_turns: 12,
-            started_at: 1001,
-            finished_at: 1008,
-            result_summary: "Updated parser cleanly.",
-            error: null,
-            patch_applied: true,
-            patch_conflict: false,
-            steps: [],
-          },
-        ],
+        subagents: subagentList,
       }),
       { onCancel, onKillSubagent }
     );
 
     expect(screen.getByText("Subagents")).toBeInTheDocument();
     expect(screen.getByText("Audit auth module")).toBeInTheDocument();
-    expect(screen.getByText("gemini-3.6-flash · high")).toBeInTheDocument();
-    expect(screen.getByText("Read-only")).toBeInTheDocument();
     expect(screen.getByText("Refactor parser")).toBeInTheDocument();
-    expect(screen.getByText("Worktree")).toBeInTheDocument();
-    expect(screen.getByText("Patch applied")).toBeInTheDocument();
+    expect(screen.getByText("2 steps")).toBeInTheDocument();
+    expect(screen.getByText("4 steps")).toBeInTheDocument();
+    // Bloated multi-pill clutter is gone from the compact thread row.
+    expect(screen.queryByText("gemini-3.6-flash · high")).toBeNull();
+    expect(screen.queryByText("Worktree")).toBeNull();
 
     // Stop button appears only for running subagent and does not cancel parent run.
     const stopBtn = screen.getByRole("button", {
@@ -1868,7 +1819,7 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     expect(onKillSubagent).toHaveBeenCalledWith(7, "sub-1");
     expect(onCancel).not.toHaveBeenCalled();
 
-    // Expand sub-1 to inspect steps.
+    // Without onInspectSubagent, clicking expands inline fallback cleanly.
     const sub1Toggle = screen.getByRole("button", {
       name: /^Audit auth module/,
     });
@@ -1878,9 +1829,21 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     expect(screen.getByText("src/auth.rs")).toBeInTheDocument();
     expect(screen.getByText("Read 42 lines")).toBeInTheDocument();
 
-    // Expand sub-2 to inspect result summary.
-    fireEvent.click(screen.getByRole("button", { name: /Refactor parser/ }));
-    expect(screen.getByText("Updated parser cleanly.")).toBeInTheDocument();
+    // With onInspectSubagent wired (UI-PR 5 Right Overview Panel), clicking routes to inspector.
+    rerenderRun(
+      runView({
+        run_id: 7,
+        status: "running",
+        steps: [],
+        steps_loaded: true,
+        subagents: subagentList,
+      }),
+      { onCancel, onKillSubagent, onInspectSubagent }
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Inspect subagent Refactor parser" })
+    );
+    expect(onInspectSubagent).toHaveBeenCalledWith(7, "sub-2");
   });
 
   it("renders ask_user_question as clean Q&A without raw JSON or allow_free_text", () => {

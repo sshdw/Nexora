@@ -29,6 +29,7 @@ import type { Attachment, CommandError, Message } from "../lib/tauri";
 import type { ConversationStore } from "../lib/useConversation";
 import type { AgentRunView } from "../lib/useAgentRun";
 import type { AutonomyStore } from "../lib/useAutonomy";
+import type { ComposerPromptDraftStore } from "../lib/useComposerContext";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import { LOCALE_KEY, LocaleProvider } from "../lib/useLocale";
 import ConversationView from "./ConversationView";
@@ -812,5 +813,334 @@ describe("Stage 12 PR 1: streaming Markdown, smart scroll, and IPC error formatt
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Provider timed out");
     expect(alert.textContent).not.toContain("[object Object]");
+  });
+});
+
+describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover actions, Ctrl+F, Scrubber", () => {
+  it("removes You/Assistant/model headers, renders right user bubble + bare left assistant with Copy & Retry", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(window.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    try {
+      conversationMessages = [
+        {
+          id: 10,
+          conversation_id: 1,
+          role: "user",
+          content: "Explain the thread layout",
+          provider_id: null,
+          model_name: null,
+          created_at: 1_700_000_000,
+        },
+        {
+          id: 11,
+          conversation_id: 1,
+          role: "assistant",
+          content: "Here is the layout summary.",
+          provider_id: 1,
+          model_name: "gemini-3.6-flash",
+          created_at: 1_700_000_060,
+        },
+      ];
+
+      const { container } = render(pane());
+
+      // No noisy You / Assistant / model_name headers in thread (#9, #14).
+      expect(container.querySelector(".nex-message-meta")).toBeNull();
+      expect(screen.queryByText("You")).toBeNull();
+      expect(screen.queryByText("Assistant")).toBeNull();
+
+      // User message is wrapped in a monochrome bubble; assistant is bare canvas.
+      const userArticle = container.querySelector(
+        'article[data-message-id="10"]'
+      )!;
+      expect(userArticle).toHaveClass("nex-message-user");
+      expect(userArticle.querySelector(".nex-message-bubble")).not.toBeNull();
+
+      const assistantArticle = container.querySelector(
+        'article[data-message-id="11"]'
+      )!;
+      expect(assistantArticle).toHaveClass("nex-message-assistant");
+      expect(assistantArticle.querySelector(".nex-message-bubble")).toBeNull();
+
+      // Copy works on user and assistant turns.
+      fireEvent.click(
+        within(userArticle as HTMLElement).getByRole("button", {
+          name: "Copy message",
+        })
+      );
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith("Explain the thread layout")
+      );
+
+      // Retry / Regenerate re-submits the preceding user prompt.
+      fireEvent.click(
+        within(assistantArticle as HTMLElement).getByRole("button", {
+          name: "Retry",
+        })
+      );
+      await waitFor(() =>
+        expect(startAgentRunMock).toHaveBeenCalledWith(
+          1,
+          "Explain the thread layout",
+          "gemini",
+          "gemini-3.6-flash",
+          null,
+          false,
+          []
+        )
+      );
+    } finally {
+      delete (window.navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it("opens Ctrl+F find-in-thread bar instantly, counts & steps matches, and closes on Escape", () => {
+    conversationMessages = [
+      {
+        id: 20,
+        conversation_id: 1,
+        role: "user",
+        content: "Check alpha token once",
+        provider_id: null,
+        model_name: null,
+        created_at: 1_700_000_000,
+      },
+      {
+        id: 21,
+        conversation_id: 1,
+        role: "assistant",
+        content: "Found alpha and another alpha here.",
+        provider_id: 1,
+        model_name: "gemini-3.6-flash",
+        created_at: 1_700_000_060,
+      },
+    ];
+
+    render(pane());
+    expect(screen.queryByRole("search", { name: "Find in conversation" })).toBeNull();
+
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const searchBar = screen.getByRole("search", {
+      name: "Find in conversation",
+    });
+    const input = within(searchBar).getByRole("searchbox");
+    expect(input).toHaveFocus();
+
+    fireEvent.change(input, { target: { value: "alpha" } });
+    expect(within(searchBar).getByRole("status")).toHaveTextContent("1/3");
+
+    fireEvent.click(
+      within(searchBar).getByRole("button", { name: "Next match" })
+    );
+    expect(within(searchBar).getByRole("status")).toHaveTextContent("2/3");
+
+    fireEvent.click(
+      within(searchBar).getByRole("button", { name: "Previous match" })
+    );
+    expect(within(searchBar).getByRole("status")).toHaveTextContent("1/3");
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("search", { name: "Find in conversation" })).toBeNull();
+  });
+
+  it("preserves unsent composer draft and pending promptContext references when retrying an assistant message", async () => {
+    conversationMessages = [
+      {
+        id: 30,
+        conversation_id: 1,
+        role: "user",
+        content: "Summarize the diff",
+        provider_id: null,
+        model_name: null,
+        created_at: 1_700_000_000,
+      },
+      {
+        id: 31,
+        conversation_id: 1,
+        role: "assistant",
+        content: "First summary attempt.",
+        provider_id: 1,
+        model_name: "gemini-3.6-flash",
+        created_at: 1_700_000_060,
+      },
+    ];
+
+    const setDraftSpy = vi.fn();
+    const onDraftAcceptedSpy = vi.fn();
+    const promptDraftUpdateSpy = vi.fn();
+    const promptDraftStore: ComposerPromptDraftStore = {
+      value: {
+        workspaceRoot: null,
+        explicit: [],
+        contexts: [
+          {
+            label: "src/app.ts",
+            reference: {
+              selector: { kind: "file", path: "src/app.ts" },
+              revision: "rev-1",
+            },
+          },
+        ],
+        excluded: [],
+      },
+      update: promptDraftUpdateSpy,
+    };
+
+    const { container } = render(
+      <LocaleProvider>
+        <ConversationView
+          conversationId={1}
+          selectedProvider="gemini"
+          selectedModel="gemini-3.6-flash"
+          models={["gemini-3.6-flash"]}
+          onSelectModel={() => {}}
+          modelError={null}
+          autonomy={autonomyStub()}
+          onOpenSettings={() => {}}
+          draft="Unsent follow-up draft"
+          setDraft={setDraftSpy}
+          onDraftAccepted={onDraftAcceptedSpy}
+          promptDraft={promptDraftStore}
+          workspace={workspaceStub()}
+        />
+      </LocaleProvider>
+    );
+
+    const assistantArticle = container.querySelector(
+      'article[data-message-id="31"]'
+    ) as HTMLElement;
+    fireEvent.click(
+      within(assistantArticle).getByRole("button", { name: "Retry" })
+    );
+
+    await waitFor(() =>
+      expect(startAgentRunMock).toHaveBeenCalledWith(
+        1,
+        "Summarize the diff",
+        "gemini",
+        "gemini-3.6-flash",
+        null,
+        false,
+        []
+      )
+    );
+    expect(setDraftSpy).not.toHaveBeenCalled();
+    expect(onDraftAcceptedSpy).not.toHaveBeenCalled();
+    expect(promptDraftUpdateSpy).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Message")).toHaveValue(
+      "Unsent follow-up draft"
+    );
+  });
+
+  it("scopes Ctrl+F to the active/focused pane in Split view and updates matches during live streaming_text", () => {
+    conversationMessages = [
+      {
+        id: 40,
+        conversation_id: 1,
+        role: "user",
+        content: "Needle once",
+        provider_id: null,
+        model_name: null,
+        created_at: 1_700_000_000,
+      },
+    ];
+
+    const renderSplit = () => (
+      <LocaleProvider>
+        <div data-testid="primary-pane">
+          <ConversationView
+            conversationId={1}
+            isActive
+            selectedProvider="gemini"
+            selectedModel="gemini-3.6-flash"
+            models={["gemini-3.6-flash"]}
+            onSelectModel={() => {}}
+            modelError={null}
+            autonomy={autonomyStub()}
+            onOpenSettings={() => {}}
+            draft=""
+            setDraft={() => {}}
+            workspace={workspaceStub()}
+          />
+        </div>
+        <div data-testid="secondary-pane">
+          <ConversationView
+            conversationId={2}
+            isActive={false}
+            selectedProvider="gemini"
+            selectedModel="gemini-3.6-flash"
+            models={["gemini-3.6-flash"]}
+            onSelectModel={() => {}}
+            modelError={null}
+            autonomy={autonomyStub()}
+            onOpenSettings={() => {}}
+            draft=""
+            setDraft={() => {}}
+            workspace={workspaceStub()}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const { rerender } = render(renderSplit());
+    const primaryPane = screen.getByTestId("primary-pane");
+    const secondaryPane = screen.getByTestId("secondary-pane");
+
+    // With focus outside both panes, Ctrl+F opens only in the active (primary) pane.
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const primaryFindBar = within(primaryPane).getByRole("search", {
+      name: "Find in conversation",
+    });
+    expect(primaryFindBar).toBeInTheDocument();
+    expect(
+      within(secondaryPane).queryByRole("search", {
+        name: "Find in conversation",
+      })
+    ).toBeNull();
+
+    const primaryInput = within(primaryFindBar).getByRole("searchbox");
+    expect(primaryInput).toHaveAttribute("type", "text");
+    fireEvent.change(primaryInput, { target: { value: "needle" } });
+    expect(within(primaryFindBar).getByRole("status")).toHaveTextContent("1/1");
+
+    // Live agent streaming_text increments match count without closing find bar.
+    agentRuns = [
+      {
+        run_id: 105,
+        conversation_id: 1,
+        status: "running",
+        model: "gemini-3.6-flash",
+        started_at: 1_700_000_010,
+        finished_at: null,
+        error: null,
+        steps: [],
+        steps_loaded: true,
+        total_steps: 0,
+        pending_approval: null,
+        pending_question: null,
+        streaming_text: "Streaming a second needle token",
+      },
+    ];
+    rerender(renderSplit());
+    expect(within(primaryFindBar).getByRole("status")).toHaveTextContent("1/2");
+
+    // Focusing inside the secondary pane and pressing Ctrl+F opens find ONLY in
+    // the secondary pane and closes the primary pane's find bar.
+    const secondaryComposer = within(secondaryPane).getByLabelText("Message");
+    secondaryComposer.focus();
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    expect(
+      within(secondaryPane).getByRole("search", {
+        name: "Find in conversation",
+      })
+    ).toBeInTheDocument();
+    expect(
+      within(primaryPane).queryByRole("search", {
+        name: "Find in conversation",
+      })
+    ).toBeNull();
   });
 });

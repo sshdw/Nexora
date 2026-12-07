@@ -94,4 +94,18 @@ describe("QuestionPanel (Stage 6 PR 6A)", () => {
     expect(screen.getByText("Confirm branch?")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "main" })).not.toBeChecked();
   });
+
+  it("renders numbered option badges cleanly without exposing raw JSON or allow_free_text keys", () => {
+    const { container } = render(
+      <LocaleProvider>
+        <QuestionPanel question={makeQuestion()} onSubmit={vi.fn()} />
+      </LocaleProvider>
+    );
+
+    const badges = container.querySelectorAll(".nex-question-index");
+    expect(Array.from(badges).map((el) => el.textContent)).toEqual(["1", "2"]);
+    expect(container.textContent).not.toContain("allow_free_text");
+    expect(container.textContent).not.toContain("multi_select");
+    expect(container.textContent).not.toContain("selected_options");
+  });
 });

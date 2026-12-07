@@ -28,7 +28,7 @@ import {
 } from "react";
 import type { CSSProperties } from "react";
 
-import { formatRelativeTime } from "../lib/format";
+import { formatClockTime } from "../lib/format";
 import {
   agentSetMode,
   cancelAgentRun,
@@ -53,20 +53,23 @@ import { useAgentRun } from "../lib/useAgentRun";
 import { useAttachments } from "../lib/useAttachments";
 import { useComposerContext, type ComposerPromptDraftStore } from "../lib/useComposerContext";
 import { useConversation } from "../lib/useConversation";
+import { useReducedMotion } from "../lib/useReducedMotion";
 import { useWorkQueue } from "../lib/useWorkQueue";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import AgentRunSteps from "./AgentRunSteps";
 import ApprovalPanel from "./runSteps/ApprovalPanel";
 import Composer from "./Composer";
 import ConfirmDialog from "./ConfirmDialog";
+import MessageScrubber, { buildScrubberTurns } from "./MessageScrubber";
 import PlanDecisionPanel from "./PlanDecisionPanel";
 import QuestionPanel from "./QuestionPanel";
+import ThreadFindBar from "./ThreadFindBar";
 import WorkQueueStrip from "./WorkQueueStrip";
 import MessageMarkdown from "./MessageMarkdown";
 import ThinkingBlock from "./ThinkingBlock";
 import type { ModelConnectionGroup } from "./ModelPicker";
 import { useStrings } from "../lib/useLocale";
-import { ArrowDownIcon } from "./icons";
+import { ArrowDownIcon, CheckIcon, CopyIcon, RetryIcon } from "./icons";
 import LoadingIndicator from "./LoadingIndicator";
 
 const AT_BOTTOM_THRESHOLD_PX = 48;
@@ -119,6 +122,12 @@ export interface ConversationViewProps {
     attachmentIds?: number[];
   } | null;
   onInitialPromptConsumed?: () => void;
+  /** Optional handler when clicking a workspace file chip in Markdown (UI-PR 5). */
+  onOpenFile?: (path: string) => void;
+  /** Optional handler when clicking a compact subagent row in AgentRunSteps (UI-PR 5). */
+  onInspectSubagent?: (runId: number, subagentId: string) => void;
+  /** Whether this pane is the primary/active pane (used to scope Ctrl+F in Split view). */
+  isActive?: boolean;
 }
 
 export default function ConversationView({
@@ -145,8 +154,12 @@ export default function ConversationView({
   workspace,
   initialPrompt,
   onInitialPromptConsumed,
+  onOpenFile,
+  onInspectSubagent,
+  isActive = true,
 }: ConversationViewProps) {
-  const { locale, t } = useStrings();
+  const { t } = useStrings();
+  const reducedMotion = useReducedMotion();
   const [undo, setUndo] = useState<{ runId: number; turn: number; count: number } | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
   const {
@@ -212,6 +225,7 @@ export default function ConversationView({
   const [compactBusy, setCompactBusy] = useState<boolean>(false);
   const [manualCompactVersion, setManualCompactVersion] = useState<number>(0);
   const [compactNotice, setCompactNotice] = useState<string | null>(null);
+  const paneRootRef = useRef<HTMLDivElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const chatDraftRef = useRef<{ conversationId: number; draft: string } | null>(
     null
@@ -389,11 +403,89 @@ export default function ConversationView({
 
   const shouldAutoScrollRef = useRef(true);
   const [showScrollDown, setShowScrollDown] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [activeMessageId, setActiveMessageId] = useState<number | null>(null);
+  const [copiedMessageId, setCopiedMessageId] = useState<number | null>(null);
+  const copyResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     shouldAutoScrollRef.current = true;
     setShowScrollDown(false);
+    setFindOpen(false);
+    setActiveMessageId(null);
   }, [conversationId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "f"
+      ) {
+        const root = paneRootRef.current;
+        if (!root || root.closest('[aria-hidden="true"], .nex-main-hidden')) {
+          return;
+        }
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+          return;
+        }
+        const activeEl = document.activeElement;
+        const focusInsideThisPane =
+          activeEl instanceof Node && root.contains(activeEl);
+        if (!focusInsideThisPane) {
+          const focusInsideOtherPane =
+            activeEl instanceof Element &&
+            activeEl.closest(".nex-main-conversation") !== null;
+          if (focusInsideOtherPane || !isActive) {
+            setFindOpen(false);
+            return;
+          }
+        }
+        event.preventDefault();
+        setFindOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isActive]);
+
+  const scrubberTurns = useMemo(
+    () => buildScrubberTurns(messages),
+    [messages]
+  );
+
+  const syncActiveMessageFromScroll = useCallback((el: HTMLDivElement) => {
+    const nodes = el.querySelectorAll<HTMLElement>("[data-message-id]");
+    if (nodes.length === 0) return;
+    const containerRect = el.getBoundingClientRect();
+    const anchorY = containerRect.top + Math.min(120, containerRect.height * 0.35);
+    let candidateId: number | null = null;
+    for (const node of nodes) {
+      const id = Number(node.dataset.messageId);
+      if (!Number.isFinite(id)) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.top <= anchorY) {
+        candidateId = id;
+      } else if (candidateId === null) {
+        candidateId = id;
+        break;
+      } else {
+        break;
+      }
+    }
+    if (candidateId !== null) {
+      setActiveMessageId((prev) => (prev === candidateId ? prev : candidateId));
+    }
+  }, []);
 
   const handleThreadScroll = useCallback(() => {
     const el = threadRef.current;
@@ -403,26 +495,61 @@ export default function ConversationView({
       AT_BOTTOM_THRESHOLD_PX;
     shouldAutoScrollRef.current = atBottom;
     setShowScrollDown(!atBottom);
-  }, []);
+    syncActiveMessageFromScroll(el);
+  }, [syncActiveMessageFromScroll]);
 
   const scrollToBottom = useCallback(() => {
     const el = threadRef.current;
     shouldAutoScrollRef.current = true;
     setShowScrollDown(false);
     if (!el) return;
-    const reduced =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (typeof el.scrollTo === "function") {
       el.scrollTo({
         top: el.scrollHeight,
-        behavior: reduced ? "auto" : "smooth",
+        behavior: reducedMotion ? "auto" : "smooth",
       });
     } else {
       el.scrollTop = el.scrollHeight;
     }
-  }, []);
+  }, [reducedMotion]);
+
+  const jumpToMessage = useCallback(
+    (messageId: number) => {
+      const el = threadRef.current;
+      if (!el) return;
+      const target = el.querySelector<HTMLElement>(
+        `[data-message-id="${messageId}"]`
+      );
+      if (!target) return;
+      shouldAutoScrollRef.current = false;
+      setActiveMessageId(messageId);
+      if (typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({
+          behavior: reducedMotion ? "auto" : "smooth",
+          block: "start",
+        });
+      }
+    },
+    [reducedMotion]
+  );
+
+  const handleCopyMessage = useCallback(
+    async (messageId: number, content: string) => {
+      try {
+        await navigator.clipboard.writeText(content);
+        setCopiedMessageId(messageId);
+        if (copyResetTimerRef.current !== null) {
+          window.clearTimeout(copyResetTimerRef.current);
+        }
+        copyResetTimerRef.current = window.setTimeout(() => {
+          setCopiedMessageId((curr) => (curr === messageId ? null : curr));
+        }, 1500);
+      } catch {
+        // Clipboard unavailable in restricted environment; fail silently.
+      }
+    },
+    []
+  );
 
   // Keep the newest message in view only when the user is already at the bottom.
   useLayoutEffect(() => {
@@ -711,15 +838,18 @@ export default function ConversationView({
       content: string,
       useAgentMode: boolean,
       usePlanMode: boolean,
-      overrideAttachmentIds?: number[]
+      overrideAttachmentIds?: number[],
+      options?: { preserveDraft?: boolean }
     ) => {
       if (!content || !selectedProvider || !selectedModel) return;
       shouldAutoScrollRef.current = true;
       setShowScrollDown(false);
+      const preserveDraft = options?.preserveDraft === true;
       const attachmentIds =
         overrideAttachmentIds ?? attachments.map((attachment) => attachment.id);
+      const references = preserveDraft ? undefined : promptContext.references;
       const hasAutomaticSkills = Boolean(
-        promptContext.references?.automatic_skills?.length
+        references?.automatic_skills?.length
       );
       // Agent path: opt-in streaming via start_agent_run (DP-3, DP-4).
       if (useAgentMode) {
@@ -735,10 +865,12 @@ export default function ConversationView({
             effectiveEffort,
             useAgentMode && usePlanMode,
             attachmentIds,
-            ...(promptContext.references ? [promptContext.references] : [])
+            ...(references ? [references] : [])
           );
-          clearAcceptedDraft(submittedDraft);
-          promptContext.consumeSelection();
+          if (!preserveDraft) {
+            clearAcceptedDraft(submittedDraft);
+            promptContext.consumeSelection();
+          }
           // User message persisted before spawn; refresh both histories.
           await Promise.all([refreshAttachments(), reloadAgent()]);
           onMessageSent?.();
@@ -762,13 +894,13 @@ export default function ConversationView({
         selectedModel,
         attachmentIds,
         effectiveEffort,
-        ...(promptContext.references ? [promptContext.references] : [])
+        ...(references ? [references] : [])
       );
       // Admission can reject before the user message is persisted. Keep the
       // draft for every failure, including provider requests. On success the
       // tab owns draft reconciliation even if this pane has unmounted.
       // History remains exclusively backend-owned (DATABASE.md §7.2).
-      if (failure === null) {
+      if (failure === null && !preserveDraft) {
         clearAcceptedDraft(submittedDraft);
         promptContext.consumeSelection();
       }
@@ -945,6 +1077,43 @@ export default function ConversationView({
   // per-row borders). Runs break the chain.
   let prevThreadRole: string | null = null;
 
+  // Map each assistant message ID to the nearest preceding user prompt so the
+  // assistant hover action bar can offer one-click Retry / Regenerate.
+  const retryPromptByAssistantId = useMemo(() => {
+    const map = new Map<number, string>();
+    let lastUserPrompt: string | null = null;
+    for (const msg of messages) {
+      if (msg.role === "user") {
+        const trimmed = msg.content.trim();
+        if (trimmed) lastUserPrompt = trimmed;
+      } else if (msg.role === "assistant" && lastUserPrompt !== null) {
+        map.set(msg.id, lastUserPrompt);
+      }
+    }
+    return map;
+  }, [messages]);
+
+  const handleRetryAssistant = useCallback(
+    (assistantMessageId: number) => {
+      if (!ready || sending || agentBusy || hasActiveRun) return;
+      const prompt = retryPromptByAssistantId.get(assistantMessageId);
+      if (!prompt) return;
+      void submitContent(prompt, agentMode, planMode, [], {
+        preserveDraft: true,
+      });
+    },
+    [
+      agentBusy,
+      agentMode,
+      hasActiveRun,
+      planMode,
+      ready,
+      retryPromptByAssistantId,
+      sending,
+      submitContent,
+    ]
+  );
+
   // An empty conversation is not a scrolled thread with a footer: it IS the
   // composer, centred, with nothing above it (D1). The class carries that
   // state so the stage can centre the card and drop the composer's footer
@@ -952,8 +1121,19 @@ export default function ConversationView({
   // another field is never robbed.
   const emptyStage = !loading && threadItems.length === 0;
 
+  const findContentVersion = `${contextRevision}:${streamingText?.length ?? 0}:${activeRun?.streaming_text?.length ?? 0}`;
+
   return (
-    <div className={"nex-main-conversation" + (emptyStage ? " is-empty" : "")}>
+    <div
+      ref={paneRootRef}
+      className={"nex-main-conversation" + (emptyStage ? " is-empty" : "")}
+    >
+      <ThreadFindBar
+        open={findOpen}
+        containerRef={threadRef}
+        onClose={() => setFindOpen(false)}
+        contentVersion={findContentVersion}
+      />
       <div
         className="nex-thread"
         ref={threadRef}
@@ -961,176 +1141,279 @@ export default function ConversationView({
         role="log"
         aria-label={t("conv.messagesAria")}
       >
-        {loading ? (
-          <LoadingIndicator label={t("conv.loadingMessages")} />
-        ) : (
-          threadItems.map((item) => {
-            if (item.kind === "run") {
-              prevThreadRole = null;
-              const runFinal = item.run.final_content?.trim() ?? "";
-              const hasPersistedAssistant =
-                runFinal.length > 0 &&
-                messages.some(
-                  (m) =>
-                    m.role === "assistant" &&
-                    m.created_at >= item.run.started_at &&
-                    m.content.trim() === runFinal
+          {loading ? (
+            <LoadingIndicator label={t("conv.loadingMessages")} />
+          ) : (
+            threadItems.map((item) => {
+              if (item.kind === "run") {
+                prevThreadRole = null;
+                const runFinal = item.run.final_content?.trim() ?? "";
+                const hasPersistedAssistant =
+                  runFinal.length > 0 &&
+                  messages.some(
+                    (m) =>
+                      m.role === "assistant" &&
+                      m.created_at >= item.run.started_at &&
+                      m.content.trim() === runFinal
+                  );
+                return (
+                  <AgentRunSteps
+                    key={`run-${item.run.run_id}`}
+                    run={item.run}
+                    supportsThinking={
+                      selectedCapabilities?.supports_thinking ?? null
+                    }
+                    showFinalResult={!hasPersistedAssistant}
+                    hasActiveRun={hasActiveRun}
+                    renderApprovalInline={false}
+                    onResolveApproval={dispatchAgentApprove}
+                    onCancel={dispatchAgentCancel}
+                    onKillSubagent={dispatchKillSubagent}
+                    onInspectSubagent={onInspectSubagent}
+                    onOpenFile={onOpenFile}
+                    onContinue={dispatchAgentContinue}
+                    onPause={dispatchAgentPause}
+                    onResume={dispatchAgentResume}
+                    onExpandStep={dispatchExpandStep}
+                    onCollapseStep={dispatchCollapseStep}
+                    onLoadRunSteps={dispatchLoadRunSteps}
+                    onLoadCheckpoints={dispatchLoadCheckpoints}
+                    onRevertCheckpoint={revertCheckpoint}
+                    onRevertTurn={revertTurn}
+                  />
                 );
+              }
+              const isFresh = freshMessageIds?.has(item.message.id) ?? false;
+              const grouped = prevThreadRole === item.message.role;
+              prevThreadRole = item.message.role;
+              const isUser = item.message.role === "user";
+              const isCopied = copiedMessageId === item.message.id;
+              const canRetry =
+                !isUser &&
+                retryPromptByAssistantId.has(item.message.id) &&
+                ready &&
+                !sending &&
+                !agentBusy &&
+                !hasActiveRun;
+              const clockTime = formatClockTime(item.message.created_at);
               return (
-                <AgentRunSteps
-                  key={`run-${item.run.run_id}`}
-                  run={item.run}
+                <article
+                  key={`msg-${item.message.id}`}
+                  data-message-id={item.message.id}
+                  data-role={item.message.role}
+                  aria-label={
+                    isUser ? t("conv.authorYou") : t("conv.authorAssistant")
+                  }
+                  className={
+                    "nex-message " +
+                    (isUser ? "nex-message-user" : "nex-message-assistant") +
+                    (grouped ? " nex-message-grouped" : "") +
+                    (isFresh ? " nex-message-enter" : "")
+                  }
+                  style={
+                    isFresh
+                      ? ({
+                          "--nex-chat-insert-index":
+                            freshOrder.get(item.message.id) ?? 0,
+                        } as CSSProperties)
+                      : undefined
+                  }
+                >
+                  {isUser ? (
+                    <>
+                      <div className="nex-message-bubble">
+                        <div className="nex-message-body">
+                          {(item.message.attachments?.length ?? 0) > 0 && (
+                            <ul
+                              className="nex-message-attachments"
+                              aria-label={t("conv.attachedFiles")}
+                            >
+                              {item.message.attachments?.map((attachment) => (
+                                <li key={attachment.id} className="nex-chip">
+                                  <span className="nex-chip-name">
+                                    {attachment.file_name}
+                                  </span>
+                                  {attachment.availability === "missing" && (
+                                    <span className="nex-attachment-missing">
+                                      {t("conv.attachmentMissing")}
+                                    </span>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {/* ADD-01: user text stays plain escaped text. */}
+                          {item.message.content}
+                        </div>
+                      </div>
+                      <div
+                        className="nex-message-actions nex-message-actions-user"
+                        aria-label={t("conv.messageActionsAria")}
+                      >
+                        <time
+                          className="nex-message-time"
+                          dateTime={new Date(
+                            item.message.created_at * 1000
+                          ).toISOString()}
+                        >
+                          {clockTime}
+                        </time>
+                        <button
+                          type="button"
+                          className="nex-message-action-btn"
+                          aria-label={
+                            isCopied
+                              ? t("conv.copiedMessage")
+                              : t("conv.copyMessage")
+                          }
+                          onClick={() =>
+                            void handleCopyMessage(
+                              item.message.id,
+                              item.message.content
+                            )
+                          }
+                        >
+                          {isCopied ? (
+                            <CheckIcon size={16} />
+                          ) : (
+                            <CopyIcon size={16} />
+                          )}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="nex-message-body">
+                        {thinkingByMessageId[item.message.id] && (
+                          <ThinkingBlock
+                            thinking={thinkingByMessageId[item.message.id]}
+                            supportsThinking={
+                              selectedCapabilities?.supports_thinking ?? null
+                            }
+                          />
+                        )}
+                        {(item.message.attachments?.length ?? 0) > 0 && (
+                          <ul
+                            className="nex-message-attachments"
+                            aria-label={t("conv.attachedFiles")}
+                          >
+                            {item.message.attachments?.map((attachment) => (
+                              <li key={attachment.id} className="nex-chip">
+                                <span className="nex-chip-name">
+                                  {attachment.file_name}
+                                </span>
+                                {attachment.availability === "missing" && (
+                                  <span className="nex-attachment-missing">
+                                    {t("conv.attachmentMissing")}
+                                  </span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        <MessageMarkdown
+                          messageId={item.message.id}
+                          content={item.message.content}
+                          onOpenFile={onOpenFile}
+                        />
+                      </div>
+                      <div
+                        className="nex-message-actions nex-message-actions-assistant"
+                        aria-label={t("conv.messageActionsAria")}
+                      >
+                        <button
+                          type="button"
+                          className="nex-message-action-btn"
+                          aria-label={
+                            isCopied
+                              ? t("conv.copiedMessage")
+                              : t("conv.copyMessage")
+                          }
+                          onClick={() =>
+                            void handleCopyMessage(
+                              item.message.id,
+                              item.message.content
+                            )
+                          }
+                        >
+                          {isCopied ? (
+                            <CheckIcon size={16} />
+                          ) : (
+                            <CopyIcon size={16} />
+                          )}
+                        </button>
+                        {retryPromptByAssistantId.has(item.message.id) && (
+                          <button
+                            type="button"
+                            className="nex-message-action-btn"
+                            aria-label={t("conv.retryTurn")}
+                            disabled={!canRetry}
+                            onClick={() => handleRetryAssistant(item.message.id)}
+                          >
+                            <RetryIcon size={16} />
+                          </button>
+                        )}
+                        <time
+                          className="nex-message-time"
+                          dateTime={new Date(
+                            item.message.created_at * 1000
+                          ).toISOString()}
+                        >
+                          {clockTime}
+                        </time>
+                      </div>
+                    </>
+                  )}
+                </article>
+              );
+            })
+          )}
+          {sending && !agentMode && (streamingText || streamingThinking) && (
+            <article
+              className="nex-message nex-message-assistant nex-message-streaming"
+              aria-live="polite"
+              aria-label={t("conv.authorAssistant")}
+            >
+              {streamingThinking && (
+                <ThinkingBlock
+                  thinking={streamingThinking}
+                  streaming
                   supportsThinking={
                     selectedCapabilities?.supports_thinking ?? null
                   }
-                  showFinalResult={!hasPersistedAssistant}
-                  hasActiveRun={hasActiveRun}
-                  renderApprovalInline={false}
-                  onResolveApproval={dispatchAgentApprove}
-                  onCancel={dispatchAgentCancel}
-                  onKillSubagent={dispatchKillSubagent}
-                  onContinue={dispatchAgentContinue}
-                  onPause={dispatchAgentPause}
-                  onResume={dispatchAgentResume}
-                  onExpandStep={dispatchExpandStep}
-                  onCollapseStep={dispatchCollapseStep}
-                  onLoadRunSteps={dispatchLoadRunSteps}
-                  onLoadCheckpoints={dispatchLoadCheckpoints}
-                  onRevertCheckpoint={revertCheckpoint}
-                  onRevertTurn={revertTurn}
                 />
-              );
-            }
-            const isFresh = freshMessageIds?.has(item.message.id) ?? false;
-            const grouped = prevThreadRole === item.message.role;
-            prevThreadRole = item.message.role;
-            return (
-              <article
-                key={`msg-${item.message.id}`}
-                className={
-                  "nex-message " +
-                  (item.message.role === "user"
-                    ? "nex-message-user"
-                    : "nex-message-assistant") +
-                  (grouped ? " nex-message-grouped" : "") +
-                  (isFresh ? " nex-message-enter" : "")
-                }
-                style={
-                  isFresh
-                    ? ({
-                        "--nex-chat-insert-index":
-                          freshOrder.get(item.message.id) ?? 0,
-                      } as CSSProperties)
-                    : undefined
-                }
-              >
-                <div className="nex-message-meta">
-                  <span className="nex-message-author">
-                    {item.message.role === "user"
-                      ? t("conv.authorYou")
-                      : t("conv.authorAssistant")}
-                  </span>
-                  {item.message.role === "assistant" &&
-                    item.message.model_name && (
-                      <span
-                        className="nex-message-origin"
-                        title={t("conv.originTitle")}
-                      >
-                        {item.message.model_name}
-                      </span>
-                    )}
-                  <time
-                    className="nex-message-time"
-                    dateTime={new Date(
-                      item.message.created_at * 1000
-                    ).toISOString()}
-                  >
-                    {formatRelativeTime(item.message.created_at, locale)}
-                  </time>
-                </div>
-                <div className="nex-message-body">
-                  {item.message.role === "assistant" &&
-                    thinkingByMessageId[item.message.id] && (
-                      <ThinkingBlock
-                        thinking={thinkingByMessageId[item.message.id]}
-                        supportsThinking={
-                          selectedCapabilities?.supports_thinking ?? null
-                        }
-                      />
-                    )}
-                  {/* ADD-01: only model-authored bodies are markdown-
-                      interpreted (05-ADD §3.1); user text is data, not
-                      formatting, and stays plain escaped text. */}
-                  {(item.message.attachments?.length ?? 0) > 0 && (
-                    <ul className="nex-message-attachments" aria-label={t("conv.attachedFiles")}>
-                      {item.message.attachments?.map((attachment) => (
-                        <li key={attachment.id} className="nex-chip">
-                          <span className="nex-chip-name">{attachment.file_name}</span>
-                          {attachment.availability === "missing" && <span className="nex-attachment-missing">{t("conv.attachmentMissing")}</span>}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {item.message.role === "assistant" ? (
-                    <MessageMarkdown
-                      messageId={item.message.id}
-                      content={item.message.content}
-                    />
-                  ) : (
-                    item.message.content
-                  )}
-                </div>
-              </article>
-            );
-          })
-        )}
-        {sending && !agentMode && (streamingText || streamingThinking) && (
-          <article
-            className="nex-message nex-message-assistant nex-message-streaming"
-            aria-live="polite"
-          >
-            <div className="nex-message-meta">
-              <span className="nex-message-author">
-                {t("conv.authorAssistant")}
-              </span>
-              {selectedModel && (
-                <span className="nex-message-origin">{selectedModel}</span>
               )}
+              {streamingText && (
+                <div className="nex-message-body">
+                  <MessageMarkdown
+                    messageId={-1}
+                    content={streamingText}
+                    onOpenFile={onOpenFile}
+                  />
+                </div>
+              )}
+            </article>
+          )}
+          {sending && !agentMode && !streamingText && (
+            <div className="nex-thread-waiting">
+              <LoadingIndicator label={t("conv.responding")} size="sm" />
             </div>
-            {streamingThinking && (
-              <ThinkingBlock
-                thinking={streamingThinking}
-                streaming
-                supportsThinking={
-                  selectedCapabilities?.supports_thinking ?? null
-                }
-              />
-            )}
-            {streamingText && (
+          )}
+          {activeRun && activeRun.streaming_text && (
+            <article
+              className="nex-message nex-message-assistant nex-message-streaming"
+              aria-live="polite"
+              aria-label={t("conv.authorAssistant")}
+            >
               <div className="nex-message-body">
-                <MessageMarkdown messageId={-1} content={streamingText} />
+                <MessageMarkdown
+                  messageId={-activeRun.run_id}
+                  content={activeRun.streaming_text}
+                  onOpenFile={onOpenFile}
+                />
               </div>
-            )}
-          </article>
-        )}
-        {sending && !agentMode && !streamingText && (
-          <div className="nex-thread-waiting">
-            <LoadingIndicator label={t("conv.responding")} size="sm" />
-          </div>
-        )}
-        {activeRun && activeRun.streaming_text && (
-          <article
-            className="nex-message nex-message-assistant nex-message-streaming"
-            aria-live="polite"
-          >
-            <div className="nex-message-body">
-              <MessageMarkdown
-                messageId={-activeRun.run_id}
-                content={activeRun.streaming_text}
-              />
-            </div>
-          </article>
-        )}
+            </article>
+          )}
         {agentBusy && (
           <div className="nex-thread-waiting">
             <LoadingIndicator label={t("conv.agentWorking")} size="sm" />
@@ -1138,15 +1421,23 @@ export default function ConversationView({
         )}
       </div>
 
+      <MessageScrubber
+        turns={scrubberTurns}
+        activeMessageId={activeMessageId}
+        onJumpToMessage={jumpToMessage}
+      />
+
       {showScrollDown && (
-        <button
-          type="button"
-          className="nex-scroll-to-bottom"
-          aria-label={t("conv.scrollToBottom")}
-          onClick={scrollToBottom}
-        >
-          <ArrowDownIcon size={16} />
-        </button>
+        <div className="nex-scroll-to-bottom-anchor">
+          <button
+            type="button"
+            className="nex-scroll-to-bottom"
+            aria-label={t("conv.scrollToBottom")}
+            onClick={scrollToBottom}
+          >
+            <ArrowDownIcon size={16} />
+          </button>
+        </div>
       )}
 
       {/* The COMPOSER's own failure strips (#220). These used to carry

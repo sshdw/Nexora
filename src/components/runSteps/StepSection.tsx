@@ -550,20 +550,32 @@ function QuestionStepView({
       const parsed = JSON.parse(trimmedObs) as {
         selected_options?: unknown;
         free_text?: unknown;
+        answer?: unknown;
       };
       if (Array.isArray(parsed.selected_options)) {
         selectedOptions = parsed.selected_options.filter(
-          (item): item is string => typeof item === "string" && item.trim().length > 0
+          (item): item is string =>
+            typeof item === "string" && item.trim().length > 0
         );
       }
-      if (typeof parsed.free_text === "string" && parsed.free_text.trim().length > 0) {
+      if (
+        typeof parsed.free_text === "string" &&
+        parsed.free_text.trim().length > 0
+      ) {
         freeText = parsed.free_text.trim();
+      } else if (
+        typeof parsed.answer === "string" &&
+        parsed.answer.trim().length > 0
+      ) {
+        freeText = parsed.answer.trim();
       }
       parsedOk = true;
     } catch {
       parsedOk = false;
     }
   }
+  const looksLikeRawJson =
+    trimmedObs.startsWith("{") || trimmedObs.startsWith("[");
 
   return (
     <div className="nex-agent-question-step">
@@ -589,7 +601,8 @@ function QuestionStepView({
           </div>
         )
       ) : (
-        trimmedObs.length > 0 && (
+        trimmedObs.length > 0 &&
+        !looksLikeRawJson && (
           <p className="nex-agent-question-step-status">{trimmedObs}</p>
         )
       )}
