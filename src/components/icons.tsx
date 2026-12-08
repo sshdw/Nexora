@@ -45,6 +45,7 @@ import {
   FileText,
   FlagPennant,
   FolderSimple,
+  Gauge,
   GearSix,
   GitBranch,
   GitDiff,
@@ -177,6 +178,8 @@ export const GlobeIcon = uiIcon(Globe, "GlobeIcon");
 export const RobotIcon = uiIcon(Robot, "RobotIcon");
 export const ArrowLeftIcon = uiIcon(ArrowLeft, "ArrowLeftIcon");
 export const DiffIcon = uiIcon(GitDiff, "DiffIcon");
+export const GaugeIcon = uiIcon(Gauge, "GaugeIcon");
+export const RefreshIcon = uiIcon(ArrowsClockwise, "RefreshIcon");
 export const InspectorIcon = uiIcon(SquareHalf, "InspectorIcon");
 
 /* ================================================================== */

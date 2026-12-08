@@ -39,7 +39,10 @@ import { formatRelativeTime } from "../lib/format";
 import { useVcs } from "../lib/useVcs";
 import { DiffView } from "./AgentRunSteps";
 import Button from "./Button";
+import IconButton from "./IconButton";
 import LoadingIndicator from "./LoadingIndicator";
+import { BranchIcon, DiffIcon, RefreshIcon } from "./icons";
+import PanelEmptyState from "./inspector/PanelEmptyState";
 import { Select } from "./ui/select";
 import { getLocale, tp, tr, type Locale } from "../lib/strings";
 import { useStrings } from "../lib/useLocale";
@@ -105,6 +108,16 @@ function statsLine(
 
 function shortHash(hash: string): string {
   return hash.length > SHORT_HASH_LEN ? hash.slice(0, SHORT_HASH_LEN) : hash;
+}
+
+function isNotGitRepoError(error: string | null): boolean {
+  if (!error) return false;
+  const lower = error.toLowerCase();
+  return (
+    lower.includes("not inside a git repository") ||
+    lower.includes("not a git repository") ||
+    lower.includes("no git repository")
+  );
 }
 
 export interface VersionControlPanelProps {
@@ -231,56 +244,112 @@ export default function VersionControlPanel({
       role="group"
       aria-label={t("vcs.group")}
     >
-      <header className="nex-vcs-header">
-        <div className="nex-vcs-heading">
-          <h2 className="nex-vcs-title">{t("vcs.title")}</h2>
-          <p className="nex-vcs-subtitle">
-            {info?.branch
-              ? t("vcs.subtitleBranch", { branch: info.branch })
-              : t("vcs.subtitleBare")}{" "}
-            {t("vcs.subtitleSuffix")}
-          </p>
+      {embedded ? (
+        <div className="nex-vcs-subheader">
+          <div
+            className="nex-vcs-segmented"
+            role="tablist"
+            aria-label={t("vcs.tabsAria")}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "working"}
+              className={
+                "nex-vcs-segmented-btn" +
+                (tab === "working" ? " is-selected" : "")
+              }
+              onClick={() => setTab("working")}
+            >
+              {t("vcs.tabWorking")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "timeline"}
+              className={
+                "nex-vcs-segmented-btn" +
+                (tab === "timeline" ? " is-selected" : "")
+              }
+              onClick={() => setTab("timeline")}
+            >
+              {t("vcs.tabTimeline")}
+            </button>
+          </div>
+          <IconButton
+            size="sm"
+            tooltipPortal
+            tooltipSide="bottom"
+            tooltipAlign="end"
+            label={loading ? t("vcs.refreshing") : t("vcs.refresh")}
+            disabled={loading}
+            onClick={vcs.refresh}
+          >
+            <RefreshIcon size={16} />
+          </IconButton>
         </div>
-        <div className="nex-vcs-header-actions">
-          <Button variant="quiet" onClick={vcs.refresh} disabled={loading}>
-            {loading ? t("vcs.refreshing") : t("vcs.refresh")}
-          </Button>
-          {!embedded && (
-            <Button variant="quiet" onClick={onClose}>
-              {t("common.backToConversations")}
-            </Button>
-          )}
-        </div>
-      </header>
+      ) : (
+        <>
+          <header className="nex-vcs-header">
+            <div className="nex-vcs-heading">
+              <h2 className="nex-vcs-title">{t("vcs.title")}</h2>
+              <p className="nex-vcs-subtitle">
+                {info?.branch
+                  ? t("vcs.subtitleBranch", { branch: info.branch })
+                  : t("vcs.subtitleBare")}{" "}
+                {t("vcs.subtitleSuffix")}
+              </p>
+            </div>
+            <div className="nex-vcs-header-actions">
+              <Button variant="quiet" onClick={vcs.refresh} disabled={loading}>
+                {loading ? t("vcs.refreshing") : t("vcs.refresh")}
+              </Button>
+              <Button variant="quiet" onClick={onClose}>
+                {t("common.backToConversations")}
+              </Button>
+            </div>
+          </header>
 
-      <div
-        className="nex-vcs-tabs"
-        role="tablist"
-        aria-label={t("vcs.tabsAria")}
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "working"}
-          className={"nex-vcs-tab" + (tab === "working" ? " is-selected" : "")}
-          onClick={() => setTab("working")}
-        >
-          {t("vcs.tabWorking")}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "timeline"}
-          className={"nex-vcs-tab" + (tab === "timeline" ? " is-selected" : "")}
-          onClick={() => setTab("timeline")}
-        >
-          {t("vcs.tabTimeline")}
-        </button>
-      </div>
+          <div
+            className="nex-vcs-tabs"
+            role="tablist"
+            aria-label={t("vcs.tabsAria")}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "working"}
+              className={
+                "nex-vcs-tab" + (tab === "working" ? " is-selected" : "")
+              }
+              onClick={() => setTab("working")}
+            >
+              {t("vcs.tabWorking")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "timeline"}
+              className={
+                "nex-vcs-tab" + (tab === "timeline" ? " is-selected" : "")
+              }
+              onClick={() => setTab("timeline")}
+            >
+              {t("vcs.tabTimeline")}
+            </button>
+          </div>
+        </>
+      )}
 
       <div className="nex-vcs-body">
         {loading ? (
           <LoadingIndicator label={t("vcs.loading")} />
+        ) : isNotGitRepoError(error) ? (
+          <PanelEmptyState
+            icon={<DiffIcon size={20} />}
+            title={t("inspector.diffNotRepoTitle")}
+            description={t("inspector.diffNotRepoHint")}
+          />
         ) : error || !info ? (
           <div className="nex-composer-error nex-fade-in" role="alert">
             {error ?? t("vcs.unavailable")}
@@ -1007,7 +1076,16 @@ export default function VersionControlPanel({
                     {t("vcs.timelineTitle", { n: info.commits.length })}
                   </h3>
                   {info.commits.length === 0 ? (
-                    <p className="nex-agent-empty">{t("vcs.noCommits")}</p>
+                    embedded ? (
+                      <PanelEmptyState
+                        compact
+                        icon={<BranchIcon size={20} />}
+                        title={t("vcs.noCommits")}
+                        description={t("inspector.diffNoCommitsHint")}
+                      />
+                    ) : (
+                      <p className="nex-agent-empty">{t("vcs.noCommits")}</p>
+                    )
                   ) : (
                     <ol className="nex-vcs-timeline">
                       {info.commits.map((commit) => {

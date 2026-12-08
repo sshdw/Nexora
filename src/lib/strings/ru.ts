@@ -1999,15 +1999,25 @@ export const ru: Record<StringKey, string> = {
   "inspector.tabContext": "Контекст",
   "inspector.tabContextShort": "Контекст",
 
+  "inspector.diffNotRepoTitle": "Папка не является Git-репозиторием",
+  "inspector.diffNotRepoHint":
+    "Откройте папку с Git, чтобы просматривать изменения и историю коммитов.",
+  "inspector.diffNoCommitsHint":
+    "Сделайте первый коммит, чтобы история появилась здесь.",
+
   "inspector.filesFilterPh": "Фильтр или путь к файлу…",
   "inspector.filesFilterAria": "Фильтр или открытие файла рабочей папки",
   "inspector.filesOpenPath": "Открыть",
   "inspector.filesRefresh": "Обновить",
   "inspector.filesListAria": "Файлы рабочей папки",
+  "inspector.filesEmptyTitle": "Файлы не найдены",
   "inspector.filesEmpty": "Файлы рабочей папки пока не обнаружены.",
+  "inspector.filesNoMatchTitle": "Совпадений нет",
   "inspector.filesNoMatch": "Нет файлов по этому фильтру.",
+  "inspector.filesNoConversationTitle": "Нет активного разговора",
   "inspector.filesNoConversation":
     "Откройте или начните разговор, чтобы просматривать файлы.",
+  "inspector.filesSelectTitle": "Выберите файл для просмотра",
   "inspector.filesSelectHint": "Выберите файл выше для просмотра содержимого.",
   "inspector.filesTruncated":
     "Предпросмотр ограничен лимитом безопасности рабочей папки.",
@@ -2017,6 +2027,7 @@ export const ru: Record<StringKey, string> = {
 
   "inspector.subagentsActive": "Активные ({n})",
   "inspector.subagentsCompleted": "Завершённые ({n})",
+  "inspector.subagentsEmptyTitle": "Субагентов пока нет",
   "inspector.subagentsEmpty": "В этом разговоре ещё не запускались субагенты.",
   "inspector.subagentsBack": "Назад",
   "inspector.subagentsPromptHeading": "Переданный промпт",
@@ -2031,11 +2042,13 @@ export const ru: Record<StringKey, string> = {
 
   "inspector.tasksActive": "Активные ({n})",
   "inspector.tasksRecent": "Недавние ({n})",
+  "inspector.tasksEmptyTitle": "Нет фоновых задач",
   "inspector.tasksEmpty": "Нет активных или недавних фоновых задач.",
   "inspector.tasksRunningCommand": "Выполняется команда",
   "inspector.tasksManage": "Все задачи",
   "inspector.tasksElapsed": "Прошло {time}",
 
+  "inspector.contextEmptyTitle": "Нет активного разговора",
   "inspector.contextNoConversation":
     "Откройте или начните разговор, чтобы посмотреть контекст.",
   "inspector.contextCompactNow": "Сжать сейчас",

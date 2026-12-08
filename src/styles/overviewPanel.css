@@ -88,10 +88,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-xxs);
+  gap: var(--space-xs);
   height: var(--chrome-height);
   min-height: var(--chrome-height);
-  padding-inline: var(--space-xs);
+  padding-inline: var(--space-md);
   border-bottom: 1px solid var(--border);
   background: var(--bg-surface-1);
 }
@@ -103,6 +103,15 @@
   flex: 1 1 auto;
   min-width: 0;
   height: 100%;
+  overflow: hidden;
+}
+
+/* Tooltip wraps each tab button in an inline-flex span; keep that flex item
+   shrink-safe so long active tab labels truncate before crowding the close button. */
+.nex-inspector-tabs > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .nex-inspector-tab {
@@ -113,8 +122,9 @@
   gap: var(--space-1-5);
   height: var(--control-h-compact);
   min-width: var(--control-h-compact);
+  max-width: 100%;
   padding-inline: var(--space-1-5);
-  border: 1px solid transparent;
+  border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted-foreground);
@@ -127,6 +137,10 @@
     transform var(--motion-duration-press) var(--ease-out),
     background-color var(--motion-duration-hover) var(--ease-hover),
     color var(--motion-duration-hover) var(--ease-hover);
+}
+
+.nex-inspector-tab > svg {
+  flex-shrink: 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -145,23 +159,17 @@
   outline-offset: 2px;
 }
 
+/* Single active indicator: subtle monochrome pill only (no border + underline double). */
 .nex-inspector-tab.is-active {
   flex-shrink: 1;
   min-width: 0;
   padding-inline: var(--space-xs);
   background: var(--bg-surface-2);
-  border-color: var(--hairline-soft);
   color: var(--foreground);
 }
 
-.nex-inspector-tab.is-active::after {
-  content: "";
-  position: absolute;
-  inset-inline: var(--space-1-5);
-  bottom: -6px;
-  height: var(--space-xxxs);
-  border-radius: var(--radius-full);
-  background: var(--tick);
+:root[data-theme="light"] .nex-inspector-tab.is-active {
+  background: var(--bg-elevated);
 }
 
 .nex-inspector-tab-label {
@@ -185,10 +193,12 @@
   font-weight: var(--type-weight-medium);
   font-variant-numeric: tabular-nums;
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .nex-inspector-close {
-  flex: none;
+  flex: 0 0 auto;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
 }
@@ -235,17 +245,71 @@
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
 }
 
 .nex-inspector-empty {
-  margin: var(--space-md) 0;
+  margin: var(--space-xs) 0;
   font-size: var(--type-size-body-small);
   color: var(--text-3);
   line-height: var(--type-line-height-normal);
+}
+
+/* ---- Shared Understated Monochrome Empty State (`PanelEmptyState`) ---- */
+.nex-panel-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: var(--space-xs);
+  padding: var(--space-2xl) var(--space-md);
+  min-height: 0;
+}
+
+.nex-panel-empty.is-compact {
+  padding: var(--space-xl) var(--space-md);
+  gap: var(--space-1-5);
+}
+
+.nex-panel-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h-tall);
+  height: var(--control-h-tall);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--hairline-soft);
+  color: var(--muted-foreground);
+  margin-bottom: var(--space-xxs);
+  flex-shrink: 0;
+}
+
+.nex-panel-empty-title {
+  margin: 0;
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  color: var(--foreground);
+  line-height: var(--type-line-height-tight);
+  max-width: 30ch;
+}
+
+.nex-panel-empty-desc {
+  margin: 0;
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-regular);
+  color: var(--text-3);
+  line-height: var(--type-line-height-normal);
+  max-width: 34ch;
+}
+
+.nex-panel-empty-action {
+  margin-top: var(--space-xxs);
 }
 
 .nex-inspector-section-head {
@@ -253,6 +317,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-xs);
+  min-height: var(--control-h-compact);
 }
 
 .nex-inspector-group-title {
@@ -269,21 +334,82 @@
   height: 100%;
   max-width: none;
   margin: 0;
-  padding: var(--space-sm);
-  gap: var(--space-sm);
+  padding: 0;
+  gap: 0;
+  background: var(--bg-surface-1);
 }
 
-.nex-vcs.is-embedded .nex-vcs-header {
-  padding: 0 0 var(--space-xs);
+.nex-vcs-subheader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  min-height: var(--control-h-tall);
+  padding: var(--space-xs) var(--space-md);
   border-bottom: 1px solid var(--hairline-soft);
+  background: var(--bg-surface-1);
 }
 
-.nex-vcs.is-embedded .nex-vcs-title {
-  font-size: var(--type-size-body-medium);
+/* Concentric segmented control: outer 8px (--radius-md), inner 6px (--radius-sm) + 2px padding */
+.nex-vcs-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxxs);
+  padding: var(--space-xxxs);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--hairline-soft);
+  min-width: 0;
+}
+
+:root[data-theme="light"] .nex-vcs-segmented {
+  background: var(--bg-surface-2);
+}
+
+.nex-vcs-segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-h-compact);
+  padding-inline: var(--space-sm);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-vcs-segmented-btn:hover {
+    color: var(--foreground);
+  }
+}
+
+.nex-vcs-segmented-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.nex-vcs-segmented-btn.is-selected {
+  background: var(--bg-surface-2);
+  color: var(--foreground);
+}
+
+:root[data-theme="light"] .nex-vcs-segmented-btn.is-selected {
+  background: var(--bg-elevated);
 }
 
 .nex-vcs.is-embedded .nex-vcs-body {
-  padding: 0;
+  padding: var(--space-sm) var(--space-md);
+  gap: var(--space-md);
   scrollbar-gutter: stable;
 }
 
@@ -300,8 +426,8 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-xxs);
-  padding: var(--space-xs) var(--space-sm);
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
   border-bottom: 1px solid var(--hairline-soft);
 }
 
@@ -353,7 +479,7 @@
   min-height: 96px;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -370,7 +496,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
-  padding: var(--space-xxs) var(--space-xs);
+  padding: var(--space-xxs) 0;
   font-family: var(--font-mono);
   font-size: var(--type-size-label-small);
   color: var(--text-3);
@@ -450,7 +576,7 @@
   justify-content: space-between;
   gap: var(--space-xs);
   min-height: var(--control-h-std);
-  padding: var(--space-xxs) var(--space-sm);
+  padding: var(--space-xxs) var(--space-md);
   border-bottom: 1px solid var(--hairline-soft);
   background: var(--bg-surface-1);
 }
@@ -493,14 +619,14 @@
   display: flex;
   align-items: baseline;
   gap: var(--space-sm);
-  padding: 0 var(--space-sm);
+  padding: 0 var(--space-md);
   white-space: pre;
 }
 
 .nex-files-code-line.is-highlighted {
   background: var(--bg-surface-2);
   border-inline-start: 2px solid var(--tick);
-  padding-inline-start: calc(var(--space-sm) - 2px);
+  padding-inline-start: calc(var(--space-md) - 2px);
 }
 
 .nex-files-line-num {
@@ -519,7 +645,7 @@
 .nex-files-notice {
   flex: none;
   margin: 0;
-  padding: var(--space-xxs) var(--space-sm);
+  padding: var(--space-xxs) var(--space-md);
   border-top: 1px solid var(--hairline-soft);
   background: var(--bg-surface-1);
   font-size: var(--type-size-label-small);

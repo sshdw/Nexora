@@ -15,8 +15,15 @@ import {
 import { useStrings } from "../../lib/useLocale";
 import { useReducedMotion } from "../../lib/useReducedMotion";
 import Button from "../Button";
+import IconButton from "../IconButton";
 import LoadingIndicator from "../LoadingIndicator";
-import { FileTextIcon, FolderIcon, SearchIcon } from "../icons";
+import {
+  FileTextIcon,
+  FolderIcon,
+  RefreshIcon,
+  SearchIcon,
+} from "../icons";
+import PanelEmptyState from "./PanelEmptyState";
 
 export interface FileDeepLink {
   path: string;
@@ -269,14 +276,17 @@ export default function FilesTab({
             {t("inspector.filesOpenPath")}
           </Button>
         )}
-        <Button
-          variant="quiet"
+        <IconButton
           size="sm"
+          tooltipPortal
+          tooltipSide="bottom"
+          tooltipAlign="end"
+          label={t("inspector.filesRefresh")}
           disabled={listLoading}
           onClick={() => void loadFileList()}
         >
-          {t("inspector.filesRefresh")}
-        </Button>
+          <RefreshIcon size={16} />
+        </IconButton>
       </div>
 
       <div
@@ -287,11 +297,26 @@ export default function FilesTab({
         {listLoading && files.length === 0 ? (
           <LoadingIndicator label={t("common.loading")} size="sm" />
         ) : groupedFiles.length === 0 ? (
-          <p className="nex-inspector-empty">
-            {filter.trim().length > 0
-              ? t("inspector.filesNoMatch")
-              : t("inspector.filesEmpty")}
-          </p>
+          <PanelEmptyState
+            compact
+            icon={
+              filter.trim().length > 0 ? (
+                <SearchIcon size={20} />
+              ) : (
+                <FolderIcon size={20} />
+              )
+            }
+            title={
+              filter.trim().length > 0
+                ? t("inspector.filesNoMatchTitle")
+                : t("inspector.filesEmptyTitle")
+            }
+            description={
+              filter.trim().length > 0
+                ? t("inspector.filesNoMatch")
+                : t("inspector.filesEmpty")
+            }
+          />
         ) : (
           groupedFiles.map(([dir, entries]) => (
             <div key={dir} className="nex-files-folder-group">
@@ -384,13 +409,19 @@ export default function FilesTab({
             ) : null}
           </>
         ) : (
-          <div className="nex-inspector-scroll">
-            <p className="nex-inspector-empty">
-              {conversationId === null
+          <PanelEmptyState
+            icon={<FileTextIcon size={20} />}
+            title={
+              conversationId === null
+                ? t("inspector.filesNoConversationTitle")
+                : t("inspector.filesSelectTitle")
+            }
+            description={
+              conversationId === null
                 ? t("inspector.filesNoConversation")
-                : t("inspector.filesSelectHint")}
-            </p>
-          </div>
+                : t("inspector.filesSelectHint")
+            }
+          />
         )}
       </div>
     </div>

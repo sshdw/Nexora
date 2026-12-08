@@ -16,6 +16,8 @@ import Button from "../Button";
 import ContextPanel from "../ContextPanel";
 import { formatCompactTokens } from "../ContextRing";
 import LoadingIndicator from "../LoadingIndicator";
+import { GaugeIcon } from "../icons";
+import PanelEmptyState from "./PanelEmptyState";
 
 export interface ContextTabProps {
   conversationId: number | null;
@@ -125,9 +127,11 @@ export default function ContextTab({
   if (conversationId === null) {
     return (
       <div className="nex-inspector-scroll">
-        <p className="nex-inspector-empty">
-          {t("inspector.contextNoConversation")}
-        </p>
+        <PanelEmptyState
+          icon={<GaugeIcon size={20} />}
+          title={t("inspector.contextEmptyTitle")}
+          description={t("inspector.contextNoConversation")}
+        />
       </div>
     );
   }

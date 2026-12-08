@@ -12,7 +12,8 @@ import { useStrings, type Strings } from "../../lib/useLocale";
 import Button from "../Button";
 import LoadingIndicator from "../LoadingIndicator";
 import { Spinner } from "../ui/spinner";
-import { CheckIcon, CloseIcon } from "../icons";
+import { CheckIcon, CloseIcon, TaskIcon } from "../icons";
+import PanelEmptyState from "./PanelEmptyState";
 
 export interface TasksTabProps {
   runs: readonly AgentRunView[];
@@ -130,7 +131,11 @@ export default function TasksTab({ runs, onOpenFullTasks }: TasksTabProps) {
       {store.loading && store.tasks.length === 0 && liveCommands.length === 0 ? (
         <LoadingIndicator label={t("common.loading")} size="sm" />
       ) : activeCount === 0 && recentTasks.length === 0 ? (
-        <p className="nex-inspector-empty">{t("inspector.tasksEmpty")}</p>
+        <PanelEmptyState
+          icon={<TaskIcon size={20} />}
+          title={t("inspector.tasksEmptyTitle")}
+          description={t("inspector.tasksEmpty")}
+        />
       ) : (
         <>
           {activeCount > 0 && (

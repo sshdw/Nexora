@@ -19,7 +19,9 @@ import {
   ChevronRightIcon,
   CloseIcon,
   FileTextIcon,
+  RobotIcon,
 } from "../icons";
+import PanelEmptyState from "./PanelEmptyState";
 
 export interface SubagentSelection {
   runId: number;
@@ -392,7 +394,11 @@ export default function SubagentsTab({
   return (
     <div className="nex-inspector-scroll">
       {items.length === 0 ? (
-        <p className="nex-inspector-empty">{t("inspector.subagentsEmpty")}</p>
+        <PanelEmptyState
+          icon={<RobotIcon size={20} />}
+          title={t("inspector.subagentsEmptyTitle")}
+          description={t("inspector.subagentsEmpty")}
+        />
       ) : (
         <>
           {activeItems.length > 0 && (

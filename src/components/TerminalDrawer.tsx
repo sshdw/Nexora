@@ -40,12 +40,46 @@ const TERMINAL_FONT_FAMILY =
 const TERMINAL_FONT_SIZE = 13;
 const TERMINAL_LINE_HEIGHT = 1.2;
 
+let colorProbeCtx: CanvasRenderingContext2D | null | undefined;
+
 function readCssVar(
   style: CSSStyleDeclaration,
   name: string
 ): string | undefined {
   const value = style.getPropertyValue(name).trim();
   return value.length > 0 ? value : undefined;
+}
+
+/** Resolve OKLCH/CSS color tokens to exact sRGB hex/rgba so xterm.js canvas
+ *  matches `--bg-canvas` pixel-for-pixel across Dark, Light, and High-Contrast. */
+function resolveCssColorForXterm(
+  raw: string | undefined
+): string | undefined {
+  if (!raw) return undefined;
+  if (raw.startsWith("#") || raw.startsWith("rgb")) return raw;
+  if (typeof document === "undefined") return raw;
+  try {
+    if (colorProbeCtx === undefined) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      colorProbeCtx = canvas.getContext("2d", { willReadFrequently: true });
+    }
+    if (!colorProbeCtx) return raw;
+    colorProbeCtx.clearRect(0, 0, 1, 1);
+    colorProbeCtx.fillStyle = raw;
+    colorProbeCtx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = colorProbeCtx.getImageData(0, 0, 1, 1).data;
+    if (a === 0) return raw;
+    if (a === 255) {
+      return `#${[r, g, b]
+        .map((c) => c.toString(16).padStart(2, "0"))
+        .join("")}`;
+    }
+    return `rgba(${r}, ${g}, ${b}, ${Number((a / 255).toFixed(3))})`;
+  } catch {
+    return raw;
+  }
 }
 
 function readTerminalTheme(): ITheme {
@@ -55,28 +89,37 @@ function readTerminalTheme(): ITheme {
   const root = document.documentElement;
   const isLight = root.getAttribute("data-theme") === "light";
   const style = window.getComputedStyle(root);
-  const bg =
+  const bg = resolveCssColorForXterm(
     readCssVar(style, "--bg-canvas") ??
-    readCssVar(style, "--color-surface-container-lowest");
-  const fg =
-    readCssVar(style, "--foreground") ??
-    readCssVar(style, "--color-on-surface");
-  const muted =
+      readCssVar(style, "--color-surface-container-lowest")
+  );
+  const fg = resolveCssColorForXterm(
+    readCssVar(style, "--foreground") ?? readCssVar(style, "--color-on-surface")
+  );
+  const muted = resolveCssColorForXterm(
     readCssVar(style, "--muted-foreground") ??
-    readCssVar(style, "--color-on-surface-variant");
-  const tertiary =
+      readCssVar(style, "--color-on-surface-variant")
+  );
+  const tertiary = resolveCssColorForXterm(
     readCssVar(style, "--text-3") ??
-    readCssVar(style, "--color-on-surface-tertiary");
-  const selection = readCssVar(style, "--state-selected");
-  const scrollThumb = readCssVar(style, "--scrollbar-thumb");
-  const scrollThumbHover = readCssVar(style, "--scrollbar-thumb-hover");
-  const err =
-    readCssVar(style, "--state-err") ?? readCssVar(style, "--color-error");
-  const ok =
-    readCssVar(style, "--state-ok") ?? readCssVar(style, "--color-success");
+      readCssVar(style, "--color-on-surface-tertiary")
+  );
+  const selection = resolveCssColorForXterm(readCssVar(style, "--state-selected"));
+  const scrollThumb = resolveCssColorForXterm(
+    readCssVar(style, "--scrollbar-thumb")
+  );
+  const scrollThumbHover = resolveCssColorForXterm(
+    readCssVar(style, "--scrollbar-thumb-hover")
+  );
+  const err = resolveCssColorForXterm(
+    readCssVar(style, "--state-err") ?? readCssVar(style, "--color-error")
+  );
+  const ok = resolveCssColorForXterm(
+    readCssVar(style, "--state-ok") ?? readCssVar(style, "--color-success")
+  );
 
-  const fallbackBg = isLight ? "#FFFFFF" : "#0E0E11";
-  const fallbackFg = isLight ? "#18181B" : "#EDEAE7";
+  const fallbackBg = isLight ? "#F9FAFB" : "#0E0E11";
+  const fallbackFg = isLight ? "#111213" : "#EDEAE7";
 
   const theme: ITheme = {
     background: bg ?? fallbackBg,

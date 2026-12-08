@@ -2061,15 +2061,25 @@ export const en = {
   "inspector.tabContext": "Context",
   "inspector.tabContextShort": "Context",
 
+  "inspector.diffNotRepoTitle": "Not a git repository",
+  "inspector.diffNotRepoHint":
+    "Open a git-initialized workspace to inspect diffs and commit history.",
+  "inspector.diffNoCommitsHint":
+    "Create your first commit to start tracking history here.",
+
   "inspector.filesFilterPh": "Filter or open workspace file…",
   "inspector.filesFilterAria": "Filter or open workspace file",
   "inspector.filesOpenPath": "Open",
   "inspector.filesRefresh": "Refresh",
   "inspector.filesListAria": "Workspace files",
+  "inspector.filesEmptyTitle": "No files discovered",
   "inspector.filesEmpty": "No workspace files discovered yet.",
+  "inspector.filesNoMatchTitle": "No matching files",
   "inspector.filesNoMatch": "No files match that filter.",
+  "inspector.filesNoConversationTitle": "No active conversation",
   "inspector.filesNoConversation":
     "Start or select a conversation to preview workspace files.",
+  "inspector.filesSelectTitle": "Select a file to preview",
   "inspector.filesSelectHint": "Select a file above to inspect its contents.",
   "inspector.filesTruncated": "Preview truncated to workspace safety limit.",
   "inspector.filesLineRange": "L{start}–L{end}",
@@ -2078,6 +2088,7 @@ export const en = {
 
   "inspector.subagentsActive": "Active ({n})",
   "inspector.subagentsCompleted": "Completed ({n})",
+  "inspector.subagentsEmptyTitle": "No subagents yet",
   "inspector.subagentsEmpty": "No subagents spawned in this conversation yet.",
   "inspector.subagentsBack": "Back",
   "inspector.subagentsPromptHeading": "Delegated prompt",
@@ -2092,11 +2103,13 @@ export const en = {
 
   "inspector.tasksActive": "Active ({n})",
   "inspector.tasksRecent": "Recent ({n})",
+  "inspector.tasksEmptyTitle": "No background tasks",
   "inspector.tasksEmpty": "No active or recent background tasks.",
   "inspector.tasksRunningCommand": "Running command",
   "inspector.tasksManage": "Manage tasks",
   "inspector.tasksElapsed": "Elapsed {time}",
 
+  "inspector.contextEmptyTitle": "No active conversation",
   "inspector.contextNoConversation":
     "Start or select a conversation to inspect context usage.",
   "inspector.contextCompactNow": "Compact now",

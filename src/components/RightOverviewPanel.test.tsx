@@ -432,7 +432,7 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     expect(onTabChange).toHaveBeenCalledWith("context");
   });
 
-  it("renders Review / Diff tab via embedded VersionControlPanel without Back button", async () => {
+  it("renders Review / Diff tab via embedded VersionControlPanel with single-row subheader and no boilerplate", async () => {
     renderPanel({ activeTab: "diff" });
     expect(
       await screen.findByText("src/components/RightOverviewPanel.tsx")
@@ -440,6 +440,94 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     expect(
       screen.queryByRole("button", { name: "Back to conversations" })
     ).toBeNull();
+    expect(
+      screen.queryByText(/Git status for the open workspace/i)
+    ).toBeNull();
+    expect(screen.getByRole("tab", { name: "Working tree" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Timeline" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+  });
+
+  it("renders calm PanelEmptyState when workspace is not a git repo, reserving alert for real errors", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "git_info") {
+        throw {
+          kind: "version_control",
+          message: "the workspace is not inside a git repository",
+        };
+      }
+      return [];
+    });
+
+    const view = renderPanel({ activeTab: "diff" });
+    expect(await screen.findByText("Not a git repository")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.unmount();
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "git_info") {
+        throw { kind: "version_control", message: "git binary failed" };
+      }
+      return [];
+    });
+
+    renderPanel({ activeTab: "diff" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "git binary failed"
+    );
+  });
+
+  it("renders recognizable Gauge icon on Context tab and standardized PanelEmptyState across empty tabs", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_tasks") return [];
+      if (cmd === "git_info") return null;
+      return null;
+    });
+
+    const view = renderPanel({
+      activeTab: "context",
+      conversationId: null,
+      runs: [],
+    });
+    const contextTab = screen.getByRole("tab", { name: "Context" });
+    expect(contextTab.querySelector('svg[data-state="na"]')).toBeNull();
+    expect(contextTab.querySelector("svg")).not.toBeNull();
+    expect(screen.getByText("No active conversation")).toBeInTheDocument();
+
+    view.rerender(
+      <LocaleProvider>
+        <RightOverviewPanel
+          {...view.props}
+          activeTab="subagents"
+          runs={[]}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByText("No subagents yet")).toBeInTheDocument();
+
+    view.rerender(
+      <LocaleProvider>
+        <RightOverviewPanel
+          {...view.props}
+          activeTab="tasks"
+          runs={[]}
+        />
+      </LocaleProvider>
+    );
+    expect(await screen.findByText("No background tasks")).toBeInTheDocument();
+
+    view.rerender(
+      <LocaleProvider>
+        <RightOverviewPanel
+          {...view.props}
+          activeTab="files"
+          conversationId={null}
+          runs={[]}
+        />
+      </LocaleProvider>
+    );
+    expect(await screen.findByText("No files discovered")).toBeInTheDocument();
+    expect(screen.getByText("No active conversation")).toBeInTheDocument();
   });
 
   it("renders Files tab with tree listing and deep-links to line anchors from onOpenFile", async () => {

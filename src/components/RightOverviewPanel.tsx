@@ -17,9 +17,9 @@ import IconButton from "./IconButton";
 import Tooltip from "./Tooltip";
 import {
   CloseIcon,
-  ContextRingIcon,
   DiffIcon,
   FolderIcon,
+  GaugeIcon,
   RobotIcon,
   TaskIcon,
   TerminalIcon,
@@ -298,7 +298,7 @@ export default function RightOverviewPanel({
     context: {
       label: t("inspector.tabContext"),
       shortLabel: t("inspector.tabContextShort"),
-      icon: <ContextRingIcon percent={null} size={16} />,
+      icon: <GaugeIcon size={16} />,
     },
   };
 
