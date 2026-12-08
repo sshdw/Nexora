@@ -1499,7 +1499,7 @@ describe("black theme — legacy hex tokens (D-02 composited-chroma sweep)", () 
         .map((f) => `src/styles/${f}`)
         .sort(),
     ];
-    expect(sheets.length).toBe(19);
+    expect(sheets.length).toBe(20);
     for (const sheet of sheets) {
       const code = readRepoFile(sheet).replace(/\/\*[\s\S]*?\*\//g, "");
       expect(code, `${sheet}: raw hex`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);

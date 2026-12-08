@@ -2040,6 +2040,80 @@ export const en = {
   "plan.statusCustomReply": "Implemented with reply",
   "agent.continueHint": "Resumes without re-running completed tools.",
   "agent.continuedBadge": "Continued",
+
+  // ---- Right Overview Panel (Stage 13 UI-PR 5) -----------------------------
+  "inspector.regionAria": "Overview panel",
+  "inspector.tabsAria": "Overview panel tabs",
+  "inspector.toggleLabel": "Overview",
+  "inspector.toggleTooltip": "Toggle Overview Panel (Ctrl+Alt+O)",
+  "inspector.close": "Close overview panel",
+  "inspector.resizeAria": "Resize overview panel",
+  "inspector.tabDiff": "Review / Diff",
+  "inspector.tabDiffShort": "Diff",
+  "inspector.tabFiles": "Files",
+  "inspector.tabFilesShort": "Files",
+  "inspector.tabTerminal": "Terminal",
+  "inspector.tabTerminalShort": "Terminal",
+  "inspector.tabSubagents": "Subagents",
+  "inspector.tabSubagentsShort": "Subagents",
+  "inspector.tabTasks": "Background Tasks",
+  "inspector.tabTasksShort": "Tasks",
+  "inspector.tabContext": "Context",
+  "inspector.tabContextShort": "Context",
+
+  "inspector.diffNotRepoTitle": "Not a git repository",
+  "inspector.diffNotRepoHint":
+    "Open a git-initialized workspace to inspect diffs and commit history.",
+  "inspector.diffNoCommitsHint":
+    "Create your first commit to start tracking history here.",
+
+  "inspector.filesFilterPh": "Filter or open workspace file…",
+  "inspector.filesFilterAria": "Filter or open workspace file",
+  "inspector.filesOpenPath": "Open",
+  "inspector.filesRefresh": "Refresh",
+  "inspector.filesListAria": "Workspace files",
+  "inspector.filesEmptyTitle": "No files discovered",
+  "inspector.filesEmpty": "No workspace files discovered yet.",
+  "inspector.filesNoMatchTitle": "No matching files",
+  "inspector.filesNoMatch": "No files match that filter.",
+  "inspector.filesNoConversationTitle": "No active conversation",
+  "inspector.filesNoConversation":
+    "Start or select a conversation to preview workspace files.",
+  "inspector.filesSelectTitle": "Select a file to preview",
+  "inspector.filesSelectHint": "Select a file above to inspect its contents.",
+  "inspector.filesTruncated": "Preview truncated to workspace safety limit.",
+  "inspector.filesLineRange": "L{start}–L{end}",
+  "inspector.filesLineSingle": "L{start}",
+  "inspector.filesLoading": "Loading file…",
+
+  "inspector.subagentsActive": "Active ({n})",
+  "inspector.subagentsCompleted": "Completed ({n})",
+  "inspector.subagentsEmptyTitle": "No subagents yet",
+  "inspector.subagentsEmpty": "No subagents spawned in this conversation yet.",
+  "inspector.subagentsBack": "Back",
+  "inspector.subagentsPromptHeading": "Delegated prompt",
+  "inspector.subagentsPromptUnavailable":
+    "Delegated prompt is unavailable for this subagent.",
+  "inspector.subagentsStepsHeading": "Steps ({n})",
+  "inspector.subagentsChangedFilesHeading": "Changed files ({n})",
+  "inspector.subagentsWorktreeBadge": "Worktree",
+  "inspector.subagentsPatchApplied": "Patch applied",
+  "inspector.subagentsPatchConflict": "Patch conflict",
+  "inspector.subagentsTurns": "{taken}/{max} turns",
+
+  "inspector.tasksActive": "Active ({n})",
+  "inspector.tasksRecent": "Recent ({n})",
+  "inspector.tasksEmptyTitle": "No background tasks",
+  "inspector.tasksEmpty": "No active or recent background tasks.",
+  "inspector.tasksRunningCommand": "Running command",
+  "inspector.tasksManage": "Manage tasks",
+  "inspector.tasksElapsed": "Elapsed {time}",
+
+  "inspector.contextEmptyTitle": "No active conversation",
+  "inspector.contextNoConversation":
+    "Start or select a conversation to inspect context usage.",
+  "inspector.contextCompactNow": "Compact now",
+  "inspector.contextLoading": "Loading context stats…",
 } as const;
 
 export type StringKey = keyof typeof en;

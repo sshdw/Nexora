@@ -185,6 +185,21 @@ export const COMBO_SIDEBAR_TOGGLE_META: ShortcutCombo = {
   shift: false,
   ci: true,
 };
+export const COMBO_INSPECTOR_TOGGLE: ShortcutCombo = {
+  key: "o",
+  ctrl: true,
+  alt: true,
+  meta: false,
+  shift: false,
+  ci: true,
+};
+export const COMBO_TERMINAL_TOGGLE: ShortcutCombo = {
+  key: "`",
+  ctrl: true,
+  alt: false,
+  meta: false,
+  shift: false,
+};
 export const COMBO_PALETTE_K: ShortcutCombo = {
   key: "k",
   ctrl: true,
@@ -322,6 +337,24 @@ export const SHORTCUTS: readonly ShortcutEntry[] = [
     description: "Toggle left sidebar",
     source: "App.tsx (sidebar toggle effect)",
     combos: [COMBO_SIDEBAR_TOGGLE_CTRL, COMBO_SIDEBAR_TOGGLE_META],
+  },
+  {
+    id: "layout.inspector",
+    keys: ["Ctrl+Alt+O"],
+    group: "Layout",
+    scope: "Global (any focus, no open modal dialog)",
+    description: "Toggle Right Overview Panel",
+    source: "App.tsx (inspector toggle effect)",
+    combos: [COMBO_INSPECTOR_TOGGLE],
+  },
+  {
+    id: "layout.terminal",
+    keys: ["Ctrl+`"],
+    group: "Layout",
+    scope: "Global (any focus, no open modal dialog)",
+    description: "Toggle Terminal in Right Overview Panel",
+    source: "App.tsx (terminal toggle effect)",
+    combos: [COMBO_TERMINAL_TOGGLE],
   },
   {
     id: "layout.split",
