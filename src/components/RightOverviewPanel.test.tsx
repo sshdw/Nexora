@@ -698,4 +698,146 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
       "src/components/RightOverviewPanel.tsx",
     ]);
   });
+
+  it("isolates ContextTab stats and in-flight compaction across conversation switches", async () => {
+    let resolveCompactA: ((value: unknown) => void) | null = null;
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "conversation_context_stats") {
+          const cid = Number(args?.conversationId);
+          return {
+            conversation_id: cid,
+            has_token_data: true,
+            total_tokens: cid === 1 ? 43_500 : 12_000,
+            input_tokens: cid === 1 ? 30_000 : 8_000,
+            output_tokens: cid === 1 ? 13_500 : 4_000,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            message_count: 6,
+            context_limit: 128_000,
+            context_window: 128_000,
+            usage_percent: cid === 1 ? 34 : 9,
+            total_cost_micro_usd: 50_000,
+            compaction_count: 0,
+            last_compacted_at: null,
+            category_breakdown: {
+              system_skills_tokens: 2_000,
+              messages_tokens: 8_000,
+              attachments_tokens: 0,
+              tool_output_tokens: 2_000,
+            },
+          };
+        }
+        if (cmd === "compact_conversation_context") {
+          return new Promise((resolve) => {
+            resolveCompactA = resolve;
+          });
+        }
+        if (cmd === "get_setting") return null;
+        return null;
+      }
+    );
+
+    const view = renderPanel({ activeTab: "context", conversationId: 1 });
+    expect(await screen.findByText("44K / 128K (34%)")).toBeInTheDocument();
+
+    // Start compaction on conversation 1, then switch to conversation 2 before it settles.
+    fireEvent.click(screen.getByRole("button", { name: "Compact now" }));
+    expect(screen.getByRole("button", { name: "Compacting…" })).toBeDisabled();
+
+    view.rerender(
+      <LocaleProvider>
+        <RightOverviewPanel {...view.props} activeTab="context" conversationId={2} />
+      </LocaleProvider>
+    );
+
+    expect(await screen.findByText("12K / 128K (9%)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Compact now" })).toBeEnabled();
+
+    // Settling conversation 1's compaction must NOT leak feedback or stats into conversation 2.
+    await act(async () => {
+      resolveCompactA?.({
+        status: "compacted",
+        summarized_messages: 5,
+        retained_messages: 2,
+      });
+    });
+    expect(screen.getByText("12K / 128K (9%)")).toBeInTheDocument();
+    expect(screen.queryByText(/Summarized 5/i)).toBeNull();
+    expect(screen.queryByText("44K / 128K (34%)")).toBeNull();
+  });
+
+  it("does not re-fire SubagentsTab onLoadRunSteps across parent rerenders while steps_loaded is false", () => {
+    const unloadedRun: AgentRunView = {
+      ...makeRunWithSubagents(),
+      steps_loaded: false,
+      steps: [],
+    };
+    const loadStepsA = vi.fn();
+    const loadStepsB = vi.fn();
+
+    const view = renderPanel({
+      activeTab: "subagents",
+      runs: [unloadedRun],
+      selectedSubagent: { runId: 42, subagentId: "sub-1" },
+      onLoadRunSteps: loadStepsA,
+    });
+    expect(loadStepsA).toHaveBeenCalledTimes(1);
+    expect(loadStepsA).toHaveBeenCalledWith(42);
+
+    // Parent rerenders with a new callback reference while steps are still unloaded.
+    view.rerender(
+      <LocaleProvider>
+        <RightOverviewPanel
+          {...view.props}
+          activeTab="subagents"
+          runs={[unloadedRun]}
+          selectedSubagent={{ runId: 42, subagentId: "sub-1" }}
+          onLoadRunSteps={loadStepsB}
+        />
+      </LocaleProvider>
+    );
+    expect(loadStepsA).toHaveBeenCalledTimes(1);
+    expect(loadStepsB).not.toHaveBeenCalled();
+  });
+
+  it("shows calm PanelEmptyState in FilesTab when clicking a file on null conversation and auto-loads once active", async () => {
+    const view = renderPanel({
+      activeTab: "files",
+      conversationId: null,
+    });
+
+    // Wait for git-discovered file row to render.
+    const fileBtn = await screen.findByRole("button", {
+      name: "RightOverviewPanel.tsx",
+    });
+    fireEvent.click(fileBtn);
+
+    // Must show calm PanelEmptyState, never a red role="alert" error banner.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("No active conversation")).toBeInTheDocument();
+    expect(
+      screen.getByText("src/components/RightOverviewPanel.tsx")
+    ).toBeInTheDocument();
+
+    // Once conversationId becomes non-null, the already-selected file auto-loads.
+    view.rerender(
+      <LocaleProvider>
+        <RightOverviewPanel
+          {...view.props}
+          activeTab="files"
+          conversationId={5}
+        />
+      </LocaleProvider>
+    );
+
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("preview_prompt_context", {
+        conversationId: 5,
+        selector: { kind: "file", path: "src/components/RightOverviewPanel.tsx" },
+      })
+    );
+    expect(await screen.findByText("line 1")).toBeInTheDocument();
+  });
 });

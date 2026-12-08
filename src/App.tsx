@@ -1090,18 +1090,32 @@ function AppShell() {
     activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
       ? activeRunsSnapshot.contextRevision
       : "";
-  const activeKillSubagent =
+  const activeSnapshotKill =
     activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
-      ? (runId: number, subagentId: string) => {
-          void activeRunsSnapshot.killSubagent(runId, subagentId);
-        }
-      : undefined;
-  const activeLoadRunSteps =
+      ? activeRunsSnapshot.killSubagent
+      : null;
+  const activeSnapshotLoadSteps =
     activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
-      ? (runId: number) => {
-          void activeRunsSnapshot.loadRunSteps(runId);
-        }
-      : undefined;
+      ? activeRunsSnapshot.loadRunSteps
+      : null;
+  const activeKillSubagent = useMemo(
+    () =>
+      activeSnapshotKill
+        ? (runId: number, subagentId: string) => {
+            void activeSnapshotKill(runId, subagentId);
+          }
+        : undefined,
+    [activeSnapshotKill]
+  );
+  const activeLoadRunSteps = useMemo(
+    () =>
+      activeSnapshotLoadSteps
+        ? (runId: number) => {
+            void activeSnapshotLoadSteps(runId);
+          }
+        : undefined,
+    [activeSnapshotLoadSteps]
+  );
 
   const leftDockedWidth =
     !narrowViewport && sidebarExpanded

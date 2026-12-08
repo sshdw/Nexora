@@ -111,6 +111,7 @@ export default function FilesTab({
   const previewSeqRef = useRef(0);
   const highlightedLineRef = useRef<HTMLDivElement | null>(null);
   const lastDeepLinkTokenRef = useRef<number | null>(null);
+  const prevConversationIdRef = useRef<number | null>(conversationId);
 
   const loadFileList = useCallback(async () => {
     setListLoading(true);
@@ -148,6 +149,28 @@ export default function FilesTab({
     void loadFileList();
   }, [loadFileList]);
 
+  const fetchFilePreview = useCallback(async (convId: number, path: string) => {
+    const seq = ++previewSeqRef.current;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    try {
+      const view = await previewPromptContext(convId, {
+        kind: "file",
+        path,
+      });
+      if (previewSeqRef.current !== seq) return;
+      setPreview(view);
+    } catch (cause) {
+      if (previewSeqRef.current !== seq) return;
+      setPreview(null);
+      setPreviewError(formatIpcError(cause));
+    } finally {
+      if (previewSeqRef.current === seq) {
+        setPreviewLoading(false);
+      }
+    }
+  }, []);
+
   const openFile = useCallback(
     async (rawPath: string) => {
       const parsed = parseFileTarget(rawPath);
@@ -165,34 +188,34 @@ export default function FilesTab({
       );
 
       if (conversationId === null) {
+        previewSeqRef.current += 1;
         setPreview(null);
-        setPreviewError(t("inspector.filesNoConversation"));
+        setPreviewError(null);
         setPreviewLoading(false);
         return;
       }
 
-      const seq = ++previewSeqRef.current;
-      setPreviewLoading(true);
-      setPreviewError(null);
-      try {
-        const view = await previewPromptContext(conversationId, {
-          kind: "file",
-          path: parsed.path,
-        });
-        if (previewSeqRef.current !== seq) return;
-        setPreview(view);
-      } catch (cause) {
-        if (previewSeqRef.current !== seq) return;
-        setPreview(null);
-        setPreviewError(formatIpcError(cause));
-      } finally {
-        if (previewSeqRef.current === seq) {
-          setPreviewLoading(false);
-        }
-      }
+      await fetchFilePreview(conversationId, parsed.path);
     },
-    [conversationId, t]
+    [conversationId, fetchFilePreview]
   );
+
+  // Auto-load a pre-selected file once a conversation becomes active, or clear
+  // preview calmly when returning to a null draft thread.
+  useEffect(() => {
+    const prev = prevConversationIdRef.current;
+    prevConversationIdRef.current = conversationId;
+    if (conversationId === null) {
+      previewSeqRef.current += 1;
+      setPreview(null);
+      setPreviewError(null);
+      setPreviewLoading(false);
+      return;
+    }
+    if (selectedPath && (prev === null || prev !== conversationId)) {
+      void fetchFilePreview(conversationId, selectedPath);
+    }
+  }, [conversationId, selectedPath, fetchFilePreview]);
 
   // React to deep-link clicks from MessageMarkdown `.nex-md-file-chip`.
   useEffect(() => {
@@ -358,7 +381,13 @@ export default function FilesTab({
                 <span className="nex-files-preview-anchor">{anchorLabel}</span>
               )}
             </div>
-            {previewLoading ? (
+            {conversationId === null ? (
+              <PanelEmptyState
+                icon={<FileTextIcon size={20} />}
+                title={t("inspector.filesNoConversationTitle")}
+                description={t("inspector.filesNoConversation")}
+              />
+            ) : previewLoading ? (
               <div className="nex-inspector-scroll">
                 <LoadingIndicator
                   label={t("inspector.filesLoading")}

@@ -476,6 +476,7 @@ export default function RightOverviewPanel({
             className="nex-inspector-pane"
           >
             <ContextTab
+              key={conversationId ?? "none"}
               conversationId={conversationId}
               selectedConnectionId={selectedProvider}
               selectedModel={selectedModel}

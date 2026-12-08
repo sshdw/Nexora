@@ -3,7 +3,7 @@
 //! `ContextPanel` to present token usage, System / Messages / Tools breakdown,
 //! context budget slider, and one-click `Compact now` inside the right panel.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   compactConversationContext,
@@ -43,6 +43,18 @@ export default function ContextTab({
     text: string;
   } | null>(null);
 
+  const activeConversationIdRef = useRef<number | null>(conversationId);
+  activeConversationIdRef.current = conversationId;
+  const prevConversationIdRef = useRef<number | null>(conversationId);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const fetchStats = useCallback(async () => {
     if (conversationId === null) return null;
     const hasSelection = Boolean(selectedConnectionId && selectedModel);
@@ -55,6 +67,14 @@ export default function ContextTab({
   }, [conversationId, selectedConnectionId, selectedModel]);
 
   useEffect(() => {
+    const conversationChanged =
+      prevConversationIdRef.current !== conversationId;
+    prevConversationIdRef.current = conversationId;
+    if (conversationChanged) {
+      setStats(null);
+      setFeedback(null);
+      setCompacting(false);
+    }
     if (conversationId === null) {
       setStats(null);
       setLoading(false);
@@ -77,22 +97,25 @@ export default function ContextTab({
     };
   }, [conversationId, fetchStats, revision]);
 
-  useEffect(() => {
-    setFeedback(null);
-  }, [conversationId]);
-
   const handleCompact = useCallback(async () => {
     if (compacting || conversationId === null) return;
+    const targetConversationId = conversationId;
     setCompacting(true);
     setFeedback(null);
     try {
       const hasSelection = Boolean(selectedConnectionId && selectedModel);
       const result = hasSelection
-        ? await compactConversationContext(conversationId, {
+        ? await compactConversationContext(targetConversationId, {
             connectionId: selectedConnectionId,
             modelId: selectedModel,
           })
-        : await compactConversationContext(conversationId);
+        : await compactConversationContext(targetConversationId);
+      if (
+        !mountedRef.current ||
+        activeConversationIdRef.current !== targetConversationId
+      ) {
+        return;
+      }
       if (result.status === "scheduled") {
         setFeedback({ kind: "status", text: t("ctx.compactedScheduled") });
       } else if (result.status === "nothing_to_compact") {
@@ -108,11 +131,27 @@ export default function ContextTab({
       }
       onCompacted?.(result);
       const nextStats = await fetchStats().catch(() => null);
+      if (
+        !mountedRef.current ||
+        activeConversationIdRef.current !== targetConversationId
+      ) {
+        return;
+      }
       if (nextStats) setStats(nextStats);
     } catch {
-      setFeedback({ kind: "error", text: t("ctx.compactFailed") });
+      if (
+        mountedRef.current &&
+        activeConversationIdRef.current === targetConversationId
+      ) {
+        setFeedback({ kind: "error", text: t("ctx.compactFailed") });
+      }
     } finally {
-      setCompacting(false);
+      if (
+        mountedRef.current &&
+        activeConversationIdRef.current === targetConversationId
+      ) {
+        setCompacting(false);
+      }
     }
   }, [
     compacting,

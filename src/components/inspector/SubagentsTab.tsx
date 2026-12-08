@@ -5,7 +5,7 @@
 //! thread) opens the detail view with `<- Back`, delegated prompt/brief from
 //! `spawn_subagent`, step list, changed files, status, and `Stop` action.
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import type { AgentRunView, SubagentView } from "../../lib/useAgentRun";
 import { tp } from "../../lib/strings";
@@ -207,17 +207,28 @@ export default function SubagentsTab({
     );
   }, [items, selected]);
 
-  // Lazy-load parent run steps if needed so delegated spawn_subagent prompt resolves.
+  const onLoadRunStepsRef = useRef(onLoadRunSteps);
+  onLoadRunStepsRef.current = onLoadRunSteps;
+  const requestedRunStepsRef = useRef<Set<number>>(new Set());
+
+  const selectedRunId = selectedItem?.run.run_id ?? null;
+  const selectedRunNeedsSteps =
+    selectedItem !== null &&
+    !selectedItem.run.steps_loaded &&
+    selectedItem.run.steps.length === 0;
+  const hasLoadRunSteps = Boolean(onLoadRunSteps);
+
+  // Lazy-load parent run steps once per run if needed so delegated spawn_subagent prompt resolves.
   useEffect(() => {
-    if (!selectedItem) return;
-    if (
-      !selectedItem.run.steps_loaded &&
-      selectedItem.run.steps.length === 0 &&
-      onLoadRunSteps
-    ) {
-      onLoadRunSteps(selectedItem.run.run_id);
+    if (selectedRunId === null || !selectedRunNeedsSteps || !hasLoadRunSteps) {
+      return;
     }
-  }, [selectedItem, onLoadRunSteps]);
+    if (requestedRunStepsRef.current.has(selectedRunId)) return;
+    const load = onLoadRunStepsRef.current;
+    if (!load) return;
+    requestedRunStepsRef.current.add(selectedRunId);
+    load(selectedRunId);
+  }, [selectedRunId, selectedRunNeedsSteps, hasLoadRunSteps]);
 
   if (selectedItem) {
     const { run, subagent, indexInRun } = selectedItem;
