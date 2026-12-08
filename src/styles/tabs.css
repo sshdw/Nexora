@@ -95,6 +95,11 @@
   color: var(--foreground);
 }
 
+:root[data-theme="light"] .nex-tab.is-active {
+  background: var(--bg-elevated);
+  border-radius: var(--radius-sm);
+}
+
 .nex-tab.is-active::after {
   content: "";
   position: absolute;

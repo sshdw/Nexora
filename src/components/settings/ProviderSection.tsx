@@ -23,6 +23,8 @@ import {
 } from "../../lib/useProviders";
 import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
+import IconButton from "../IconButton";
+import { RefreshIcon } from "../icons";
 import { Checkbox } from "../ui/checkbox";
 import { Select } from "../ui/select";
 import SettingSourceBadge from "./SettingSourceBadge";
@@ -298,40 +300,141 @@ export default function ProviderSection({
       className="nex-settings-section"
       aria-labelledby="selection-heading"
     >
-      <h3 id="selection-heading" className="nex-settings-heading">
-        {t("settings.sectionProvider")}
-      </h3>
-      <p className="nex-settings-hint">{t("settings.providerHint")}</p>
-      <p className="nex-settings-hint">{t("settings.providerStaleHint")}</p>
+      <div className="nex-settings-section-head">
+        <h3 id="selection-heading" className="nex-settings-heading">
+          {t("settings.sectionProvider")}
+        </h3>
+        <p className="nex-settings-hint">{t("settings.providerHint")}</p>
+        <p className="nex-settings-hint">{t("settings.providerStaleHint")}</p>
+      </div>
 
-      <div className="nex-settings-field">
-        <div className="nex-settings-label-row">
-          <label className="nex-settings-label" htmlFor="provider-select">
-            {t("settings.providerLabel")}
-          </label>
-          <SettingSourceBadge entry={resolvedEntries?.["provider.selected"]} />
+      <div className="nex-settings-group">
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <div className="nex-settings-label-row">
+              <label className="nex-settings-row-title" htmlFor="provider-select">
+                {t("settings.providerLabel")}
+              </label>
+              <SettingSourceBadge entry={resolvedEntries?.["provider.selected"]} />
+            </div>
+          </div>
+          <div className="nex-settings-row-control nex-settings-select-wide">
+            <Select
+              id="provider-select"
+              value={selectedDefinition?.name ?? ""}
+              placeholder={t("settings.selectProvider")}
+              options={[
+                {
+                  value: "",
+                  label: t("settings.selectProvider"),
+                  disabled: true,
+                },
+                ...store.providers.map(({ supported, available }) => ({
+                  value: supported.name,
+                  label: `${supported.display_name}${
+                    available
+                      ? t("settings.readySuffix")
+                      : t("settings.notConnectedSuffix")
+                  }`,
+                })),
+              ]}
+              onChange={onProviderChange}
+            />
+          </div>
         </div>
-        <Select
-          id="provider-select"
-          value={selectedDefinition?.name ?? ""}
-          placeholder={t("settings.selectProvider")}
-          options={[
-            {
-              value: "",
-              label: t("settings.selectProvider"),
-              disabled: true,
-            },
-            ...store.providers.map(({ supported, available }) => ({
-              value: supported.name,
-              label: `${supported.display_name}${
-                available
-                  ? t("settings.readySuffix")
-                  : t("settings.notConnectedSuffix")
-              }`,
-            })),
-          ]}
-          onChange={onProviderChange}
-        />
+
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <div className="nex-settings-label-row">
+              <label className="nex-settings-row-title" htmlFor="model-select">
+                {t("settings.modelLabel")}
+              </label>
+              <SettingSourceBadge entry={resolvedEntries?.["provider.model"]} />
+            </div>
+            {!isPlan &&
+              selectedDefinition &&
+              store.refreshModelMetadata &&
+              !(activeModelId && activeCapabilities) && (
+                <div className="nex-capabilities-actions">
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    onClick={() =>
+                      void store.refreshModelMetadata(selectedDefinition.name)
+                    }
+                  >
+                    {t("settings.capabilitiesRefreshMeta")}
+                  </Button>
+                </div>
+              )}
+          </div>
+          <div className="nex-settings-row-control nex-settings-select-wide">
+            <Select
+              id="model-select"
+              value={
+                !isPlan && customActive
+                  ? "__custom__"
+                  : (effectiveModel ?? selectedModels[0] ?? "")
+              }
+              disabled={selectedModels.length === 0}
+              options={[
+                ...(selectedModels.length === 0
+                  ? [
+                      {
+                        value: "",
+                        label: isLocalSelected
+                          ? t("settings.localNoModelsYet")
+                          : isCompat
+                            ? t("settings.compatNoModelsYet")
+                            : t("settings.selectProviderFirst"),
+                      },
+                    ]
+                  : []),
+                ...selectedModels.map((model) => ({
+                  value: model,
+                  label:
+                    (isPlan &&
+                      store.chatgptOAuth?.models?.find(
+                        (item) => item.slug === model
+                      )?.display_name) ||
+                    model,
+                })),
+                ...(!isPlan && selectedModels.length > 0
+                  ? [{ value: "__custom__", label: t("settings.customOpt") }]
+                  : []),
+              ]}
+              onChange={onModelSelect}
+            />
+          </div>
+        </div>
+
+        {!isPlan && customActive && selectedModels.length > 0 && (
+          <div className="nex-settings-row">
+            <div className="nex-settings-row-info">
+              <label className="nex-settings-row-title" htmlFor="model-custom">
+                {t("settings.customModelLabel")}
+              </label>
+              <p className="nex-settings-row-desc">
+                {t("settings.customModelHint")}
+              </p>
+            </div>
+            <div className="nex-settings-row-control nex-settings-select-wide">
+              <input
+                id="model-custom"
+                className="nex-input"
+                type="text"
+                value={customValue}
+                placeholder={t("settings.customModelPh")}
+                onChange={(event) => onCustomDraftChange(event.target.value)}
+                onBlur={onCustomCommit}
+                onKeyDown={(event) => {
+                  // shortcut:settings.custom-model-commit.
+                  if (event.key === "Enter") onCustomCommit();
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {isPlan && store.chatgptOAuth?.connected && (
@@ -447,88 +550,6 @@ export default function ProviderSection({
               </Button>
             </div>
           </div>
-        </div>
-      )}
-
-      <div className="nex-settings-field">
-        <div className="nex-settings-label-row">
-          <label className="nex-settings-label" htmlFor="model-select">
-            {t("settings.modelLabel")}
-          </label>
-          <SettingSourceBadge entry={resolvedEntries?.["provider.model"]} />
-        </div>
-        <Select
-          id="model-select"
-          value={
-            !isPlan && customActive
-              ? "__custom__"
-              : (effectiveModel ?? selectedModels[0] ?? "")
-          }
-          disabled={selectedModels.length === 0}
-          options={[
-            ...(selectedModels.length === 0
-              ? [
-                  {
-                    value: "",
-                    label: isLocalSelected
-                      ? t("settings.localNoModelsYet")
-                      : isCompat
-                        ? t("settings.compatNoModelsYet")
-                        : t("settings.selectProviderFirst"),
-                  },
-                ]
-              : []),
-            ...selectedModels.map((model) => ({
-              value: model,
-              label:
-                (isPlan &&
-                  store.chatgptOAuth?.models?.find(
-                    (item) => item.slug === model
-                  )?.display_name) ||
-                model,
-            })),
-            ...(!isPlan && selectedModels.length > 0
-              ? [{ value: "__custom__", label: t("settings.customOpt") }]
-              : []),
-          ]}
-          onChange={onModelSelect}
-        />
-        {!isPlan &&
-          selectedDefinition &&
-          store.refreshModelMetadata &&
-          !(activeModelId && activeCapabilities) && (
-            <div className="nex-capabilities-actions">
-              <Button
-                variant="quiet"
-                onClick={() =>
-                  void store.refreshModelMetadata(selectedDefinition.name)
-                }
-              >
-                {t("settings.capabilitiesRefreshMeta")}
-              </Button>
-            </div>
-          )}
-      </div>
-
-      {!isPlan && customActive && selectedModels.length > 0 && (
-        <div className="nex-settings-field">
-          <label className="nex-settings-label" htmlFor="model-custom">
-            {t("settings.customModelLabel")}
-          </label>
-          <input
-            id="model-custom"
-            className="nex-input"
-            type="text"
-            value={customValue}
-            placeholder={t("settings.customModelPh")}
-            onChange={(event) => onCustomDraftChange(event.target.value)}
-            onBlur={onCustomCommit}
-            onKeyDown={(event) => {
-              // shortcut:settings.custom-model-commit.
-              if (event.key === "Enter") onCustomCommit();
-            }}
-          />
-          <p className="nex-settings-hint">{t("settings.customModelHint")}</p>
         </div>
       )}
 
@@ -676,89 +697,85 @@ export default function ProviderSection({
                   className="nex-local-runtime-row"
                   data-local-provider={id}
                 >
-                  <div className="nex-local-runtime-header">
-                    <span className="nex-provider-name">
-                      {supported.display_name}
-                    </span>
-                    <span
-                      className={
-                        "nex-tag" + (isConnected ? " is-connected" : "")
-                      }
-                    >
-                      <span
-                        className={
-                          "nex-tag-dot" + (isConnected ? " is-ok" : "")
-                        }
-                        aria-hidden="true"
-                      />
-                      {testRes
-                        ? testRes.ok
-                          ? t("settings.localStatusConnected")
-                          : t("settings.localStatusError")
-                        : discoveredCount > 0
-                          ? t("settings.localDiscoveredSummary", {
-                              count: discoveredCount,
-                            })
-                          : t("settings.localStatusIdle")}
-                    </span>
+                  <div className="nex-local-runtime-meta">
+                    <div className="nex-provider-meta">
+                      <span className="nex-provider-name">
+                        {supported.display_name}
+                      </span>
+                      {isConnected && (
+                        <span
+                          className="nex-provider-dot is-ok"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    {discoveredCount > 0 && (
+                      <span className="nex-local-runtime-count">
+                        {t("settings.localDiscoveredSummary", {
+                          count: discoveredCount,
+                        })}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="nex-local-runtime-controls">
-                    <input
-                      id={`local-endpoint-${id}`}
-                      className="nex-input"
-                      type="url"
-                      value={draftUrl}
-                      placeholder={
-                        LOCAL_PROVIDER_DEFAULT_URLS[id] ||
-                        t("settings.localEndpointPh")
-                      }
-                      aria-label={t("settings.localEndpointLabel", {
-                        name: supported.display_name,
-                      })}
-                      onChange={(event) =>
-                        setLocalUrlDrafts((prev) => ({
-                          ...prev,
-                          [id]: event.target.value,
-                        }))
-                      }
-                    />
-                    <div className="nex-local-runtime-actions">
-                      {isDirty && store.saveLocalEndpoint && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={urlErr !== null || isTesting || isRefreshing}
-                          onClick={() => void handleSaveLocalEndpoint(id)}
-                        >
-                          {t("settings.localSaveEndpoint")}
-                        </Button>
-                      )}
+                  <input
+                    id={`local-endpoint-${id}`}
+                    className="nex-input nex-local-runtime-input"
+                    type="url"
+                    value={draftUrl}
+                    placeholder={
+                      LOCAL_PROVIDER_DEFAULT_URLS[id] ||
+                      t("settings.localEndpointPh")
+                    }
+                    aria-label={t("settings.localEndpointLabel", {
+                      name: supported.display_name,
+                    })}
+                    onChange={(event) =>
+                      setLocalUrlDrafts((prev) => ({
+                        ...prev,
+                        [id]: event.target.value,
+                      }))
+                    }
+                  />
+
+                  <div className="nex-local-runtime-actions">
+                    {isDirty && store.saveLocalEndpoint && (
                       <Button
                         variant="secondary"
                         size="sm"
                         disabled={urlErr !== null || isTesting || isRefreshing}
-                        onClick={() => void handleTestLocal(id)}
+                        onClick={() => void handleSaveLocalEndpoint(id)}
                       >
-                        {isTesting
-                          ? t("settings.localTesting")
-                          : t("settings.localTestConnection")}
+                        {t("settings.localSaveEndpoint")}
                       </Button>
-                      <Button
-                        variant="quiet"
-                        size="sm"
-                        disabled={urlErr !== null || isTesting || isRefreshing}
-                        onClick={() => void handleRefreshLocal(id)}
-                      >
-                        {isRefreshing
-                          ? t("settings.localRefreshing")
-                          : t("settings.localRefreshModels")}
-                      </Button>
-                    </div>
+                    )}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={urlErr !== null || isTesting || isRefreshing}
+                      aria-label={t("settings.localTestConnection")}
+                      onClick={() => void handleTestLocal(id)}
+                    >
+                      {isTesting
+                        ? t("settings.localTesting")
+                        : t("settings.localTestConnection").split(" ")[0]}
+                    </Button>
+                    <IconButton
+                      size="sm"
+                      tooltipPortal
+                      label={t("settings.localRefreshModels")}
+                      disabled={urlErr !== null || isTesting || isRefreshing}
+                      onClick={() => void handleRefreshLocal(id)}
+                    >
+                      <RefreshIcon size={16} />
+                    </IconButton>
                   </div>
 
                   {urlErr && (
-                    <p className="nex-settings-error" role="alert">
+                    <p
+                      className="nex-local-runtime-result is-error"
+                      role="alert"
+                    >
                       {t(urlErr)}
                     </p>
                   )}
@@ -767,7 +784,7 @@ export default function ProviderSection({
                     <p
                       className={
                         "nex-local-runtime-result" +
-                        (testRes.ok ? "" : " is-error")
+                        (testRes.ok ? " is-ok" : " is-error")
                       }
                       role={testRes.ok ? "status" : "alert"}
                     >

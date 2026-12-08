@@ -5,7 +5,12 @@
 
 import { useEffect, useState } from "react";
 
-import { openExternalUrl, type SupportedProvider } from "../../lib/tauri";
+import {
+  openExternalUrl,
+  testProviderConnection,
+  type ConnectionTestResult,
+  type SupportedProvider,
+} from "../../lib/tauri";
 import {
   CHATGPT_PLAN_PROVIDER,
   isLocalProvider,
@@ -13,7 +18,8 @@ import {
 } from "../../lib/useProviders";
 import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
-import { ChatGptMarkIcon } from "../icons";
+import IconButton from "../IconButton";
+import { ChatGptMarkIcon, TrashIcon } from "../icons";
 import { Checkbox } from "../ui/checkbox";
 
 const CHATGPT_MANAGE_USAGE_URL = "https://chatgpt.com/#settings";
@@ -35,6 +41,10 @@ export default function CredentialsSection({
 }: CredentialsSectionProps) {
   const { t } = useStrings();
   const [oauthOptInAck, setOauthOptInAck] = useState(false);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<
+    Record<string, ConnectionTestResult>
+  >({});
 
   // Clear scoped ChatGPT OAuth errors when leaving the Credentials section so
   // they never linger across tab/modal switches.
@@ -59,88 +69,38 @@ export default function CredentialsSection({
   const oauthHasRefresh = Boolean(store.chatgptOAuth?.has_refresh_token);
   const oauthBusy = Boolean(store.chatgptOAuthWorking) || store.working;
 
+  const handleTestProvider = async (name: string) => {
+    setTestingId(name);
+    try {
+      const result = await testProviderConnection(name, null);
+      setTestResults((prev) => ({ ...prev, [name]: result }));
+    } catch {
+      setTestResults((prev) => ({
+        ...prev,
+        [name]: {
+          ok: false,
+          latency_ms: 0,
+          discovered_count: 0,
+          category: "http_error",
+          hint: t("common.backendUnreachable"),
+        },
+      }));
+    } finally {
+      setTestingId((current) => (current === name ? null : current));
+    }
+  };
+
   return (
     <section
       className="nex-settings-section"
       aria-labelledby="providers-heading"
     >
-      <h3 id="providers-heading" className="nex-settings-heading">
-        {t("settings.searchProviderCreds")}
-      </h3>
-      <p className="nex-settings-hint">{t("settings.credentialsHint")}</p>
-
-      <ul className="nex-provider-list">
-        {apiProviders.map(({ supported, credentialed, available }) => (
-          <li key={supported.name} className="nex-provider-row">
-            <div className="nex-provider-meta">
-              <span className="nex-provider-name">
-                {supported.display_name}
-              </span>
-              <span className="nex-provider-status">
-                <span
-                  className={"nex-tag" + (available ? " is-connected" : "")}
-                >
-                  <span
-                    className={
-                      "nex-tag-dot" +
-                      (available ? " is-ok" : credentialed ? "" : "")
-                    }
-                    aria-hidden="true"
-                  />
-                  {available
-                    ? t("settings.connected")
-                    : credentialed
-                      ? t("settings.credentialSaved")
-                      : t("settings.notConnected")}
-                </span>
-              </span>
-            </div>
-
-            <div className="nex-provider-actions">
-              <input
-                className="nex-input"
-                type="password"
-                autoComplete="new-password"
-                placeholder={
-                  credentialed
-                    ? t("settings.apiKeyUpdatePh")
-                    : t("settings.apiKeyPh")
-                }
-                aria-label={t("settings.apiKeyAria", {
-                  name: supported.display_name,
-                })}
-                aria-describedby={
-                  store.error ? "nex-settings-store-error" : undefined
-                }
-                value={draftKeys[supported.name] ?? ""}
-                disabled={store.working}
-                onChange={(event) =>
-                  onDraftChange(supported.name, event.target.value)
-                }
-              />
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={store.working || !draftKeys[supported.name]?.trim()}
-                onClick={() => onConnect(supported)}
-              >
-                {credentialed ? t("settings.update") : t("settings.connect")}
-              </Button>
-              {credentialed && (
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  className="nex-provider-remove"
-                  disabled={store.working}
-                  onClick={() => onDisconnect(supported)}
-                >
-                  {t("settings.disconnect")}
-                </Button>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
+      <div className="nex-settings-section-head">
+        <h3 id="providers-heading" className="nex-settings-heading">
+          {t("settings.searchProviderCreds")}
+        </h3>
+        <p className="nex-settings-hint">{t("settings.credentialsHint")}</p>
+      </div>
 
       {store.startChatGptOAuth && (
         <section
@@ -148,26 +108,99 @@ export default function CredentialsSection({
           aria-labelledby="chatgpt-oauth-heading"
         >
           <div className="nex-optin-header">
-            <h4 id="chatgpt-oauth-heading" className="nex-settings-label">
-              {t("settings.chatgptOAuthHeading")}
-            </h4>
-            <span
-              className={"nex-tag" + (oauthConnected ? " is-connected" : "")}
-            >
-              <span
-                className={"nex-tag-dot" + (oauthConnected ? " is-ok" : "")}
-                aria-hidden="true"
-              />
-              {oauthOtherInstance
-                ? t("settings.chatgptOAuthOtherInstance")
-                : oauthCleanupRequired
-                  ? t("settings.chatgptOAuthCleanupRequired")
-                  : oauthReauthRequired
-                    ? t("settings.chatgptOAuthReauthRequired")
-                    : oauthConnected
-                      ? t("settings.chatgptOAuthConnected")
-                      : t("settings.chatgptOAuthNotConnected")}
-            </span>
+            <div className="nex-provider-meta">
+              <h4 id="chatgpt-oauth-heading" className="nex-provider-name">
+                {t("settings.chatgptOAuthHeading")}
+              </h4>
+              {oauthConnected && (
+                <>
+                  <span
+                    className="nex-provider-dot is-ok"
+                    aria-hidden="true"
+                  />
+                  <span className="nex-provider-meta-sub">
+                    {t("settings.chatgptOAuthConnected")}
+                  </span>
+                </>
+              )}
+              {(oauthOtherInstance ||
+                oauthCleanupRequired ||
+                oauthReauthRequired) && (
+                <span className="nex-provider-meta-sub is-warn">
+                  {oauthOtherInstance
+                    ? t("settings.chatgptOAuthOtherInstance")
+                    : oauthCleanupRequired
+                      ? t("settings.chatgptOAuthCleanupRequired")
+                      : t("settings.chatgptOAuthReauthRequired")}
+                </span>
+              )}
+            </div>
+            {oauthOtherInstance ? (
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={store.loading}
+                onClick={() => void store.reload()}
+              >
+                {t("settings.chatgptOAuthCheckAgain")}
+              </Button>
+            ) : (
+              <div className="nex-optin-actions">
+                {(!oauthConnected && !oauthCleanupRequired) ||
+                oauthReauthRequired ? (
+                  <button
+                    type="button"
+                    className="nex-siwc-btn"
+                    disabled={
+                      oauthBusy || (!oauthReauthRequired && !oauthOptInAck)
+                    }
+                    onClick={() => {
+                      setOauthOptInAck(false);
+                      void store.startChatGptOAuth?.();
+                    }}
+                  >
+                    <ChatGptMarkIcon size={16} />
+                    {store.chatgptOAuthWorking ? (
+                      <span className="nex-siwc-label" role="status">
+                        {t("settings.chatgptOAuthSigningIn")}
+                      </span>
+                    ) : (
+                      <span className="nex-siwc-label">
+                        {t("settings.chatgptOAuthSignIn")}
+                      </span>
+                    )}
+                  </button>
+                ) : null}
+                {oauthConnected &&
+                  oauthHasRefresh &&
+                  store.refreshChatGptOAuth && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={oauthBusy}
+                      onClick={() => void store.refreshChatGptOAuth?.()}
+                    >
+                      {t("settings.chatgptOAuthRefresh")}
+                    </Button>
+                  )}
+                {(oauthConnected ||
+                  oauthCleanupRequired ||
+                  oauthReauthRequired) &&
+                  store.disconnectChatGptOAuth && (
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      className="nex-provider-remove"
+                      disabled={oauthBusy}
+                      onClick={() => void store.disconnectChatGptOAuth?.()}
+                    >
+                      {oauthCleanupRequired
+                        ? t("settings.chatgptOAuthRetryCleanup")
+                        : t("settings.chatgptOAuthDisconnect")}
+                    </Button>
+                  )}
+              </div>
+            )}
           </div>
           <p className="nex-optin-notice" role="note">
             {t("settings.chatgptOAuthNotice")}
@@ -216,72 +249,107 @@ export default function CredentialsSection({
               {store.chatgptOAuthError.message}
             </p>
           )}
-          {oauthOtherInstance ? (
-            <Button
-              variant="quiet"
-              size="sm"
-              disabled={store.loading}
-              onClick={() => void store.reload()}
-            >
-              {t("settings.chatgptOAuthCheckAgain")}
-            </Button>
-          ) : (
-            <div className="nex-optin-actions">
-              {(!oauthConnected && !oauthCleanupRequired) ||
-              oauthReauthRequired ? (
-                <button
-                  type="button"
-                  className="nex-siwc-btn"
-                  disabled={oauthBusy || (!oauthReauthRequired && !oauthOptInAck)}
-                  onClick={() => {
-                    setOauthOptInAck(false);
-                    void store.startChatGptOAuth?.();
-                  }}
-                >
-                  <ChatGptMarkIcon size={16} />
-                  {store.chatgptOAuthWorking ? (
-                    <span className="nex-siwc-label" role="status">
-                      {t("settings.chatgptOAuthSigningIn")}
-                    </span>
-                  ) : (
-                    <span className="nex-siwc-label">
-                      {t("settings.chatgptOAuthSignIn")}
-                    </span>
-                  )}
-                </button>
-              ) : null}
-              {oauthConnected &&
-                oauthHasRefresh &&
-                store.refreshChatGptOAuth && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={oauthBusy}
-                    onClick={() => void store.refreshChatGptOAuth?.()}
-                  >
-                    {t("settings.chatgptOAuthRefresh")}
-                  </Button>
-                )}
-              {(oauthConnected ||
-                oauthCleanupRequired ||
-                oauthReauthRequired) &&
-                store.disconnectChatGptOAuth && (
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    className="nex-provider-remove"
-                    disabled={oauthBusy}
-                    onClick={() => void store.disconnectChatGptOAuth?.()}
-                  >
-                    {oauthCleanupRequired
-                      ? t("settings.chatgptOAuthRetryCleanup")
-                      : t("settings.chatgptOAuthDisconnect")}
-                  </Button>
-                )}
-            </div>
-          )}
         </section>
       )}
+
+      <ul className="nex-provider-list">
+        {apiProviders.map(({ supported, credentialed, available }) => {
+          const testRes = testResults[supported.name] ?? null;
+          const isTesting = testingId === supported.name;
+          return (
+            <li key={supported.name} className="nex-provider-row">
+              <div className="nex-provider-meta">
+                <span className="nex-provider-name">
+                  {supported.display_name}
+                </span>
+                {(available || credentialed) && (
+                  <>
+                    <span
+                      className="nex-provider-dot is-ok"
+                      aria-hidden="true"
+                    />
+                    <span className="sr-only">
+                      {available
+                        ? t("settings.connected")
+                        : t("settings.credentialSaved")}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <input
+                className="nex-input nex-provider-key-input"
+                type="password"
+                autoComplete="new-password"
+                placeholder={
+                  credentialed
+                    ? t("settings.apiKeyUpdatePh")
+                    : t("settings.apiKeyPh")
+                }
+                aria-label={t("settings.apiKeyAria", {
+                  name: supported.display_name,
+                })}
+                aria-describedby={
+                  store.error ? "nex-settings-store-error" : undefined
+                }
+                value={draftKeys[supported.name] ?? ""}
+                disabled={store.working}
+                onChange={(event) =>
+                  onDraftChange(supported.name, event.target.value)
+                }
+              />
+
+              <div className="nex-provider-actions">
+                <Button
+                  variant={credentialed ? "secondary" : "primary"}
+                  size="sm"
+                  disabled={store.working || !draftKeys[supported.name]?.trim()}
+                  onClick={() => onConnect(supported)}
+                >
+                  {credentialed ? t("settings.update") : t("settings.connect")}
+                </Button>
+                {credentialed && (
+                  <>
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      disabled={store.working || isTesting}
+                      aria-label={t("settings.localTestConnection")}
+                      onClick={() => void handleTestProvider(supported.name)}
+                    >
+                      {isTesting ? "…" : t("settings.localTestConnection").split(" ")[0]}
+                    </Button>
+                    <IconButton
+                      size="sm"
+                      danger
+                      tooltipPortal
+                      label={t("settings.disconnect")}
+                      disabled={store.working}
+                      onClick={() => onDisconnect(supported)}
+                    >
+                      <TrashIcon size={16} />
+                    </IconButton>
+                  </>
+                )}
+              </div>
+
+              {testRes && (
+                <p
+                  className={
+                    "nex-provider-test-result" +
+                    (testRes.ok ? " is-ok" : " is-error")
+                  }
+                  role={testRes.ok ? "status" : "alert"}
+                >
+                  {testRes.ok
+                    ? `${testRes.latency_ms} ms · ${testRes.hint}`
+                    : testRes.hint}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }

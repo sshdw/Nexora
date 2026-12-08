@@ -519,6 +519,27 @@
   cursor: default;
 }
 
+:root[data-theme="light"] .nex-input,
+:root[data-theme="light"] .nex-select,
+:root[data-theme="light"] .nex-textarea {
+  background: var(--bg-elevated);
+  border-color: var(--input);
+}
+
+:root[data-theme="light"] .nex-input:hover:not(:disabled),
+:root[data-theme="light"] .nex-select:hover:not(:disabled),
+:root[data-theme="light"] .nex-textarea:hover:not(:disabled) {
+  background: var(--bg-canvas);
+  border-color: var(--border);
+}
+
+:root[data-theme="light"] .nex-input:focus,
+:root[data-theme="light"] .nex-select:focus,
+:root[data-theme="light"] .nex-textarea:focus {
+  background: var(--bg-elevated);
+  border-color: var(--ring);
+}
+
 /* ---- Search field: the SHARED shell field — nested tier inside the
    elevated nav rail, small control radius (an input is not a status,
    so it loses the pill — brief §18), hairline while focused.
@@ -1726,6 +1747,12 @@
   transition:
     opacity var(--motion-duration-modal) var(--ease-out),
     transform var(--motion-duration-modal) var(--ease-out);
+}
+.nex-modal-card[data-size="settings"] {
+  width: var(--settings-modal-width);
+  height: var(--settings-modal-height);
+  max-width: none;
+  padding: 0;
 }
 @starting-style {
   .nex-modal-card[data-state="open"] {

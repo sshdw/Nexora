@@ -21,6 +21,8 @@ import {
 } from "../../lib/tauri";
 import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
+import IconButton from "../IconButton";
+import { TrashIcon } from "../icons";
 import { Switch } from "../ui/switch";
 import SettingSourceBadge from "./SettingSourceBadge";
 
@@ -186,25 +188,27 @@ export default function WebAccessSection({
       className="nex-settings-section"
       aria-labelledby="web-access-heading"
     >
-      <h3 id="web-access-heading" className="nex-settings-heading">
-        {t("settings.webAccessTitle")}
-      </h3>
-      <p className="nex-settings-hint">{t("settings.webAccessHint")}</p>
+      <div className="nex-settings-section-head">
+        <h3 id="web-access-heading" className="nex-settings-heading">
+          {t("settings.webAccessTitle")}
+        </h3>
+        <p className="nex-settings-hint">{t("settings.webAccessHint")}</p>
+      </div>
 
-      <div className="nex-settings-field">
-        <div className="nex-flag-row">
-          <div className="nex-flag-info">
+      <div className="nex-settings-group">
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
             <div className="nex-settings-label-row">
-              <label className="nex-flag-title" htmlFor="web-access-enabled">
+              <label className="nex-settings-row-title" htmlFor="web-access-enabled">
                 {t("settings.webEnabledLabel")}
               </label>
               <SettingSourceBadge entry={resolvedEntries?.[WEB_ENABLED_KEY]} />
             </div>
-            <p id="web-access-enabled-hint" className="nex-flag-desc">
+            <p id="web-access-enabled-hint" className="nex-settings-row-desc">
               {t("settings.webEnabledHint")}
             </p>
           </div>
-          <div className="nex-flag-control">
+          <div className="nex-settings-row-control">
             <Switch
               id="web-access-enabled"
               checked={config?.enabled ?? false}
@@ -214,174 +218,201 @@ export default function WebAccessSection({
             />
           </div>
         </div>
-      </div>
 
-      <div className="nex-settings-field">
-        <div className="nex-settings-label-row">
-          <label className="nex-settings-label" htmlFor="web-search-backend">
-            {t("settings.webBackendLabel")}
-          </label>
-          <SettingSourceBadge entry={resolvedEntries?.[WEB_BACKEND_KEY]} />
-        </div>
-        <select
-          id="web-search-backend"
-          className="nex-input"
-          value={currentBackend}
-          disabled={saving || config === null}
-          onChange={(event) =>
-            handleBackendChange(event.target.value as WebSearchBackend)
-          }
-        >
-          {BACKEND_OPTIONS.map((backend) => (
-            <option key={backend} value={backend}>
-              {t(`settings.webBackend.${backend}`)}
-            </option>
-          ))}
-        </select>
-        <p className="nex-settings-hint">{t("settings.webBackendHint")}</p>
-      </div>
-
-      {config && isKeyedBackend(currentBackend) && (
-        <div className="nex-settings-field">
-          <div className="nex-settings-label-row">
-            <label className="nex-settings-label" htmlFor="web-search-api-key">
-              {t("settings.webApiKeyLabel")}
-            </label>
-            <span className="nex-tag">
-              {hasKeyForBackend(config, currentBackend)
-                ? t("settings.credentialSaved")
-                : t("settings.notConnected")}
-            </span>
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <div className="nex-settings-label-row">
+              <label className="nex-settings-row-title" htmlFor="web-search-backend">
+                {t("settings.webBackendLabel")}
+              </label>
+              <SettingSourceBadge entry={resolvedEntries?.[WEB_BACKEND_KEY]} />
+            </div>
+            <p className="nex-settings-row-desc">{t("settings.webBackendHint")}</p>
           </div>
-          <div className="nex-settings-inline-row">
-            <input
-              id="web-search-api-key"
-              className="nex-input"
-              type="password"
-              autoComplete="off"
-              value={apiKeyDraft}
-              placeholder={
-                hasKeyForBackend(config, currentBackend)
-                  ? t("settings.apiKeyUpdatePh")
-                  : t("settings.apiKeyPh")
+          <div className="nex-settings-row-control">
+            <select
+              id="web-search-backend"
+              className="nex-input nex-settings-select-compact"
+              value={currentBackend}
+              disabled={saving || config === null}
+              onChange={(event) =>
+                handleBackendChange(event.target.value as WebSearchBackend)
               }
-              disabled={saving}
-              onChange={(event) => setApiKeyDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  void handleSaveApiKey(currentBackend);
-                }
-              }}
-            />
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={saving || apiKeyDraft.trim().length === 0}
-              onClick={() => void handleSaveApiKey(currentBackend)}
             >
-              {hasKeyForBackend(config, currentBackend)
-                ? t("settings.update")
-                : t("settings.connect")}
-            </Button>
-            {hasKeyForBackend(config, currentBackend) && (
+              {BACKEND_OPTIONS.map((backend) => (
+                <option key={backend} value={backend}>
+                  {t(`settings.webBackend.${backend}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {config && isKeyedBackend(currentBackend) && (
+          <div className="nex-settings-row">
+            <div className="nex-settings-row-info">
+              <div className="nex-settings-label-row">
+                <label className="nex-settings-row-title" htmlFor="web-search-api-key">
+                  {t("settings.webApiKeyLabel")}
+                </label>
+                {hasKeyForBackend(config, currentBackend) && (
+                  <span className="nex-provider-meta-sub">
+                    <span className="nex-provider-dot is-ok" aria-hidden="true" />
+                    {t("settings.credentialSaved")}
+                  </span>
+                )}
+              </div>
+              <p className="nex-settings-row-desc">{t("settings.webApiKeyHint")}</p>
+            </div>
+            <div className="nex-settings-row-control nex-settings-inline-row">
+              <input
+                id="web-search-api-key"
+                className="nex-input nex-settings-key-compact"
+                type="password"
+                autoComplete="off"
+                value={apiKeyDraft}
+                placeholder={
+                  hasKeyForBackend(config, currentBackend)
+                    ? t("settings.apiKeyUpdatePh")
+                    : t("settings.apiKeyPh")
+                }
+                disabled={saving}
+                onChange={(event) => setApiKeyDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    void handleSaveApiKey(currentBackend);
+                  }
+                }}
+              />
               <Button
                 size="sm"
-                variant="quiet"
-                disabled={saving}
-                onClick={() => void handleRemoveApiKey(currentBackend)}
+                variant={
+                  hasKeyForBackend(config, currentBackend)
+                    ? "secondary"
+                    : "primary"
+                }
+                disabled={saving || apiKeyDraft.trim().length === 0}
+                onClick={() => void handleSaveApiKey(currentBackend)}
               >
-                {t("settings.disconnect")}
+                {hasKeyForBackend(config, currentBackend)
+                  ? t("settings.update")
+                  : t("settings.connect")}
               </Button>
-            )}
+              {hasKeyForBackend(config, currentBackend) && (
+                <IconButton
+                  size="sm"
+                  danger
+                  tooltipPortal
+                  label={t("settings.disconnect")}
+                  disabled={saving}
+                  onClick={() => void handleRemoveApiKey(currentBackend)}
+                >
+                  <TrashIcon size={16} />
+                </IconButton>
+              )}
+            </div>
           </div>
-          <p className="nex-settings-hint">{t("settings.webApiKeyHint")}</p>
-        </div>
-      )}
+        )}
 
-      {currentBackend === "searxng" && (
-        <div className="nex-settings-field">
-          <div className="nex-settings-label-row">
-            <label className="nex-settings-label" htmlFor="web-searxng-url">
-              {t("settings.webSearxngLabel")}
-            </label>
-            <SettingSourceBadge
-              entry={resolvedEntries?.[WEB_SEARXNG_URL_KEY]}
-            />
+        {currentBackend === "searxng" && (
+          <div className="nex-settings-row">
+            <div className="nex-settings-row-info">
+              <div className="nex-settings-label-row">
+                <label className="nex-settings-row-title" htmlFor="web-searxng-url">
+                  {t("settings.webSearxngLabel")}
+                </label>
+                <SettingSourceBadge
+                  entry={resolvedEntries?.[WEB_SEARXNG_URL_KEY]}
+                />
+              </div>
+              <p className="nex-settings-row-desc">{t("settings.webSearxngHint")}</p>
+            </div>
+            <div className="nex-settings-row-control nex-settings-inline-row">
+              <input
+                id="web-searxng-url"
+                className="nex-input nex-settings-key-compact"
+                type="url"
+                value={searxngDraft}
+                placeholder={t("settings.webSearxngPh")}
+                disabled={saving}
+                onChange={(event) => setSearxngDraft(event.target.value)}
+                onBlur={handleSaveSearxng}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") handleSaveSearxng();
+                }}
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={saving}
+                onClick={handleSaveSearxng}
+              >
+                {t("settings.webSave")}
+              </Button>
+            </div>
           </div>
-          <div className="nex-settings-inline-row">
+        )}
+
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <div className="nex-settings-label-row">
+              <label className="nex-settings-row-title" htmlFor="web-max-results">
+                {t("settings.webMaxResultsLabel")}
+              </label>
+              <SettingSourceBadge entry={resolvedEntries?.[WEB_MAX_RESULTS_KEY]} />
+            </div>
+            <p className="nex-settings-row-desc">
+              {t("settings.webMaxResultsHint")}
+            </p>
+          </div>
+          <div className="nex-settings-row-control">
             <input
-              id="web-searxng-url"
-              className="nex-input"
-              type="url"
-              value={searxngDraft}
-              placeholder={t("settings.webSearxngPh")}
-              disabled={saving}
-              onChange={(event) => setSearxngDraft(event.target.value)}
-              onBlur={handleSaveSearxng}
+              id="web-max-results"
+              className="nex-input nex-settings-num-sm"
+              type="number"
+              min={1}
+              max={8}
+              value={maxResultsDraft}
+              disabled={saving || config === null}
+              onChange={(event) => setMaxResultsDraft(event.target.value)}
+              onBlur={handleSaveMaxResults}
               onKeyDown={(event) => {
-                if (event.key === "Enter") handleSaveSearxng();
+                if (event.key === "Enter") handleSaveMaxResults();
               }}
             />
-            <Button
-              size="sm"
-              variant="quiet"
-              disabled={saving}
-              onClick={handleSaveSearxng}
-            >
-              {t("settings.webSave")}
-            </Button>
           </div>
-          <p className="nex-settings-hint">{t("settings.webSearxngHint")}</p>
         </div>
-      )}
 
-      <div className="nex-settings-field">
-        <div className="nex-settings-label-row">
-          <label className="nex-settings-label" htmlFor="web-max-results">
-            {t("settings.webMaxResultsLabel")}
-          </label>
-          <SettingSourceBadge entry={resolvedEntries?.[WEB_MAX_RESULTS_KEY]} />
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <div className="nex-settings-label-row">
+              <label className="nex-settings-row-title" htmlFor="web-max-chars">
+                {t("settings.webMaxCharsLabel")}
+              </label>
+              <SettingSourceBadge entry={resolvedEntries?.[WEB_MAX_CHARS_KEY]} />
+            </div>
+            <p className="nex-settings-row-desc">
+              {t("settings.webMaxCharsHint")}
+            </p>
+          </div>
+          <div className="nex-settings-row-control">
+            <input
+              id="web-max-chars"
+              className="nex-input nex-settings-num-md"
+              type="number"
+              min={1000}
+              max={48000}
+              step={1000}
+              value={maxCharsDraft}
+              disabled={saving || config === null}
+              onChange={(event) => setMaxCharsDraft(event.target.value)}
+              onBlur={handleSaveMaxChars}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") handleSaveMaxChars();
+              }}
+            />
+          </div>
         </div>
-        <input
-          id="web-max-results"
-          className="nex-input"
-          type="number"
-          min={1}
-          max={8}
-          value={maxResultsDraft}
-          disabled={saving || config === null}
-          onChange={(event) => setMaxResultsDraft(event.target.value)}
-          onBlur={handleSaveMaxResults}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") handleSaveMaxResults();
-          }}
-        />
-        <p className="nex-settings-hint">{t("settings.webMaxResultsHint")}</p>
-      </div>
-
-      <div className="nex-settings-field">
-        <div className="nex-settings-label-row">
-          <label className="nex-settings-label" htmlFor="web-max-chars">
-            {t("settings.webMaxCharsLabel")}
-          </label>
-          <SettingSourceBadge entry={resolvedEntries?.[WEB_MAX_CHARS_KEY]} />
-        </div>
-        <input
-          id="web-max-chars"
-          className="nex-input"
-          type="number"
-          min={1000}
-          max={48000}
-          step={1000}
-          value={maxCharsDraft}
-          disabled={saving || config === null}
-          onChange={(event) => setMaxCharsDraft(event.target.value)}
-          onBlur={handleSaveMaxChars}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") handleSaveMaxChars();
-          }}
-        />
-        <p className="nex-settings-hint">{t("settings.webMaxCharsHint")}</p>
       </div>
 
       {statusNote && (

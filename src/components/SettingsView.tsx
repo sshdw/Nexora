@@ -12,7 +12,14 @@
 
 import SandboxStatusBadge from "./SandboxStatusBadge";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { scoreCommand } from "../lib/commands";
 import type {
@@ -47,7 +54,19 @@ import {
   type ProvidersStore,
 } from "../lib/useProviders";
 import { SPEND_LIMIT_KEY, type SpendLimitStore } from "../lib/useSpendLimit";
-import Button from "./Button";
+import IconButton from "./IconButton";
+import {
+  ArchiveIcon,
+  CloseIcon,
+  CodeIcon,
+  EyeIcon,
+  FolderIcon,
+  RobotIcon,
+  SearchIcon,
+  SettingsIcon,
+  ShieldCheckIcon,
+  SlidersIcon,
+} from "./icons";
 import RailItem from "./RailItem";
 import SegmentedGroup from "./SegmentedGroup";
 import AppearanceSection from "./settings/AppearanceSection";
@@ -296,6 +315,34 @@ const STATIC_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
 // meant two prompts for one action, with the weaker of the two (a renderer-
 // skippable local check) implying it was the real one.
 
+const SCOPED_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
+  "appearance",
+  "provider",
+  "agent",
+  "advanced",
+]);
+
+function sectionIcon(id: SettingsSectionId) {
+  switch (id) {
+    case "appearance":
+      return <EyeIcon size={16} />;
+    case "provider":
+      return <SlidersIcon size={16} />;
+    case "agent":
+      return <RobotIcon size={16} />;
+    case "workspace":
+      return <FolderIcon size={16} />;
+    case "credentials":
+      return <ShieldCheckIcon size={16} />;
+    case "mcp":
+      return <CodeIcon size={16} />;
+    case "data":
+      return <ArchiveIcon size={16} />;
+    case "advanced":
+      return <SettingsIcon size={16} />;
+  }
+}
+
 export interface SettingsViewProps {
   onClose: () => void;
   /** Shared provider/model/credential store lifted in App (single source). */
@@ -344,11 +391,19 @@ export default function SettingsView({
 }: SettingsViewProps) {
   const { t } = useStrings();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
+  const contentRef = useRef<HTMLDivElement>(null);
   // Palette deep links retarget an already-mounted panel: follow
   // initialSection instead of pinning the first mount value.
   useEffect(() => {
     setSection(initialSection);
   }, [initialSection]);
+
+  // Reset right-pane scroll position immediately (0ms) on section change.
+  useEffect(() => {
+    if (contentRef.current) {
+      contentRef.current.scrollTop = 0;
+    }
+  }, [section]);
 
   // Clear scoped ChatGPT OAuth errors whenever switching away from Credentials
   // or closing Settings so they never leak across tabs.
@@ -906,28 +961,27 @@ export default function SettingsView({
         );
       case "agent":
         return (
-          <>
-          <SandboxStatusBadge workspaceRoot={workspaceRoot} locale={locale} />
-          <AgentSection
-            key={id}
-            autonomy={autonomy}
-            spendLimit={spendLimit}
-            spendValue={spendValue}
-            onSpendDraftChange={setSpendDraft}
-            onSpendCommit={commitSpendLimit}
-            onAutonomyChange={(mode) => void handleAutonomyChange(mode)}
-            effectiveAccessProfile={effectiveAccessProfile}
-            onAccessProfileChange={(profile, options) =>
-              handleAccessProfileChange(profile, options)
-            }
-            effectiveAutonomy={effectiveAutonomy}
-            resolvedEntries={resolvedEntries}
-          />
-          <WebAccessSection
-            resolvedEntries={resolvedEntries}
-            onSettingsChanged={() => void refreshResolvedSettings()}
-          />
-          </>
+          <Fragment key={id}>
+            <SandboxStatusBadge workspaceRoot={workspaceRoot} locale={locale} />
+            <AgentSection
+              autonomy={autonomy}
+              spendLimit={spendLimit}
+              spendValue={spendValue}
+              onSpendDraftChange={setSpendDraft}
+              onSpendCommit={commitSpendLimit}
+              onAutonomyChange={(mode) => void handleAutonomyChange(mode)}
+              effectiveAccessProfile={effectiveAccessProfile}
+              onAccessProfileChange={(profile, options) =>
+                handleAccessProfileChange(profile, options)
+              }
+              effectiveAutonomy={effectiveAutonomy}
+              resolvedEntries={resolvedEntries}
+            />
+            <WebAccessSection
+              resolvedEntries={resolvedEntries}
+              onSettingsChanged={() => void refreshResolvedSettings()}
+            />
+          </Fragment>
         );
       case "workspace":
         return (
@@ -986,33 +1040,41 @@ export default function SettingsView({
     }
   };
 
-  return (
-    <div className="nex-settings nex-view-enter">
-      <header className="nex-settings-header">
-        <div className="nex-settings-heading-block">
-          <h2 className="nex-settings-title">{t("settings.title")}</h2>
-          <p className="nex-settings-subtitle">{t("settings.subtitle")}</p>
-        </div>
-        <Button variant="quiet" onClick={onClose}>
-          {t("common.backToConversations")}
-        </Button>
-      </header>
+  const showScopeSelector = visibleSections.some((id) =>
+    SCOPED_SECTIONS.has(id)
+  );
 
+  return (
+    <div className="nex-settings">
       <div className="nex-settings-layout">
         <nav
           className="nex-settings-nav"
           aria-label={t("settings.sectionsAria")}
         >
+          <h2 className="nex-settings-nav-title">{t("settings.title")}</h2>
           <div className="nex-settings-search" role="search">
-            <input
-              className="nex-input"
-              type="search"
-              value={query}
-              placeholder={t("settings.searchPh")}
-              aria-label={t("settings.searchAria")}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={handleSearchKeyDown}
-            />
+            <div className="nex-settings-search-field">
+              <SearchIcon size={16} className="nex-settings-search-icon" />
+              <input
+                className="nex-settings-search-input"
+                type="search"
+                value={query}
+                placeholder={t("settings.searchPh")}
+                aria-label={t("settings.searchAria")}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={handleSearchKeyDown}
+              />
+              {query.length > 0 && (
+                <button
+                  type="button"
+                  className="nex-settings-search-clear"
+                  aria-label={t("common.close")}
+                  onClick={() => setQuery("")}
+                >
+                  <CloseIcon size={16} />
+                </button>
+              )}
+            </div>
             {matches !== null && (
               <p className="nex-settings-result-count" role="status">
                 {matches.length === 0
@@ -1024,17 +1086,20 @@ export default function SettingsView({
               </p>
             )}
           </div>
-          {SECTION_ORDER.map((id) => (
-            <RailItem
-              key={id}
-              label={t(SECTION_TITLES[id])}
-              active={section === id}
-              aria-current={section === id ? "page" : undefined}
-              onClick={() => handleNavSelect(id)}
-            >
-              {t(SECTION_TITLES[id])}
-            </RailItem>
-          ))}
+          <div className="nex-settings-nav-list">
+            {SECTION_ORDER.map((id) => (
+              <RailItem
+                key={id}
+                label={t(SECTION_TITLES[id])}
+                icon={sectionIcon(id)}
+                active={section === id && matches === null}
+                aria-current={section === id && matches === null ? "page" : undefined}
+                onClick={() => handleNavSelect(id)}
+              >
+                {t(SECTION_TITLES[id])}
+              </RailItem>
+            ))}
+          </div>
           {onReplayOnboarding && (
             <div className="nex-settings-replay">
               <RailItem
@@ -1047,97 +1112,110 @@ export default function SettingsView({
           )}
         </nav>
 
-        <div className="nex-settings-body">
-          <div className="nex-settings-inner">
-            <div className="nex-settings-scope-bar">
-              <div className="nex-settings-scope-row">
-                <span className="nex-settings-label" id="save-scope-label">
-                  {t("settings.saveScopeLabel")}
-                </span>
-                <SegmentedGroup
-                  labelledBy="save-scope-label"
-                  indicator={false}
-                  value={saveScope}
-                  onChange={handleScopeChange}
-                  options={[
-                    { value: "personal", label: t("settings.scopePersonal") },
-                    {
-                      value: "project",
-                      label: t("settings.scopeProject"),
-                      disabled: !hasProjectWorkspace,
-                    },
-                  ]}
-                />
-              </div>
-              <p className="nex-settings-hint">
-                {!hasProjectWorkspace
-                  ? t("settings.scopeWorkspaceRequired")
-                  : saveScope === "project"
-                    ? t("settings.scopeHintProject")
-                    : t("settings.scopeHintPersonal")}
-              </p>
-              {scopedSaveError && (
-                <p className="nex-settings-error nex-fade-in" role="alert">
-                  {scopedSaveError}
-                </p>
-              )}
-            </div>
-            {resolvedSettings &&
-              (resolvedSettings.blocked.length > 0 ||
-                resolvedSettings.config_notice) && (
-                <div className="nex-settings-blocked-banner" role="status">
-                  <strong className="nex-settings-label">
-                    {t("settings.blockedBannerTitle")}
-                  </strong>
-                  {resolvedSettings.config_notice && (
-                    <p className="nex-settings-hint">
-                      {resolvedSettings.config_notice}
+        <div className="nex-settings-pane">
+          <IconButton
+            label={t("common.close")}
+            size="sm"
+            className="nex-settings-close-btn"
+            tooltipSide="bottom"
+            tooltipAlign="end"
+            onClick={onClose}
+          >
+            <CloseIcon size={16} />
+          </IconButton>
+
+          <div ref={contentRef} className="nex-settings-body">
+            <div className="nex-settings-inner">
+              {showScopeSelector && (
+                <div className="nex-settings-scope-inline">
+                  <div className="nex-settings-scope-row">
+                    <span className="nex-settings-scope-label" id="save-scope-label">
+                      {t("settings.saveScopeLabel")}
+                    </span>
+                    <SegmentedGroup
+                      labelledBy="save-scope-label"
+                      indicator={false}
+                      value={saveScope}
+                      onChange={handleScopeChange}
+                      options={[
+                        { value: "personal", label: t("settings.scopePersonal") },
+                        {
+                          value: "project",
+                          label: t("settings.scopeProject"),
+                          disabled: !hasProjectWorkspace,
+                        },
+                      ]}
+                    />
+                  </div>
+                  {!hasProjectWorkspace && (
+                    <p className="nex-settings-scope-note">
+                      {t("settings.scopeWorkspaceRequired")}
                     </p>
                   )}
-                  {resolvedSettings.blocked.length > 0 && (
-                    <>
-                      <p className="nex-settings-hint">
-                        {t("settings.blockedBannerHint", {
-                          n: resolvedSettings.blocked.length,
-                        })}
-                      </p>
-                      <ul className="nex-settings-blocked-list">
-                        {resolvedSettings.blocked.map((item) => (
-                          <li key={`${item.key}:${item.reason}`}>
-                            <code>{item.key}</code>: {item.detail}
-                          </li>
-                        ))}
-                      </ul>
-                    </>
+                  {scopedSaveError && (
+                    <p className="nex-settings-error nex-fade-in" role="alert">
+                      {scopedSaveError}
+                    </p>
                   )}
                 </div>
               )}
-            {store.error &&
-              (visibleSections.includes("provider") ||
-                visibleSections.includes("credentials")) && (
-                <p
-                  id="nex-settings-store-error"
-                  className="nex-settings-error nex-fade-in"
-                  role="alert"
+              {resolvedSettings &&
+                (resolvedSettings.blocked.length > 0 ||
+                  resolvedSettings.config_notice) && (
+                  <div className="nex-settings-blocked-banner" role="status">
+                    <strong className="nex-settings-label">
+                      {t("settings.blockedBannerTitle")}
+                    </strong>
+                    {resolvedSettings.config_notice && (
+                      <p className="nex-settings-hint">
+                        {resolvedSettings.config_notice}
+                      </p>
+                    )}
+                    {resolvedSettings.blocked.length > 0 && (
+                      <>
+                        <p className="nex-settings-hint">
+                          {t("settings.blockedBannerHint", {
+                            n: resolvedSettings.blocked.length,
+                          })}
+                        </p>
+                        <ul className="nex-settings-blocked-list">
+                          {resolvedSettings.blocked.map((item) => (
+                            <li key={`${item.key}:${item.reason}`}>
+                              <code>{item.key}</code>: {item.detail}
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
+                  </div>
+                )}
+              {store.error &&
+                (visibleSections.includes("provider") ||
+                  visibleSections.includes("credentials")) && (
+                  <p
+                    id="nex-settings-store-error"
+                    className="nex-settings-error nex-fade-in"
+                    role="alert"
+                  >
+                    {store.error.message}
+                  </p>
+                )}
+              {visibleSections.length === 0 ? (
+                <section
+                  className="nex-settings-section"
+                  aria-labelledby="search-empty-heading"
                 >
-                  {store.error.message}
-                </p>
+                  <h3 id="search-empty-heading" className="nex-settings-heading">
+                    {t("settings.searchEmptyTitle")}
+                  </h3>
+                  <p className="nex-settings-hint">
+                    {t("settings.searchEmptyHint", { q: query.trim() })}
+                  </p>
+                </section>
+              ) : (
+                visibleSections.map((id) => renderSection(id))
               )}
-            {visibleSections.length === 0 ? (
-              <section
-                className="nex-settings-section"
-                aria-labelledby="search-empty-heading"
-              >
-                <h3 id="search-empty-heading" className="nex-settings-heading">
-                  {t("settings.searchEmptyTitle")}
-                </h3>
-                <p className="nex-settings-hint">
-                  {t("settings.searchEmptyHint", { q: query.trim() })}
-                </p>
-              </section>
-            ) : (
-              visibleSections.map((id) => renderSection(id))
-            )}
+            </div>
           </div>
         </div>
       </div>

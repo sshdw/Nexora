@@ -1131,4 +1131,59 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
       screen.queryByLabelText("Local OpenAI Compatible API key")
     ).toBeNull();
   });
+
+  it("omits Back to conversations bar, hides Save to scope on Credentials/Data, and omits Not connected pills", async () => {
+    const onClose = vi.fn();
+    function CloseHarness() {
+      const store = useProviders();
+      const appearance = useAppearance();
+      const spendLimit = useSpendLimit();
+      const autonomy = useAutonomy();
+      return (
+        <SettingsView
+          onClose={onClose}
+          store={store}
+          appearance={appearance}
+          locale="en"
+          onLocaleChange={vi.fn()}
+          workspaceRoot="/tmp/workspace"
+          workspaceLoading={false}
+          spendLimit={spendLimit}
+          autonomy={autonomy}
+          onDataCleared={vi.fn()}
+        />
+      );
+    }
+    render(
+      <LocaleProvider>
+        <CloseHarness />
+      </LocaleProvider>
+    );
+
+    // No "Back to conversations" header button; top-right Close icon button calls onClose.
+    expect(screen.queryByRole("button", { name: "Back to conversations" })).toBeNull();
+    // Appearance supports .nexora overrides -> Save to scope selector is shown.
+    expect(
+      await screen.findByRole("radiogroup", { name: "Save to" })
+    ).toBeInTheDocument();
+
+    // Credentials hides Save to scope selector and omits repeated "Not connected" pills.
+    fireEvent.click(railButton("Credentials"));
+    await waitFor(() =>
+      expect(screen.getByText("Provider credentials")).toBeInTheDocument()
+    );
+    expect(screen.queryByRole("radiogroup", { name: "Save to" })).toBeNull();
+    expect(screen.queryByText("Not connected")).toBeNull();
+
+    // Data also hides Save to scope selector.
+    fireEvent.click(railButton("Data management"));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Data management" })).toBeInTheDocument()
+    );
+    expect(screen.queryByRole("radiogroup", { name: "Save to" })).toBeNull();
+
+    // Top-right Close button closes Settings.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

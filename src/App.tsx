@@ -22,6 +22,7 @@ import SessionsPanel from "./components/SessionsPanel";
 import DocsPanel from "./components/DocsPanel";
 import ReleasePanel from "./components/ReleasePanel";
 import { ExportModal, ImportModal } from "./components/ImportExportModals";
+import ModalShell from "./components/Modal";
 import IssuesPanel from "./components/IssuesPanel";
 import {
   NavigationProvider,
@@ -1053,9 +1054,12 @@ function AppShell() {
   };
   // A prompt can only be staged when a conversation is open.
   const hasActiveConversation = activeConversation != null;
-  const showOverlays = router.hasOverlay;
+  const showFullOverlays = router.hasOverlay && router.active !== "settings";
+  const settingsModalOpen = router.active === "settings";
   const splitVisible =
-    !showOverlays && tabs.splitId !== null && splitConversation !== undefined;
+    !showFullOverlays &&
+    tabs.splitId !== null &&
+    splitConversation !== undefined;
 
   // AC-305 (review 03 §2): the ten props every ConversationPane call site
   // passes identically, built once and spread at each of the three call
@@ -1319,7 +1323,7 @@ function AppShell() {
         <a className="nex-skip-link" href="#nex-main-content">
           {t("app.skipLink")}
         </a>
-        {!showOverlays && (
+        {!showFullOverlays && (
           <NavigationProvider value={navigation}>
             <Dock
               expanded={sidebarExpanded}
@@ -1350,7 +1354,7 @@ function AppShell() {
           </NavigationProvider>
         )}
         <div className="nex-main" id="nex-main-content" tabIndex={-1}>
-          {!showOverlays && (
+          {!showFullOverlays && (
             <ConversationTabs
               tabs={tabs.openIds.map(resolveTab)}
               activeId={tabs.activeId}
@@ -1366,19 +1370,12 @@ function AppShell() {
               onToggleInspector={toggleInspector}
             />
           )}
-          {showOverlays ? (
+          {showFullOverlays ? (
             <>
-              {/* Live panes stay mounted under Settings/Library: hidden via
-                CSS (display:none drops them from layout, tab order, and the
-                a11y tree while the overlay owns the view) but never
-                unmounted, so ConversationView instances keep scroll position
-                and in-flight agent-run state. The tab strip is chrome-only
-                (no live state) and stays conditionally rendered.
-                Since #219 only settings / vcs / tasks can reach this branch —
-                the rest of the chain renders the hidden panels only if their
-                router flag is set, and nothing sets it any more. They are
-                kept (not dead code to delete) so re-adding a rail row or a
-                palette command revives the panel unchanged. */}
+              {/* Live panes stay mounted under full-screen overlays (VCS,
+                Tasks, etc.): hidden via CSS (display:none) but never
+                unmounted. Settings renders as a centered modal above the
+                still-visible workspace instead of taking over this branch. */}
               <div className="nex-main-hidden" aria-hidden="true">
                 {conversationContent}
               </div>
@@ -1427,30 +1424,13 @@ function AppShell() {
                 <DocsPanel onClose={router.closeDocs} />
               ) : router.releaseOpen ? (
                 <ReleasePanel onClose={router.closeRelease} />
-              ) : (
-                <SettingsView
-                  store={providers}
-                  appearance={appearance}
-                  locale={locale}
-                  onLocaleChange={setLocale}
-                  workspaceRoot={workspace.root}
-                  workspaceLoading={workspace.loading}
-                  spendLimit={spendLimit}
-                  autonomy={autonomy}
-                  onClose={router.closeSettings}
-                  onDataCleared={() => void reload()}
-                  initialSection={router.settingsSection}
-                  onOpenImport={() => setImportOpen(true)}
-                  onExportActive={exportActiveConversation}
-                  onReplayOnboarding={replayOnboarding}
-                />
-              )}
+              ) : null}
             </>
           ) : (
             conversationContent
           )}
         </div>
-        {!showOverlays && (
+        {!showFullOverlays && (
           <RightOverviewPanel
             open={inspectorOpen}
             activeTab={inspectorTab}
@@ -1482,6 +1462,31 @@ function AppShell() {
             }
             onOpenFullTasks={router.openTasks}
           />
+        )}
+        {settingsModalOpen && (
+          <ModalShell
+            title={t("settings.title")}
+            onClose={router.closeSettings}
+            size="settings"
+            hideTitle
+          >
+            <SettingsView
+              store={providers}
+              appearance={appearance}
+              locale={locale}
+              onLocaleChange={setLocale}
+              workspaceRoot={workspace.root}
+              workspaceLoading={workspace.loading}
+              spendLimit={spendLimit}
+              autonomy={autonomy}
+              onClose={router.closeSettings}
+              onDataCleared={() => void reload()}
+              initialSection={router.settingsSection}
+              onOpenImport={() => setImportOpen(true)}
+              onExportActive={exportActiveConversation}
+              onReplayOnboarding={replayOnboarding}
+            />
+          </ModalShell>
         )}
         {exportTargetId !== null &&
           (() => {

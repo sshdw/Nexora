@@ -26,25 +26,33 @@ export default function DataSection({
   const { t } = useStrings();
   return (
     <section className="nex-settings-section" aria-labelledby="data-heading">
-      <h3 id="data-heading" className="nex-settings-heading">
-        {t("settings.sectionData")}
-      </h3>
-      <p className="nex-settings-hint">{t("settings.dataHint")}</p>
+      <div className="nex-settings-section-head">
+        <h3 id="data-heading" className="nex-settings-heading">
+          {t("settings.sectionData")}
+        </h3>
+        <p className="nex-settings-hint">{t("settings.dataHint")}</p>
+      </div>
 
       {(onOpenImport || onExportActive) && (
-        <div className="nex-settings-field">
-          <span className="nex-settings-label">{t("settings.transfer")}</span>
-          <div className="nex-provider-actions">
-            {onExportActive && (
-              <Button variant="primary" size="sm" onClick={onExportActive}>
-                {t("settings.exportActive")}
-              </Button>
-            )}
-            {onOpenImport && (
-              <Button variant="quiet" size="sm" onClick={onOpenImport}>
-                {t("settings.importBtn")}
-              </Button>
-            )}
+        <div className="nex-settings-group">
+          <div className="nex-settings-row">
+            <div className="nex-settings-row-info">
+              <span className="nex-settings-row-title">
+                {t("settings.transfer")}
+              </span>
+            </div>
+            <div className="nex-settings-row-control nex-settings-inline-row">
+              {onExportActive && (
+                <Button variant="primary" size="sm" onClick={onExportActive}>
+                  {t("settings.exportActive")}
+                </Button>
+              )}
+              {onOpenImport && (
+                <Button variant="secondary" size="sm" onClick={onOpenImport}>
+                  {t("settings.importBtn")}
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       )}

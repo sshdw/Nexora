@@ -41,6 +41,10 @@ export interface ModalShellProps {
   align?: "center" | "top";
   /** Sheet variant (side panel, no backdrop) for non-destructive dialogs. */
   sheet?: boolean;
+  /** Size preset: "settings" renders the centered 880x640 two-pane shell. */
+  size?: "default" | "settings";
+  /** Omit the default <h3> title header when the child renders its own heading. */
+  hideTitle?: boolean;
 }
 
 export default function ModalShell({
@@ -50,6 +54,8 @@ export default function ModalShell({
   align = "center",
   children,
   sheet = false,
+  size = "default",
+  hideTitle = false,
 }: ModalShellProps) {
   const reducedMotion = useReducedMotion();
   const exitMs = reducedMotion ? 0 : MODAL_EXIT_MS;
@@ -160,17 +166,25 @@ export default function ModalShell({
           <div
             ref={cardRef}
             data-slot="modal-card"
+            data-size={size}
             data-state={state}
-            className="nex-modal-card relative w-full max-w-lg rounded-2xl border border-border bg-bg-modal p-5 text-foreground outline-none"
+            className={cn(
+              "nex-modal-card relative rounded-2xl border border-border bg-bg-modal text-foreground outline-none",
+              size === "settings"
+                ? "flex flex-col overflow-hidden"
+                : "w-full max-w-lg p-5"
+            )}
             role="dialog"
             aria-modal="true"
             aria-label={title}
             tabIndex={-1}
             onClick={(event) => event.stopPropagation()}
           >
-            <h3 className="mb-3 text-base font-semibold text-foreground">
-              {title}
-            </h3>
+            {!hideTitle && (
+              <h3 className="mb-3 text-base font-semibold text-foreground">
+                {title}
+              </h3>
+            )}
             {children}
           </div>
         </div>
