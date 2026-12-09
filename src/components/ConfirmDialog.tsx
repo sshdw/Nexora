@@ -8,6 +8,8 @@
 //! intensification happens only at the confirm step (NEXORA
 //! ADAPTATION), never as idle styling.
 
+import { createPortal } from "react-dom";
+
 import Button from "./Button";
 import ModalShell from "./Modal";
 import { useStrings } from "../lib/useLocale";
@@ -34,7 +36,7 @@ export default function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const { t } = useStrings();
-  return (
+  const dialog = (
     <ModalShell title={title} busy={busy} onClose={onCancel}>
       <div className="nex-io-body">
         <p className="nex-io-hint">{body}</p>
@@ -54,4 +56,7 @@ export default function ConfirmDialog({
       </div>
     </ModalShell>
   );
+  return typeof document !== "undefined"
+    ? createPortal(dialog, document.body)
+    : dialog;
 }

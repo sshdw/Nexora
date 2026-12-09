@@ -654,7 +654,7 @@ export const en = {
   "settings.themeDark": "Dark",
   "settings.themeLight": "Light",
   "settings.themeProvisional":
-    "The light theme is provisional — the final palette is still open.",
+    "Switch between monochrome Dark and Light palettes.",
   "settings.languageLabel": "Language",
   "settings.languageHint":
     "Interface language for this device. Applied immediately and persisted between sessions.",

@@ -19,7 +19,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import ConfirmDialog from "./ConfirmDialog";
 import ModalShell from "./Modal";
+import { LocaleProvider } from "../lib/useLocale";
 
 afterEach(() => {
   cleanup();
@@ -234,5 +236,57 @@ describe("ModalShell — Stage 13 scrim & reduced motion", () => {
     expect(backdrop).toHaveAttribute("data-state", "open");
     expect(dialog.className).toContain("nex-modal-card");
     expect(dialog).toHaveAttribute("data-state", "open");
+  });
+
+  it("ignores Escape when a child control already called preventDefault", () => {
+    const onClose = vi.fn();
+    render(
+      <ModalShell title="Settings" onClose={onClose}>
+        <input
+          aria-label="Filter"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") event.preventDefault();
+          }}
+        />
+      </ModalShell>
+    );
+    fireEvent.keyDown(screen.getByLabelText("Filter"), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("portals ConfirmDialog to document.body outside a parent ModalShell and isolates Tab", () => {
+    const onOuterClose = vi.fn();
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    render(
+      <LocaleProvider>
+        <ModalShell title="Settings" size="settings" hideTitle onClose={onOuterClose}>
+          <button type="button">Outer action</button>
+          <ConfirmDialog
+            title="Enable full access?"
+            body="Full access runs tools without prompting."
+            confirmLabel="Enable"
+            danger
+            onConfirm={onConfirm}
+            onCancel={onCancel}
+          />
+        </ModalShell>
+      </LocaleProvider>
+    );
+
+    const outerDialog = screen.getByRole("dialog", { name: "Settings" });
+    const confirmDialog = screen.getByRole("dialog", {
+      name: "Enable full access?",
+    });
+    // ConfirmDialog is portaled to document.body, never trapped inside .nex-modal-card.
+    expect(outerDialog.contains(confirmDialog)).toBe(false);
+    expect(confirmDialog.closest("body")).toBe(document.body);
+
+    // Tab cycling inside ConfirmDialog stays inside ConfirmDialog (does not leak to outer ModalShell).
+    const enableBtn = screen.getByRole("button", { name: "Enable" });
+    const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+    enableBtn.focus();
+    fireEvent.keyDown(enableBtn, { key: "Tab" });
+    expect(document.activeElement).toBe(cancelBtn);
   });
 });

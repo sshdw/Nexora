@@ -621,7 +621,9 @@ export default function SettingsView({
   ) => {
     if (event.key === "Enter" && matches && matches.length > 0) {
       setSection(matches[0]);
-    } else if (event.key === "Escape") {
+    } else if (event.key === "Escape" && query.length > 0) {
+      event.preventDefault();
+      event.stopPropagation();
       setQuery("");
     }
   };
@@ -1068,7 +1070,7 @@ export default function SettingsView({
                 <button
                   type="button"
                   className="nex-settings-search-clear"
-                  aria-label={t("common.close")}
+                  aria-label={t("dock.clearFilter")}
                   onClick={() => setQuery("")}
                 >
                   <CloseIcon size={16} />

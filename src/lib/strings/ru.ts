@@ -606,7 +606,7 @@ export const ru: Record<StringKey, string> = {
   "settings.themeDark": "Тёмная",
   "settings.themeLight": "Светлая",
   "settings.themeProvisional":
-    "Светлая тема предварительная — финальная палитра ещё открыта.",
+    "Переключение между монохромной тёмной и светлой палитрами.",
   "settings.languageLabel": "Язык",
   "settings.languageHint":
     "Язык интерфейса этого устройства. Применяется сразу и сохраняется между сессиями.",

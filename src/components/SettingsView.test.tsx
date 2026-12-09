@@ -28,6 +28,7 @@ import { AUTONOMY_KEY, useAutonomy } from "../lib/useAutonomy";
 import { LocaleProvider } from "../lib/useLocale";
 import { useProviders } from "../lib/useProviders";
 import { SPEND_LIMIT_KEY, useSpendLimit } from "../lib/useSpendLimit";
+import ModalShell from "./Modal";
 import SettingsView from "./SettingsView";
 import {
   FLAG_DEFS,
@@ -1185,5 +1186,63 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     // Top-right Close button closes Settings.
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses Clear filter aria-label and stops Escape propagation on non-empty search and open Select inside ModalShell", async () => {
+    const onClose = vi.fn();
+    function ModalSettingsHarness() {
+      const store = useProviders();
+      const appearance = useAppearance();
+      const spendLimit = useSpendLimit();
+      const autonomy = useAutonomy();
+      return (
+        <ModalShell title="Settings" size="settings" hideTitle onClose={onClose}>
+          <SettingsView
+            onClose={onClose}
+            store={store}
+            appearance={appearance}
+            locale="en"
+            onLocaleChange={vi.fn()}
+            workspaceRoot="/tmp/workspace"
+            workspaceLoading={false}
+            spendLimit={spendLimit}
+            autonomy={autonomy}
+            onDataCleared={vi.fn()}
+          />
+        </ModalShell>
+      );
+    }
+    render(
+      <LocaleProvider>
+        <ModalSettingsHarness />
+      </LocaleProvider>
+    );
+
+    const search = await screen.findByRole("searchbox", {
+      name: "Search settings",
+    });
+    fireEvent.change(search, { target: { value: "theme" } });
+
+    // Search-clear button uses "Clear filter", never colliding with the modal's "Close" button.
+    expect(
+      screen.getByRole("button", { name: "Clear filter" })
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(1);
+
+    // First Escape clears non-empty query without dismissing the wrapping ModalShell.
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).toHaveValue("");
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Opening Select in Provider & model and pressing Escape closes only the listbox.
+    fireEvent.click(railButton("Provider & model"));
+    const providerCombo = await screen.findByRole("combobox", {
+      name: "Provider",
+    });
+    fireEvent.click(providerCombo);
+    expect(providerCombo).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(providerCombo, { key: "Escape" });
+    expect(providerCombo).toHaveAttribute("aria-expanded", "false");
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

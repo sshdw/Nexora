@@ -114,12 +114,13 @@ export default function ModalShell({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
-      if (busy) return;
+      if (busy || event.defaultPrevented) return;
       event.stopPropagation();
       requestClose();
       return;
     }
     if (event.key !== "Tab") return;
+    event.stopPropagation();
     const card = cardRef.current;
     if (!card) return;
     const focusable = Array.from(
