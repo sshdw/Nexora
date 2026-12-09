@@ -580,4 +580,54 @@ describe("context popover — M16 category breakdown & reduced motion", () => {
       screen.getByText("8 000 of 64 000 tokens used")
     ).toBeInTheDocument();
   });
+
+  it("keeps sliderMin < sliderMax with zero NaN styles when context_limit <= 8000, and clamps low stored budgets on larger models", async () => {
+    window.localStorage.setItem(CONTEXT_BUDGET_KEY, "128000");
+    const { container, unmount } = await renderPanel({
+      context_limit: 4_096,
+      total_tokens: 1_024,
+      usage_percent: 25,
+    });
+
+    const smallSlider = await screen.findByRole("slider", {
+      name: "Context budget",
+    });
+    expect(smallSlider).toHaveAttribute("aria-valuemin", "2048");
+    expect(smallSlider).toHaveAttribute("aria-valuemax", "4096");
+    expect(smallSlider).toHaveAttribute("aria-valuenow", "4096");
+    const sliderRoot = container.querySelector('[data-slot="slider"]')!;
+    expect(sliderRoot.innerHTML).not.toContain("NaN");
+    unmount();
+
+    // Exact 8000 limit must also keep min < max (4000 < 8000) with zero NaN.
+    const view8k = await renderPanel({
+      context_limit: 8_000,
+      total_tokens: 2_000,
+      usage_percent: 25,
+    });
+    const slider8k = await screen.findByRole("slider", {
+      name: "Context budget",
+    });
+    expect(slider8k).toHaveAttribute("aria-valuemin", "4000");
+    expect(slider8k).toHaveAttribute("aria-valuemax", "8000");
+    expect(slider8k).toHaveAttribute("aria-valuenow", "8000");
+    expect(
+      view8k.container.querySelector('[data-slot="slider"]')!.innerHTML
+    ).not.toContain("NaN");
+    view8k.unmount();
+
+    // Switching back to a 128k model after a low stored value keeps valuenow >= valuemin.
+    window.localStorage.setItem(CONTEXT_BUDGET_KEY, "4096");
+    await renderPanel({
+      context_limit: 128_000,
+      total_tokens: 1_000,
+      usage_percent: 0.8,
+    });
+    const largeSlider = await screen.findByRole("slider", {
+      name: "Context budget",
+    });
+    expect(largeSlider).toHaveAttribute("aria-valuemin", "8000");
+    expect(largeSlider).toHaveAttribute("aria-valuemax", "128000");
+    expect(largeSlider).toHaveAttribute("aria-valuenow", "8000");
+  });
 });

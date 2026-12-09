@@ -47,23 +47,38 @@ export const CONTEXT_BUDGET_STEP = 8_000;
 /** Used when nothing is stored (or storage is unavailable). */
 export const CONTEXT_BUDGET_DEFAULT = 128_000;
 
+/** Compute valid slider bounds (`min < max`) for a given model context limit. */
+export function contextBudgetBounds(
+  maxBudget: number = CONTEXT_BUDGET_MAX
+): { min: number; max: number; step: number } {
+  const max =
+    Number.isFinite(maxBudget) && maxBudget > 0
+      ? Math.min(CONTEXT_BUDGET_MAX, Math.floor(maxBudget))
+      : CONTEXT_BUDGET_MAX;
+  if (max > CONTEXT_BUDGET_MIN) {
+    return { min: CONTEXT_BUDGET_MIN, max, step: CONTEXT_BUDGET_STEP };
+  }
+  const min = Math.max(0, Math.floor(max / 2));
+  const step = Math.max(
+    1,
+    Math.min(CONTEXT_BUDGET_STEP, Math.floor((max - min) / 4))
+  );
+  return { min, max, step };
+}
+
 /** Clamp any number into the slider's own range, and snap it to a step. */
 export function clampContextBudget(
   value: number,
   maxBudget: number = CONTEXT_BUDGET_MAX
 ): number {
-  const upper =
-    Number.isFinite(maxBudget) && maxBudget > 0
-      ? Math.min(CONTEXT_BUDGET_MAX, Math.floor(maxBudget))
-      : CONTEXT_BUDGET_MAX;
-  const lower = Math.min(CONTEXT_BUDGET_MIN, upper);
+  const { min: lower, max: upper, step } = contextBudgetBounds(maxBudget);
   if (!Number.isFinite(value)) {
     return Math.min(upper, Math.max(lower, CONTEXT_BUDGET_DEFAULT));
   }
   const clamped = Math.min(upper, Math.max(lower, value));
   if (clamped === upper) return upper;
-  const steps = Math.round((clamped - lower) / CONTEXT_BUDGET_STEP);
-  const snapped = lower + steps * CONTEXT_BUDGET_STEP;
+  const steps = Math.round((clamped - lower) / step);
+  const snapped = lower + steps * step;
   return Math.min(upper, Math.max(lower, snapped));
 }
 

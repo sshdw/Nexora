@@ -1796,12 +1796,12 @@
     opacity var(--motion-duration-hover) var(--ease-out),
     transform var(--motion-duration-hover) var(--ease-out);
 }
-.nex-tooltip-wrap:focus-within .nex-tooltip-inline-bubble {
+.nex-tooltip-wrap:focus-within > .nex-tooltip-inline-bubble {
   opacity: 1;
   transform: scale(1);
 }
 @media (hover: hover) and (pointer: fine) {
-  .nex-tooltip-wrap:hover .nex-tooltip-inline-bubble {
+  .nex-tooltip-wrap:hover > .nex-tooltip-inline-bubble {
     opacity: 1;
     transform: scale(1);
   }

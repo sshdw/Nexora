@@ -1979,6 +1979,19 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
     expect(ruleBody(".nex-composer-context-branch")).toContain(
       "text-overflow: ellipsis"
     );
+    expect(ruleBody(".nex-composer-context-trigger.is-active")).toContain(
+      "background: var(--muted)"
+    );
+    const componentsCss = readRepoFile("src/styles/components.css").replace(
+      /\/\*[\s\S]*?\*\//g,
+      ""
+    );
+    expect(componentsCss).toContain(
+      ".nex-tooltip-wrap:focus-within > .nex-tooltip-inline-bubble"
+    );
+    expect(componentsCss).toContain(
+      ".nex-tooltip-wrap:hover > .nex-tooltip-inline-bubble"
+    );
   });
 
   it("registers no second stylesheet entry or unlayered import", () => {
@@ -2177,6 +2190,16 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     const chip = screen.getByRole("status");
     expect(chip).toHaveClass("nex-composer-plan-chip");
     expect(chip).toHaveTextContent("Plan");
+    // Plan hint Tooltip and dismiss IconButton Tooltip are siblings (never nested),
+    // and both open above so they cannot stack or cover the textarea.
+    const tooltipWraps = chip.querySelectorAll(":scope > .nex-tooltip-wrap");
+    expect(tooltipWraps).toHaveLength(2);
+    for (const wrap of tooltipWraps) {
+      expect(wrap.querySelector(".nex-tooltip-wrap")).toBeNull();
+      expect(
+        wrap.querySelector(':scope > [data-slot="tooltip-bubble"]')
+      ).toHaveAttribute("data-side", "top");
+    }
     const dismissBtn = screen.getByRole("button", { name: "Turn off Plan mode" });
     fireEvent.click(dismissBtn);
     expect(onPlanModeChange).toHaveBeenLastCalledWith(false);

@@ -1202,31 +1202,37 @@ export default function Composer({
           {(effectivePlan || promptContext?.active) && (
             <div className="nex-composer-prompt-row">
               {effectivePlan && (
-                <Tooltip
-                  label={t("conv.planActiveHint")}
-                  side="top"
-                  align="start"
+                <span
+                  className="nex-composer-plan-chip"
+                  role="status"
+                  data-state="on"
                 >
-                  <span
-                    className="nex-composer-plan-chip"
-                    role="status"
-                    data-state="on"
+                  <Tooltip
+                    label={t("conv.planActiveHint")}
+                    side="top"
+                    align="start"
                   >
-                    <TaskIcon size={16} className="nex-composer-plan-chip-icon" />
-                    <span className="nex-composer-plan-chip-label">
-                      {t("conv.planLabel")}
+                    <span className="nex-composer-plan-chip-content">
+                      <TaskIcon
+                        size={16}
+                        className="nex-composer-plan-chip-icon"
+                      />
+                      <span className="nex-composer-plan-chip-label">
+                        {t("conv.planLabel")}
+                      </span>
                     </span>
-                    <IconButton
-                      size="sm"
-                      className="nex-chip-remove"
-                      disabled={busy}
-                      label={t("conv.planDisableAria")}
-                      onClick={() => setPlanEnabled(false)}
-                    >
-                      <CloseIcon size={16} />
-                    </IconButton>
-                  </span>
-                </Tooltip>
+                  </Tooltip>
+                  <IconButton
+                    size="sm"
+                    tooltipSide="top"
+                    className="nex-chip-remove"
+                    disabled={busy}
+                    label={t("conv.planDisableAria")}
+                    onClick={() => setPlanEnabled(false)}
+                  >
+                    <CloseIcon size={16} />
+                  </IconButton>
+                </span>
               )}
               {promptContext?.active && (
                 <>

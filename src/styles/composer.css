@@ -752,7 +752,7 @@
 }
 
 .nex-composer-context-trigger.is-active {
-  background: var(--accent);
+  background: var(--muted);
 }
 
 /* Model list (R6-02): a real listbox, not the segmented primitive. Rows
@@ -1467,6 +1467,12 @@
   font-size: var(--type-size-label-medium);
   font-weight: var(--type-weight-medium);
   line-height: 1;
+}
+
+.nex-composer-plan-chip-content {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
 }
 
 .nex-composer-plan-chip-icon {

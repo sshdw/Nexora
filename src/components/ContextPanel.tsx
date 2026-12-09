@@ -51,8 +51,7 @@ import { formatUsagePercent } from "./ContextRing";
 import LoadingIndicator from "./LoadingIndicator";
 import {
   CONTEXT_BUDGET_MAX,
-  CONTEXT_BUDGET_MIN,
-  CONTEXT_BUDGET_STEP,
+  contextBudgetBounds,
   useContextBudget,
 } from "../lib/useContextBudget";
 import { getLocale, tr, type Locale } from "../lib/strings";
@@ -262,14 +261,15 @@ export default function ContextPanel({
   const barPct = (v: number): number =>
     barDenominator === 0 ? 0 : Math.min(100, (v / barDenominator) * 100);
 
-  // Budget reading (#220 / Stage 13 UI-PR 6): clamp the budget slider max and
-  // effective displayed budget to the model's actual Context limit when known.
-  const sliderMax =
-    resolvedWindow !== null && resolvedWindow > 0
-      ? Math.min(CONTEXT_BUDGET_MAX, resolvedWindow)
-      : CONTEXT_BUDGET_MAX;
-  const sliderMin = Math.min(CONTEXT_BUDGET_MIN, sliderMax);
-  const budget = Math.min(budgetStore.budget, sliderMax);
+  // Budget reading (#220 / Stage 13 UI-PR 6): clamp the budget slider bounds
+  // (`sliderMin < sliderMax`) and displayed budget `[sliderMin, sliderMax]`
+  // to the model's actual Context limit when known.
+  const {
+    min: sliderMin,
+    max: sliderMax,
+    step: sliderStep,
+  } = contextBudgetBounds(resolvedWindow ?? CONTEXT_BUDGET_MAX);
+  const budget = Math.max(sliderMin, Math.min(budgetStore.budget, sliderMax));
   const budgetUsed = stats.has_token_data ? stats.total_tokens : null;
   // `>` and not `>=`: landing exactly ON the budget is using it all,
   // not exceeding it. No token data means no verdict either way.
@@ -479,7 +479,7 @@ export default function ContextPanel({
             value={[budget]}
             min={sliderMin}
             max={sliderMax}
-            step={CONTEXT_BUDGET_STEP}
+            step={sliderStep}
             // On the THUMB, where `role="slider"` actually lives.
             thumbProps={{
               "aria-label": t("ctx.budgetLabel"),
