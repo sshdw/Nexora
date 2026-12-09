@@ -1,42 +1,27 @@
-//! Context-window ring + popover (D4 / R6-05 / R6-09).
+//! Context-window ring trigger (Stage 13 UI-PR 6).
 //!
-//! A small donut in the composer's bottom row, left of the model trigger.
+//! A compact donut in the composer's bottom row, left of the model trigger.
 //! The source is `conversationContextStats`; the ring refreshes when the
 //! conversation changes and whenever the pane's run revision moves (run
 //! events), never on a timer.
 //!
-//! `has_token_data: false` is a real state, not zero: the ring shows a
-//! SOLID, faint boundary track and both the button name and the numbers
-//! read `n/a`. The track is solid on purpose (R6-09) — a dashed ring reads
-//! as a loading spinner — and stays visibly empty because there is no value
-//! arc. Nothing here estimates tokens, cache hit rate, balance or quota —
-//! the product does not have those numbers.
+//! Hover shows a crisp 1-line `<Tooltip>` with current usage; clicking
+//! toggles the Right Overview Panel directly to the `Context` tab (closing it
+//! if already open on `Context`), eliminating the duplicated popover.
 //!
-//! Since R6-05 the popover is also the home of the context panel the stage
-//! used to switch to: the stats this component already fetched are passed
-//! straight into `ContextPanel`, and that body loads its heavy half (runs →
-//! steps → diffs) only while the popover is open. No second stats fetch.
+//! `has_token_data: false` is a real state, not zero: the ring shows a
+//! SOLID, faint boundary track and reads `n/a`. Nothing here estimates tokens,
+//! cache hit rate, balance or quota.
 
 import { useCallback, useEffect, useState } from "react";
 
-import { useComposerPopoverLayout } from "../lib/composerPopover";
 import {
-  compactConversationContext,
   conversationContextStats,
-  type CompactionResult,
   type ConversationContextStats,
 } from "../lib/tauri";
 import { useStrings } from "../lib/useLocale";
-import ContextPanel from "./ContextPanel";
+import Tooltip from "./Tooltip";
 import { Button } from "./ui/button";
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverTrigger,
-} from "./ui/popover";
 import { ContextRingIcon } from "./icons";
 
 export interface ContextRingProps {
@@ -47,11 +32,13 @@ export interface ContextRingProps {
   selectedConnectionId?: string | null;
   /** Optional active model id for capability-backed window lookup. */
   selectedModel?: string | null;
-  /** Notified after a manual compaction completes or schedules. */
-  onCompacted?: (result: CompactionResult) => void;
+  /** Toggle/open the Right Overview Panel directly on the Context tab. */
+  onToggleContext?: () => void;
+  /** Whether the Right Overview Panel is currently open on the Context tab. */
+  contextOpen?: boolean;
 }
 
-/** Compact K/M formatting for the popover's numbers. */
+/** Compact K/M formatting for context token counts. */
 export function formatCompactTokens(value: number): string {
   if (!Number.isFinite(value)) return "n/a";
   const abs = Math.abs(value);
@@ -62,21 +49,25 @@ export function formatCompactTokens(value: number): string {
   return `${trim(value / 1_000_000)}M`;
 }
 
+/** Format context usage percentage cleanly (`0.4` for sub-1%, integer for >=1%). */
+export function formatUsagePercent(percent: number): string {
+  if (!Number.isFinite(percent)) return "0";
+  if (percent > 0 && percent < 1) {
+    return percent < 0.1 ? "<0.1" : percent.toFixed(1);
+  }
+  return String(Math.round(percent));
+}
+
 export default function ContextRing({
   conversationId,
   revision,
   selectedConnectionId = null,
   selectedModel = null,
-  onCompacted,
+  onToggleContext,
+  contextOpen = false,
 }: ContextRingProps) {
   const { t } = useStrings();
   const [stats, setStats] = useState<ConversationContextStats | null>(null);
-  const [compacting, setCompacting] = useState(false);
-  const [compactFeedback, setCompactFeedback] = useState<{
-    kind: "status" | "error";
-    text: string;
-  } | null>(null);
-  const layout = useComposerPopoverLayout();
 
   const fetchStats = useCallback(async () => {
     const hasSelection = Boolean(selectedConnectionId && selectedModel);
@@ -102,62 +93,6 @@ export default function ContextRing({
     };
   }, [fetchStats, revision]);
 
-  useEffect(() => {
-    setCompactFeedback(null);
-  }, [conversationId]);
-
-  const handleCompact = useCallback(async () => {
-    if (compacting) return;
-    setCompacting(true);
-    setCompactFeedback(null);
-    try {
-      const hasSelection = Boolean(selectedConnectionId && selectedModel);
-      const result = hasSelection
-        ? await compactConversationContext(conversationId, {
-            connectionId: selectedConnectionId,
-            modelId: selectedModel,
-          })
-        : await compactConversationContext(conversationId);
-      if (result.status === "scheduled") {
-        setCompactFeedback({
-          kind: "status",
-          text: t("ctx.compactedScheduled"),
-        });
-      } else if (result.status === "nothing_to_compact") {
-        setCompactFeedback({
-          kind: "status",
-          text: t("ctx.compactedNothing"),
-        });
-      } else {
-        setCompactFeedback({
-          kind: "status",
-          text: t("ctx.compactedNotice", {
-            summarized: result.summarized_messages,
-            retained: result.retained_messages,
-          }),
-        });
-      }
-      onCompacted?.(result);
-      const nextStats = await fetchStats().catch(() => null);
-      if (nextStats) setStats(nextStats);
-    } catch {
-      setCompactFeedback({
-        kind: "error",
-        text: t("ctx.compactFailed"),
-      });
-    } finally {
-      setCompacting(false);
-    }
-  }, [
-    compacting,
-    conversationId,
-    fetchStats,
-    onCompacted,
-    selectedConnectionId,
-    selectedModel,
-    t,
-  ]);
-
   const resolvedWindow =
     stats === null
       ? null
@@ -171,110 +106,45 @@ export default function ContextRing({
   const windowUnknown = stats !== null && resolvedWindow === null;
   const known = stats !== null && stats.has_token_data && !windowUnknown;
   const percent = known && stats !== null ? stats.usage_percent : null;
-  const usage =
-    known && stats !== null && resolvedWindow !== null
-      ? `${formatCompactTokens(stats.total_tokens)} / ${formatCompactTokens(resolvedWindow)} (${Math.round(stats.usage_percent)}%)`
+  const displayPercent =
+    known && stats !== null ? formatUsagePercent(stats.usage_percent) : null;
+
+  const tooltipLabel =
+    known && stats !== null && resolvedWindow !== null && displayPercent !== null
+      ? t("conv.contextTooltip", {
+          used: formatCompactTokens(stats.total_tokens),
+          limit: formatCompactTokens(resolvedWindow),
+          percent: displayPercent,
+        })
       : windowUnknown && stats !== null && stats.has_token_data
-        ? `${formatCompactTokens(stats.total_tokens)} / ${t("ctx.windowUnknown")}`
-        : t("ctx.noTokenData");
-  const usageEmpty = !known && !(windowUnknown && stats?.has_token_data);
+        ? t("conv.contextTooltipUnknown", {
+            used: formatCompactTokens(stats.total_tokens),
+          })
+        : t("conv.contextTooltipNa");
+
   const label =
-    known && stats !== null
-      ? t("conv.contextAria", { percent: Math.round(stats.usage_percent) })
+    known && displayPercent !== null
+      ? t("conv.contextAria", { percent: displayPercent })
       : windowUnknown
         ? t("conv.contextAriaUnknown")
         : t("conv.contextAriaNa");
 
   return (
-    <Popover
-      onOpenChange={(next) => {
-        // Measure before the body mounts: the offset is from the card's top
-        // edge, and the height cap is the space above it (R6-05 defect fix).
-        if (next) layout.measure();
-      }}
-    >
-      <PopoverAnchor asChild>
-        <span ref={layout.anchorRef} className="nex-composer-anchor-wrap">
-          <PopoverTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="nex-composer-context-trigger"
-              aria-label={label}
-              data-context={known ? "value" : windowUnknown ? "unknown" : "na"}
-            >
-              <ContextRingIcon percent={percent} size={16} />
-            </Button>
-          </PopoverTrigger>
-        </span>
-      </PopoverAnchor>
-      <PopoverContent
-        align="end"
-        side={layout.side}
-        sideOffset={layout.sideOffset}
-        collisionPadding={8}
-        className="nex-composer-context-menu p-2 gap-1.5"
-        style={
-          layout.maxHeight === undefined
-            ? undefined
-            : { maxHeight: layout.maxHeight }
+    <Tooltip label={tooltipLabel} side="top" align="end">
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className={
+          "nex-composer-context-trigger" + (contextOpen ? " is-active" : "")
         }
+        aria-label={label}
+        aria-pressed={contextOpen || undefined}
+        data-context={known ? "value" : windowUnknown ? "unknown" : "na"}
+        onClick={onToggleContext}
       >
-        <PopoverHeader className="nex-context-popover-header flex-row items-center justify-between gap-2">
-          <PopoverTitle>{t("conv.contextWindow")}</PopoverTitle>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            className="nex-context-compact-btn"
-            aria-label={t("ctx.compactAria")}
-            disabled={compacting || stats === null}
-            onClick={() => void handleCompact()}
-          >
-            {compacting ? t("ctx.compacting") : t("ctx.compactAction")}
-          </Button>
-        </PopoverHeader>
-        {known && stats !== null && resolvedWindow !== null ? (
-          <div className="nex-composer-context-subheader">
-            <span className="nex-composer-context-percent">
-              {t("ctx.percentFull", {
-                percent: Math.round(stats.usage_percent),
-              })}
-            </span>
-            <span className="nex-composer-context-tokens">
-              {t("ctx.tokensOfLimit", {
-                used: formatCompactTokens(stats.total_tokens),
-                limit: formatCompactTokens(resolvedWindow),
-              })}
-            </span>
-          </div>
-        ) : (
-          <p
-            className={
-              "nex-composer-context-usage" + (usageEmpty ? " is-empty" : "")
-            }
-          >
-            {usage}
-          </p>
-        )}
-        {compactFeedback && (
-          <p
-            className={
-              compactFeedback.kind === "error"
-                ? "nex-composer-error"
-                : "nex-context-compact-feedback"
-            }
-            role={compactFeedback.kind === "error" ? "alert" : "status"}
-          >
-            {compactFeedback.text}
-          </p>
-        )}
-        {/* The body the removed Conversation/Context switch carried: the
-            same stats object, so there is no second fetch. It mounts with
-            the popover, which is what keeps the runs/steps/diffs read
-            closed until someone asks for it. */}
-        <ContextPanel conversationId={conversationId} stats={stats} />
-      </PopoverContent>
-    </Popover>
+        <ContextRingIcon percent={percent} size={16} />
+      </Button>
+    </Tooltip>
   );
 }

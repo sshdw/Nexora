@@ -129,8 +129,9 @@ describe("context panel — budget slider", () => {
       name: "Context budget",
     });
     // Radix carries the ARIA value plumbing; the panel carries the name.
+    // Slider max clamps to the model's Context limit (128 000 here).
     expect(slider).toHaveAttribute("aria-valuemin", "8000");
-    expect(slider).toHaveAttribute("aria-valuemax", "256000");
+    expect(slider).toHaveAttribute("aria-valuemax", "128000");
     expect(slider).toHaveAttribute("aria-valuenow", "128000");
     // The rendered number and the control's own value are one number.
     expect(slider.getAttribute("aria-valuenow")).toBe(
@@ -537,5 +538,46 @@ describe("context popover — M16 category breakdown & reduced motion", () => {
     const sheet = readRepoFile("src/styles/context.css");
     expect(sheet).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
     expect(sheet).toMatch(/\.nex-context-compact-btn\s*\{\s*transition:\s*none;/);
+  });
+
+  it("scales the breakdown usage bar against the model Context limit rather than filling 100%", async () => {
+    await renderPanel({
+      context_limit: 131_072,
+      total_tokens: 286,
+      usage_percent: (286 / 131_072) * 100,
+      category_breakdown: {
+        system_skills_tokens: 0,
+        messages_tokens: 286,
+        attachments_tokens: 0,
+        tool_output_tokens: 0,
+        total_accounted_tokens: 286,
+      },
+    });
+
+    const bar = screen.getByRole("img", { name: /Messages 100\.0%/ });
+    const segments = bar.querySelectorAll<HTMLElement>(".nex-context-seg");
+    expect(segments).toHaveLength(1);
+    const widthPct = Number.parseFloat(segments[0]!.style.width);
+    expect(widthPct).toBeCloseTo((286 / 131_072) * 100, 2);
+    expect(widthPct).toBeLessThan(1);
+  });
+
+  it("clamps the Context budget slider max and displayed value to the model Context limit", async () => {
+    window.localStorage.setItem(CONTEXT_BUDGET_KEY, "200000");
+    await renderPanel({
+      context_limit: 64_000,
+      total_tokens: 8_000,
+      usage_percent: 12.5,
+    });
+
+    const slider = await screen.findByRole("slider", {
+      name: "Context budget",
+    });
+    expect(slider).toHaveAttribute("aria-valuemax", "64000");
+    expect(slider).toHaveAttribute("aria-valuenow", "64000");
+    expect(screen.getByText("64 000 tokens")).toBeInTheDocument();
+    expect(
+      screen.getByText("8 000 of 64 000 tokens used")
+    ).toBeInTheDocument();
   });
 });

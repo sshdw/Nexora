@@ -49,6 +49,9 @@ export interface ConversationPaneProps {
   onOpenFile?: ConversationViewProps["onOpenFile"];
   onInspectSubagent?: ConversationViewProps["onInspectSubagent"];
   onRunsChange?: ConversationViewProps["onRunsChange"];
+  onToggleContext?: ConversationViewProps["onToggleContext"];
+  contextOpen?: ConversationViewProps["contextOpen"];
+  contextRefreshTick?: ConversationViewProps["contextRefreshTick"];
 }
 
 /** The props every pane receives identically (AC-305, review 03 §2): App
@@ -76,6 +79,9 @@ export type PaneSlot = Pick<
   | "onOpenFile"
   | "onInspectSubagent"
   | "onRunsChange"
+  | "onToggleContext"
+  | "contextOpen"
+  | "contextRefreshTick"
 >;
 
 export default function ConversationPane({
@@ -107,6 +113,9 @@ export default function ConversationPane({
   onOpenFile,
   onInspectSubagent,
   onRunsChange,
+  onToggleContext,
+  contextOpen,
+  contextRefreshTick,
 }: ConversationPaneProps) {
   const { t } = useStrings();
   const isArchived = conversation.status === "archived";
@@ -168,6 +177,9 @@ export default function ConversationPane({
             onOpenFile={onOpenFile}
             onInspectSubagent={onInspectSubagent}
             onRunsChange={onRunsChange}
+            onToggleContext={onToggleContext}
+            contextOpen={contextOpen}
+            contextRefreshTick={contextRefreshTick}
           />
         </ErrorBoundary>
       </div>

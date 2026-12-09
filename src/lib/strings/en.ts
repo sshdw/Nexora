@@ -55,6 +55,7 @@ export const en = {
   // ---- common -----------------------------------------------------------
   "common.backToConversations": "Back to conversations",
   "common.close": "Close",
+  "common.dismiss": "Dismiss",
   "common.cancel": "Cancel",
   "common.undo": "Undo",
   "common.retry": "Try again",
@@ -271,6 +272,9 @@ export const en = {
   "conv.contextAria": "Context window: {percent}% used",
   "conv.contextAriaNa": "Context window: n/a",
   "conv.contextAriaUnknown": "Context window: Unknown",
+  "conv.contextTooltip": "Context · {used} / {limit} ({percent}%)",
+  "conv.contextTooltipUnknown": "Context · {used} / Unknown",
+  "conv.contextTooltipNa": "Context · No token usage yet",
   "conv.hintSend": "Enter to send · Shift+Enter for a new line",
   "conv.hintSetup": "Choose a provider and model in Settings to send messages.",
   "conv.openSettings": "Open Settings",
@@ -315,10 +319,12 @@ export const en = {
     "Selected model does not report provider-native thinking.",
   "conv.planLabel": "Plan",
   "conv.planToggleAria": "Plan mode",
+  "conv.planDisableAria": "Turn off Plan mode",
   "conv.planToggleTitle":
     "Plan mode — outline steps before editing (Agent only)",
   "conv.planActiveHint":
     "Plan mode active — read-only planning before executing edits",
+  "conv.plusMenuPlanHint": "Shift+Tab · /plan",
   "conv.plusMenuAria": "Add",
   "conv.plusMenuTitle": "Attach files, commands, or context",
   "conv.plusMenuHeader": "Add context",
@@ -560,6 +566,10 @@ export const en = {
   "agent.subagentNoSteps": "No subagent steps recorded yet.",
   "agent.subagentResultHeading": "Result summary",
   "agent.subagentErrorHeading": "Error",
+  "agent.subagentRawSummary":
+    "Subagent details are shown in the Subagents section below.",
+  "agent.showRawOutput": "Show raw output",
+  "agent.hideRawOutput": "Hide raw output",
 
   // ---- context panel --------------------------------------------------------------
   "ctx.group": "Conversation context",

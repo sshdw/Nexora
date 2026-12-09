@@ -69,7 +69,14 @@ import MessageMarkdown from "./MessageMarkdown";
 import ThinkingBlock from "./ThinkingBlock";
 import type { ModelConnectionGroup } from "./ModelPicker";
 import { useStrings } from "../lib/useLocale";
-import { ArrowDownIcon, CheckIcon, CopyIcon, RetryIcon } from "./icons";
+import {
+  ArrowDownIcon,
+  CheckIcon,
+  CloseIcon,
+  CopyIcon,
+  RetryIcon,
+} from "./icons";
+import IconButton from "./IconButton";
 import LoadingIndicator from "./LoadingIndicator";
 
 const AT_BOTTOM_THRESHOLD_PX = 48;
@@ -136,6 +143,12 @@ export interface ConversationViewProps {
   onInspectSubagent?: (runId: number, subagentId: string) => void;
   /** Live run snapshot reported for the active conversation to feed RightOverviewPanel (UI-PR 5). */
   onRunsChange?: (snapshot: ConversationRunsSnapshot) => void;
+  /** Toggle/open Right Overview Panel directly on the Context tab. */
+  onToggleContext?: () => void;
+  /** Whether the Right Overview Panel is currently open on the Context tab. */
+  contextOpen?: boolean;
+  /** Optional external compaction counter (from Overview Context tab) to refresh ContextRing. */
+  contextRefreshTick?: number;
   /** Whether this pane is the primary/active pane (used to scope Ctrl+F in Split view). */
   isActive?: boolean;
 }
@@ -167,6 +180,9 @@ export default function ConversationView({
   onOpenFile,
   onInspectSubagent,
   onRunsChange,
+  onToggleContext,
+  contextOpen = false,
+  contextRefreshTick = 0,
   isActive = true,
 }: ConversationViewProps) {
   const { t } = useStrings();
@@ -333,7 +349,6 @@ export default function ConversationView({
   const canSend =
     ready &&
     draft.trim() !== "" &&
-    !promptContext.pending &&
     !sending &&
     !attachmentsBusy &&
     !agentBusy &&
@@ -358,12 +373,36 @@ export default function ConversationView({
       )
       .join("|");
     const newest = messages[messages.length - 1];
-    return `${messages.length}:${newest?.id ?? ""}::${compactionVersion}:${manualCompactVersion}::${runSignature}`;
-  }, [messages, runs, compactionVersion, manualCompactVersion]);
+    return `${messages.length}:${newest?.id ?? ""}::${compactionVersion}:${manualCompactVersion}:${contextRefreshTick}::${runSignature}`;
+  }, [
+    messages,
+    runs,
+    compactionVersion,
+    manualCompactVersion,
+    contextRefreshTick,
+  ]);
 
   useEffect(() => {
     setCompactNotice(null);
   }, [conversationId]);
+
+  // Auto-dismiss compaction notice after 4 seconds so it never sticks permanently.
+  useEffect(() => {
+    if (!compactNotice) return;
+    const timer = window.setTimeout(() => {
+      setCompactNotice(null);
+    }, 4_000);
+    return () => window.clearTimeout(timer);
+  }, [compactNotice]);
+
+  // Clear compaction notice immediately when a new agent run starts.
+  const prevLiveRunIdRef = useRef<number | null>(liveRunId);
+  useEffect(() => {
+    if (liveRunId !== null && liveRunId !== prevLiveRunIdRef.current) {
+      setCompactNotice(null);
+    }
+    prevLiveRunIdRef.current = liveRunId;
+  }, [liveRunId]);
 
   const handleCompacted = useCallback(
     (result: CompactionResult) => {
@@ -790,6 +829,7 @@ export default function ConversationView({
 
   const handleReview = async (view: PromptContextView) => {
     if (!ready || !selectedProvider || !selectedModel || sending || agentBusy || hasActiveRun) return false;
+    setCompactNotice(null);
     const release = reviewSend?.begin();
     if (release === null) return false;
     const submittedDraft = chatDraftRef.current;
@@ -853,6 +893,7 @@ export default function ConversationView({
       options?: { preserveDraft?: boolean }
     ) => {
       if (!content || !selectedProvider || !selectedModel) return;
+      setCompactNotice(null);
       shouldAutoScrollRef.current = true;
       setShowScrollDown(false);
       const preserveDraft = options?.preserveDraft === true;
@@ -976,6 +1017,7 @@ export default function ConversationView({
   const handleClarifyNow = useCallback(async () => {
     const content = draft.trim();
     if (!content || liveRunId === null || liveActionBusy || attachments.length > 0 || promptContext.active) return;
+    setCompactNotice(null);
     setAgentError(null);
     setLiveActionBusy(true);
     try {
@@ -991,6 +1033,7 @@ export default function ConversationView({
   const handleQueuePrompt = useCallback(async () => {
     const content = draft.trim();
     if (!content || !selectedProvider || !selectedModel || liveActionBusy || attachments.length > 0 || promptContext.active) return;
+    setCompactNotice(null);
     setAgentError(null);
     setLiveActionBusy(true);
     try {
@@ -1494,8 +1537,16 @@ export default function ConversationView({
       )}
 
       {compactNotice && (
-        <div className="nex-composer-strip-status nex-fade-in" role="status">
-          {compactNotice}
+        <div className="nex-composer-status-pill" role="status">
+          <span className="nex-composer-status-pill-text">{compactNotice}</span>
+          <IconButton
+            size="sm"
+            className="nex-composer-status-pill-close"
+            label={t("common.dismiss")}
+            onClick={() => setCompactNotice(null)}
+          >
+            <CloseIcon size={16} />
+          </IconButton>
         </div>
       )}
 
@@ -1596,7 +1647,8 @@ export default function ConversationView({
         autoFocusField={emptyStage}
         onCompactContext={() => void handleCompactContext()}
         compactBusy={compactBusy}
-        onCompacted={handleCompacted}
+        onToggleContext={onToggleContext}
+        contextOpen={contextOpen}
       />
     </div>
   );

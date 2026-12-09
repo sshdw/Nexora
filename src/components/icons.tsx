@@ -51,6 +51,7 @@ import {
   GitDiff,
   Globe,
   Hand,
+  Info,
   ListChecks,
   MagnifyingGlass,
   Paperclip,
@@ -181,6 +182,7 @@ export const DiffIcon = uiIcon(GitDiff, "DiffIcon");
 export const GaugeIcon = uiIcon(Gauge, "GaugeIcon");
 export const RefreshIcon = uiIcon(ArrowsClockwise, "RefreshIcon");
 export const InspectorIcon = uiIcon(SquareHalf, "InspectorIcon");
+export const InfoIcon = uiIcon(Info, "InfoIcon");
 
 /* ================================================================== */
 /* custom, not from the library                                       */

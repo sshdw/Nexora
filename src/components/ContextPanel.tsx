@@ -47,6 +47,7 @@ import {
   type ConversationContextStats,
 } from "../lib/tauri";
 import { DiffView } from "./AgentRunSteps";
+import { formatUsagePercent } from "./ContextRing";
 import LoadingIndicator from "./LoadingIndicator";
 import {
   CONTEXT_BUDGET_MAX,
@@ -250,12 +251,25 @@ export default function ContextPanel({
   const showBreakdown = accountedTotal > 0 || stats.has_token_data;
   const pct = (v: number): number =>
     accountedTotal === 0 ? 0 : (v / accountedTotal) * 100;
+  // Scale the visual usage bar against the model's actual Context limit
+  // (`resolvedWindow`) rather than filling 100% of the bar when only a small
+  // fraction of the context window is used. Fall back to `accountedTotal` when
+  // the model window is unknown.
+  const barDenominator =
+    resolvedWindow !== null && resolvedWindow > 0
+      ? Math.max(resolvedWindow, accountedTotal)
+      : accountedTotal;
+  const barPct = (v: number): number =>
+    barDenominator === 0 ? 0 : Math.min(100, (v / barDenominator) * 100);
 
-  // Budget reading (#220): what the user budgeted against what the
-  // conversation has actually used. Distinct from the `usage_percent`
-  // row above, which measures against the model's own context limit —
-  // this one moves when the user moves the slider.
-  const budget = budgetStore.budget;
+  // Budget reading (#220 / Stage 13 UI-PR 6): clamp the budget slider max and
+  // effective displayed budget to the model's actual Context limit when known.
+  const sliderMax =
+    resolvedWindow !== null && resolvedWindow > 0
+      ? Math.min(CONTEXT_BUDGET_MAX, resolvedWindow)
+      : CONTEXT_BUDGET_MAX;
+  const sliderMin = Math.min(CONTEXT_BUDGET_MIN, sliderMax);
+  const budget = Math.min(budgetStore.budget, sliderMax);
   const budgetUsed = stats.has_token_data ? stats.total_tokens : null;
   // `>` and not `>=`: landing exactly ON the budget is using it all,
   // not exceeding it. No token data means no verdict either way.
@@ -325,7 +339,7 @@ export default function ContextPanel({
       ? [
           {
             label: t("ctx.labelUsage"),
-            value: `${stats.usage_percent.toFixed(0)}%`,
+            value: `${formatUsagePercent(stats.usage_percent)}%`,
           },
         ]
       : []),
@@ -391,7 +405,7 @@ export default function ContextPanel({
                 <span
                   key={item.key}
                   className={`nex-context-seg ${item.segClass}`}
-                  style={{ width: `${pct(item.tokens)}%` }}
+                  style={{ width: `${barPct(item.tokens)}%` }}
                 />
               ) : null
             )}
@@ -463,8 +477,8 @@ export default function ContextPanel({
         <div className="nex-context-budget-control">
           <Slider
             value={[budget]}
-            min={CONTEXT_BUDGET_MIN}
-            max={CONTEXT_BUDGET_MAX}
+            min={sliderMin}
+            max={sliderMax}
             step={CONTEXT_BUDGET_STEP}
             // On the THUMB, where `role="slider"` actually lives.
             thumbProps={{
@@ -473,8 +487,10 @@ export default function ContextPanel({
             }}
             // Live while dragging; persisted only on release, so a
             // drag across the track is one write, not two hundred.
-            onValueChange={(next) => budgetStore.setBudget(next[0])}
-            onValueCommit={(next) => budgetStore.commitBudget(next[0])}
+            onValueChange={(next) => budgetStore.setBudget(next[0], sliderMax)}
+            onValueCommit={(next) =>
+              budgetStore.commitBudget(next[0], sliderMax)
+            }
           />
         </div>
         {/* The budget HAIRLINE (MAP row 20, `progress.md`): the readout

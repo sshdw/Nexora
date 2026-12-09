@@ -257,6 +257,7 @@ function AppShell() {
     useState<SubagentSelection | null>(null);
   const [activeRunsSnapshot, setActiveRunsSnapshot] =
     useState<ConversationRunsSnapshot | null>(null);
+  const [contextRefreshTick, setContextRefreshTick] = useState(0);
 
   const handleInspectorWidthChange = useCallback((nextWidth: number) => {
     const clamped = Math.max(
@@ -514,6 +515,19 @@ function AppShell() {
       return;
     }
     openInspector("terminal");
+  }, [router, inspectorOpen, inspectorTab, openInspector]);
+
+  const toggleContextInspector = useCallback(() => {
+    if (router.hasOverlay) {
+      router.closeAll();
+      openInspector("context");
+      return;
+    }
+    if (inspectorOpen && inspectorTab === "context") {
+      setInspectorOpen(false);
+      return;
+    }
+    openInspector("context");
   }, [router, inspectorOpen, inspectorTab, openInspector]);
 
   const handleOpenFile = useCallback(
@@ -1084,6 +1098,9 @@ function AppShell() {
     onOpenFile: handleOpenFile,
     onInspectSubagent: handleInspectSubagent,
     onRunsChange: handleRunsChange,
+    onToggleContext: toggleContextInspector,
+    contextOpen: inspectorOpen && inspectorTab === "context",
+    contextRefreshTick,
   };
 
   const activeRuns =
@@ -1451,6 +1468,7 @@ function AppShell() {
             selectedProvider={providers.selectedProvider}
             selectedModel={providers.selectedModel}
             contextRevision={activeContextRevision}
+            onContextCompacted={() => setContextRefreshTick((v) => v + 1)}
             onSendToAgent={
               hasActiveConversation
                 ? (prompt: string) => {

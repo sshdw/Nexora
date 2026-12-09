@@ -780,8 +780,8 @@ describe("composer — the one action (D2 / R5-07)", () => {
   });
 });
 
-describe("composer — context ring placement (D4 / Stage 13 #31)", () => {
-  it("puts the ring before the model trigger, inside static PopoverAnchor slots in one trailing group", () => {
+describe("composer — context ring placement (D4 / Stage 13 UI-PR 6)", () => {
+  it("puts the ring (wrapped in Tooltip) before the model trigger in one trailing group", () => {
     const { container } = renderComposer();
     const trailing = container.querySelector(".nex-composer-bar-trailing");
     expect(trailing).not.toBeNull();
@@ -791,9 +791,10 @@ describe("composer — context ring placement (D4 / Stage 13 #31)", () => {
     const model = screen.getByRole("button", { name: "Agent mode and model" });
     const send = screen.getByRole("button", { name: "Send message" });
 
-    // Trigger-anchored popovers sit inside non-scaling static PopoverAnchor wrappers (#31).
+    // Trigger-anchored popovers sit inside non-scaling static PopoverAnchor wrappers (#31);
+    // ContextRing is a direct Overview Panel trigger wrapped in a Tooltip.
     const autonomySlot = autonomy.closest('[data-slot="popover-anchor"]');
-    const ringSlot = ring.closest('[data-slot="popover-anchor"]');
+    const ringSlot = ring.closest(".nex-tooltip-wrap");
     const modelSlot = model.closest('[data-slot="popover-anchor"]');
     expect(autonomySlot).not.toBeNull();
     expect(ringSlot).not.toBeNull();
@@ -824,7 +825,7 @@ describe("composer — context ring placement (D4 / Stage 13 #31)", () => {
     const model = screen.getByRole("button", { name: "Agent mode and model" });
     const send = screen.getByRole("button", { name: "Send message" });
     expect([...trailing!.children]).toEqual([
-      ring.closest('[data-slot="popover-anchor"]'),
+      ring.closest(".nex-tooltip-wrap"),
       model.closest('[data-slot="popover-anchor"]'),
       send,
     ]);
@@ -1729,7 +1730,6 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
     for (const [selector, width] of [
       [".nex-composer-model-menu", "320px"],
       [".nex-composer-workspace-menu", "320px"],
-      [".nex-composer-context-menu", "min(320px, calc(100vw - 32px))"],
       [".nex-composer-trigger-menu", "var(--radix-popover-trigger-width, 100%)"],
     ] as const) {
       const start = code.indexOf(`${selector} {`);
@@ -2132,8 +2132,8 @@ describe("composer — empty-screen focus (D1)", () => {
   });
 });
 
-describe("composer — Stage 5 PR 5B: Plan toggle and / + @ triggers", () => {
-  it("shows the Plan toggle in Agent mode only and reflects honest UI state", () => {
+describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active chip, / + @ triggers", () => {
+  it("moves Plan toggle into the + menu (Agent only), supports Shift+Tab, and shows a dismissible active Plan chip only when ON", () => {
     const onPlanModeChange = vi.fn();
     const { rerender, props } = renderComposer({
       agentMode: true,
@@ -2141,37 +2141,66 @@ describe("composer — Stage 5 PR 5B: Plan toggle and / + @ triggers", () => {
       onPlanModeChange,
     });
 
-    const planBtn = screen.getByRole("button", { name: "Plan mode" });
-    expect(planBtn).toBeEnabled();
-    expect(planBtn).toHaveAttribute("aria-pressed", "false");
+    // No permanent Plan button in the composer bottom bar, and nothing rendered when OFF.
+    expect(screen.queryByRole("button", { name: "Plan mode" })).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
 
-    fireEvent.click(planBtn);
+    // Toggle Plan mode via the + menu.
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const planItem = screen.getByRole("menuitemcheckbox", {
+      name: /Plan mode/,
+    });
+    expect(planItem).toHaveAttribute("aria-checked", "false");
+    expect(planItem).toHaveTextContent("Shift+Tab · /plan");
+    fireEvent.click(planItem);
     expect(onPlanModeChange).toHaveBeenCalledWith(true);
 
-    rerender(
-      <LocaleProvider>
-        <Composer {...props} agentMode={true} planMode={true} onPlanModeChange={onPlanModeChange} />
-      </LocaleProvider>
-    );
-    expect(screen.getByRole("button", { name: "Plan mode" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
-    expect(
-      screen.getByText(/Plan mode active — read-only planning/)
-    ).toBeInTheDocument();
+    // Shift+Tab toggles Plan mode from the textarea too.
+    fireEvent.keyDown(screen.getByLabelText("Message"), {
+      key: "Tab",
+      shiftKey: true,
+    });
+    expect(onPlanModeChange).toHaveBeenCalledTimes(2);
 
-    // Switching to Chat removes the Plan toggle and its banner.
+    // When Plan mode is ON: active dismissible chip appears in the top chip row,
+    // and the + menu item reflects the checked state.
     rerender(
       <LocaleProvider>
-        <Composer {...props} agentMode={false} planMode={true} onPlanModeChange={onPlanModeChange} />
+        <Composer
+          {...props}
+          agentMode={true}
+          planMode={true}
+          onPlanModeChange={onPlanModeChange}
+        />
       </LocaleProvider>
     );
-    expect(screen.queryByRole("button", { name: "Plan mode" })).toBeNull();
+    const chip = screen.getByRole("status");
+    expect(chip).toHaveClass("nex-composer-plan-chip");
+    expect(chip).toHaveTextContent("Plan");
+    const dismissBtn = screen.getByRole("button", { name: "Turn off Plan mode" });
+    fireEvent.click(dismissBtn);
+    expect(onPlanModeChange).toHaveBeenLastCalledWith(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(
-      screen.queryByText(/Plan mode active — read-only planning/)
+      screen.getByRole("menuitemcheckbox", { name: /Plan mode/ })
+    ).toHaveAttribute("aria-checked", "true");
+
+    // Switching to Chat removes Plan from the + menu and hides the active chip.
+    rerender(
+      <LocaleProvider>
+        <Composer
+          {...props}
+          agentMode={false}
+          planMode={true}
+          onPlanModeChange={onPlanModeChange}
+        />
+      </LocaleProvider>
+    );
+    expect(
+      screen.queryByRole("menuitemcheckbox", { name: /Plan mode/ })
     ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Turn off Plan mode" })).toBeNull();
   });
 
   it("omits separate / and @ toolbar buttons and opens slash commands from the + menu", () => {
@@ -2262,17 +2291,61 @@ describe("composer — Stage 5 PR 5B: Plan toggle and / + @ triggers", () => {
     expect(field).toHaveFocus();
   });
 
-  it("anchors / and @ popovers to the top edge of the composer shell and opens Plan tooltip above", () => {
-    const { container } = renderComposer({ agentMode: true });
+  it("anchors / and @ popovers to the top edge of the composer shell and renders crisp send/stop icon proportions", () => {
+    const { container } = renderComposer({ agentMode: true, draft: "hi", canSend: true });
     const shell = container.querySelector(".nex-composer-shell");
     expect(shell).not.toBeNull();
     const topAnchors = shell!.querySelectorAll(".nex-composer-top-anchor");
     expect(topAnchors).toHaveLength(2);
-    const planBtn = screen.getByRole("button", { name: "Plan mode" });
-    const tooltipBubble = planBtn.parentElement?.querySelector(
+
+    const sendBtn = screen.getByRole("button", { name: "Send message" });
+    const sendSvg = sendBtn.querySelector('[data-icon="send"] svg');
+    const stopSvg = sendBtn.querySelector('[data-icon="stop"] svg');
+    expect(sendSvg).toHaveClass("size-4");
+    expect(stopSvg).toHaveClass("size-2.5");
+  });
+
+  it("renders compact skill chips and moves the no-shell notice into a Tooltip info button", async () => {
+    const skill: PromptSkill = {
+      name: "animate",
+      description: "Animation skill",
+      scope: "personal",
+      path: "animate/SKILL.md",
+      reference: { source_id: "animate-skill", revision: "rev-1" },
+      sha256: "hash",
+      commit: null,
+      enabled: true,
+      trusted: true,
+      auto_select: false,
+    };
+    vi.mocked(listPromptSkills).mockResolvedValue([skill]);
+    vi.mocked(viewPromptSkill).mockResolvedValue({
+      summary: skill,
+      text: "Animate instructions",
+    });
+
+    const { container } = render(<StatefulComposer withPromptContext />);
+    const field = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.change(field, { target: { value: "/animate" } });
+    await screen.findByText("/animate");
+    fireEvent.keyDown(field, { key: "Enter" });
+    const dialog = await screen.findByRole("dialog", { name: "/animate" });
+    await within(dialog).findByText("Animate instructions");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Include in message" }));
+
+    const chipItem = screen.getByText("/animate").closest("li");
+    expect(chipItem).toHaveClass("nex-composer-compact-chip");
+    // Verbose inline <p class="nex-prompt-inline-note"> is gone; info button + Tooltip carries it.
+    expect(container.querySelector(".nex-prompt-inline-note")).toBeNull();
+    const infoBtn = screen.getByRole("button", {
+      name: tr("en", "prompt.noShell"),
+    });
+    expect(infoBtn).toHaveClass("nex-prompt-info-btn");
+    expect(infoBtn).not.toHaveAttribute("title");
+    const tooltip = infoBtn.parentElement?.querySelector(
       '[data-slot="tooltip-bubble"]'
     );
-    expect(tooltipBubble).toHaveAttribute("data-side", "top");
+    expect(tooltip).toHaveTextContent(tr("en", "prompt.noShell"));
   });
 
   it("morphs ■ <-> ↑ during live runs, removes Clarify now, and steers on click or Enter (#19)", () => {

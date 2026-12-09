@@ -1881,4 +1881,50 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     expect(body.textContent).not.toContain("allow_free_text");
     expect(body.textContent).not.toContain("selected_options");
   });
+
+  it("keeps spawn_subagent collapsed during live runs and hides raw subagents JSON by default even when expanded", () => {
+    const rawObservation = JSON.stringify({
+      subagents: [{ id: "sub-1", title: "Audit auth module", status: "running" }],
+    });
+    const { container } = renderRun(
+      runView({
+        status: "running",
+        steps: [
+          stepView({
+            id: 92,
+            seq: 1,
+            tool_name: "spawn_subagent",
+            arguments: JSON.stringify({
+              subagents: [{ title: "Audit auth module", prompt: "Inspect auth" }],
+            }),
+            observation: rawObservation,
+            status: "succeeded",
+          }),
+        ],
+      })
+    );
+
+    // Even as the last step of an active run, spawn_subagent does not auto-open.
+    const stepBtn = screen.getByRole("button", { name: /spawn_subagent/ });
+    expect(stepBtn).toHaveAttribute("aria-expanded", "false");
+    expect(container.textContent).not.toContain('"subagents":[');
+
+    // Expanding shows the clean note + Show raw output toggle, keeping raw JSON hidden by default.
+    fireEvent.click(stepBtn);
+    expect(stepBtn).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByText(
+        "Subagent details are shown in the Subagents section below."
+      )
+    ).toBeInTheDocument();
+    expect(container.textContent).not.toContain('"subagents":[');
+
+    // Explicitly clicking Show raw output reveals the raw JSON on demand.
+    const rawToggle = screen.getByRole("button", { name: "Show raw output" });
+    fireEvent.click(rawToggle);
+    expect(container.textContent).toContain('"subagents":[');
+    expect(
+      screen.getByRole("button", { name: "Hide raw output" })
+    ).toBeInTheDocument();
+  });
 });
