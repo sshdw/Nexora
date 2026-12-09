@@ -1567,8 +1567,9 @@
 }
 
 .nex-composer-plus-menu {
-  width: 260px;
-  max-width: calc(100vw - var(--space-lg));
+  width: max-content;
+  min-width: 280px;
+  max-width: min(320px, calc(100vw - var(--space-lg)));
   overflow-y: auto;
   padding: var(--space-1-5);
   gap: var(--space-xxs);
