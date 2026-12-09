@@ -69,10 +69,12 @@ export default function AdvancedSection({
       className="nex-settings-section"
       aria-labelledby="advanced-heading"
     >
-      <h3 id="advanced-heading" className="nex-settings-heading">
-        {t("settings.sectionAdvanced")}
-      </h3>
-      <p className="nex-settings-hint">{t("settings.advancedHint")}</p>
+      <div className="nex-settings-section-head">
+        <h3 id="advanced-heading" className="nex-settings-heading">
+          {t("settings.sectionAdvanced")}
+        </h3>
+        <p className="nex-settings-hint">{t("settings.advancedHint")}</p>
+      </div>
       {advancedError && (
         <p className="nex-settings-error nex-fade-in" role="alert">
           {advancedError}
@@ -84,20 +86,30 @@ export default function AdvancedSection({
           {t("settings.flagsLabel")}
         </span>
         <p className="nex-settings-hint">{t("settings.flagsHint")}</p>
-        <div className="nex-flag-list" role="group" aria-labelledby="flags-label">
+        <div
+          className="nex-settings-group nex-flag-list"
+          role="group"
+          aria-labelledby="flags-label"
+        >
           {FLAG_DEFS.map((flag) => {
             const label = formatFlagLabel(flag.name);
             return (
-              <div key={flag.name} className="nex-flag-row">
-                <div className="nex-flag-info">
-                  <label className="nex-flag-title" htmlFor={`flag-${flag.name}`}>
+              <div key={flag.name} className="nex-settings-row">
+                <div className="nex-settings-row-info">
+                  <label
+                    className="nex-settings-row-title nex-flag-title"
+                    htmlFor={`flag-${flag.name}`}
+                  >
                     {label}
                   </label>
-                  <p id={`flag-${flag.name}-hint`} className="nex-flag-desc">
+                  <p
+                    id={`flag-${flag.name}-hint`}
+                    className="nex-settings-row-desc"
+                  >
                     {t(flag.descriptionKey)}
                   </p>
                 </div>
-                <div className="nex-flag-control">
+                <div className="nex-settings-row-control">
                   <span className="nex-flag-status">
                     {flag.enforced
                       ? t("settings.enforced")
@@ -107,7 +119,9 @@ export default function AdvancedSection({
                     id={`flag-${flag.name}`}
                     checked={flagValues[flag.name] ?? true}
                     disabled={flagsSaving !== null}
-                    onCheckedChange={(checked) => onFlagToggle(flag.name, checked)}
+                    onCheckedChange={(checked) =>
+                      onFlagToggle(flag.name, checked)
+                    }
                     aria-describedby={`flag-${flag.name}-hint`}
                   />
                 </div>

@@ -42,6 +42,8 @@ const {
   reloadAgentMock,
   applyPlanDecisionMock,
   sendChatMock,
+  listPromptSkillsMock,
+  compactConversationContextMock,
 } = vi.hoisted(() => ({
   startAgentRunMock: vi.fn(async () => ({ run_id: 99 })),
   decideRunPlanMock: vi.fn(async () => ({
@@ -63,6 +65,26 @@ const {
   reloadAgentMock: vi.fn(async () => {}),
   applyPlanDecisionMock: vi.fn(),
   sendChatMock: vi.fn<ConversationStore["send"]>(async () => null),
+  listPromptSkillsMock: vi.fn<
+    (_id: number, query?: string) => Promise<import("../lib/tauri").PromptSkill[]>
+  >(async () => []),
+  compactConversationContextMock: vi.fn(async () => ({
+    status: "compacted" as const,
+    conversation_id: 1,
+    run_id: null,
+    event_id: 77,
+    reason: "manual" as const,
+    goal: "Alpha",
+    active_plan: "none",
+    key_decisions: "none",
+    touched_files: [],
+    summary: "Summary",
+    before_tokens: 10_000,
+    after_tokens: 2_000,
+    summarized_messages: 3,
+    retained_messages: 1,
+    created_at: 1001,
+  })),
 }));
 
 vi.mock("../lib/tauri", async (importOriginal) => ({
@@ -71,6 +93,8 @@ vi.mock("../lib/tauri", async (importOriginal) => ({
   decideRunPlan: decideRunPlanMock,
   continueAgentRun: continueAgentRunMock,
   extendAgentRun: extendAgentRunMock,
+  listPromptSkills: listPromptSkillsMock,
+  compactConversationContext: compactConversationContextMock,
 }));
 
 // The pane owns three hooks that all reach the backend. They are replaced
@@ -211,6 +235,9 @@ beforeEach(() => {
   applyPlanDecisionMock.mockClear();
   sendChatMock.mockReset();
   sendChatMock.mockResolvedValue(null);
+  listPromptSkillsMock.mockReset();
+  listPromptSkillsMock.mockResolvedValue([]);
+  compactConversationContextMock.mockClear();
   window.localStorage.setItem(LOCALE_KEY, "en");
 });
 
@@ -227,7 +254,7 @@ describe("pane default mode (R4-02 / Stage 13 #10)", () => {
     expect(
       screen.queryByRole("radiogroup", { name: "Agent mode" })
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Plan mode" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Plan mode" })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Access profile" })
     ).toBeInTheDocument();
@@ -235,6 +262,9 @@ describe("pane default mode (R4-02 / Stage 13 #10)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(
       screen.getByRole("menuitem", { name: "Attach files" })
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: /Plan mode/ })
     ).toBeEnabled();
   });
 
@@ -350,17 +380,27 @@ describe("message bodies (ADD-01)", () => {
   });
 });
 
-describe("Stage 5 PR 5B: ConversationView Plan toggle & Thinking integration", () => {
-  it("shows Agent-only Plan toggle and toggles cleanly between Agent and Chat", () => {
+describe("Stage 5 PR 5B & UI-PR 6: ConversationView Plan toggle & Thinking integration", () => {
+  it("shows Agent-only Plan toggle inside + menu, renders dismissible chip when active, and hides in Chat", () => {
     render(pane());
 
-    const planBtn = screen.getByRole("button", { name: "Plan mode" });
-    expect(planBtn).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(planBtn);
-    expect(planBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: "Turn off Plan mode" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const planMenuItem = screen.getByRole("menuitemcheckbox", {
+      name: /Plan mode/,
+    });
+    expect(planMenuItem).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(planMenuItem);
+    expect(
+      screen.getByRole("button", { name: "Turn off Plan mode" })
+    ).toBeInTheDocument();
 
     switchModeViaSlash("/chat");
-    expect(screen.queryByRole("button", { name: "Plan mode" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Turn off Plan mode" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(
+      screen.queryByRole("menuitemcheckbox", { name: /Plan mode/ })
+    ).toBeNull();
   });
 });
 
@@ -585,9 +625,11 @@ describe("Stage 6 PR 6B: Plan decision flow and safe Continue", () => {
   it("submits with isPlan=true when Plan toggle is active", async () => {
     render(pane("Design the migration"));
 
-    const planBtn = screen.getByRole("button", { name: "Plan mode" });
-    fireEvent.click(planBtn);
-    expect(planBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Plan mode/ }));
+    expect(
+      screen.getByRole("button", { name: "Turn off Plan mode" })
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -627,9 +669,11 @@ describe("Stage 6 PR 6B: Plan decision flow and safe Continue", () => {
 
     const { rerender } = render(pane());
 
-    const planBtn = screen.getByRole("button", { name: "Plan mode" });
-    fireEvent.click(planBtn);
-    expect(planBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Plan mode/ }));
+    expect(
+      screen.getByRole("button", { name: "Turn off Plan mode" })
+    ).toBeInTheDocument();
 
     expect(screen.getByText("Start implementation?")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Yes" }));
@@ -644,10 +688,9 @@ describe("Stage 6 PR 6B: Plan decision flow and safe Continue", () => {
         null
       );
     });
-    expect(screen.getByRole("button", { name: "Plan mode" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    expect(
+      screen.queryByRole("button", { name: "Turn off Plan mode" })
+    ).toBeNull();
     expect(applyPlanDecisionMock).toHaveBeenCalled();
 
     decideRunPlanMock.mockClear();
@@ -664,7 +707,8 @@ describe("Stage 6 PR 6B: Plan decision flow and safe Continue", () => {
     });
 
     decideRunPlanMock.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Plan mode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Plan mode/ }));
     fireEvent.click(screen.getByRole("button", { name: "Custom reply" }));
     fireEvent.change(screen.getByLabelText("Custom reply"), {
       target: { value: "Implement step 1 only" },
@@ -684,10 +728,9 @@ describe("Stage 6 PR 6B: Plan decision flow and safe Continue", () => {
         null
       );
     });
-    expect(screen.getByRole("button", { name: "Plan mode" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    expect(
+      screen.queryByRole("button", { name: "Turn off Plan mode" })
+    ).toBeNull();
 
     agentRuns = [
       {
@@ -1142,5 +1185,86 @@ describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover acti
         name: "Find in conversation",
       })
     ).toBeNull();
+  });
+
+  it("keeps Send stably armed while automatic skill matching is pending and allows submitting mid-debounce", async () => {
+    const autoSkill: import("../lib/tauri").PromptSkill = {
+      name: "animate",
+      description: "Animation helper",
+      scope: "personal",
+      path: "animate/SKILL.md",
+      reference: { source_id: "auto-animate", revision: "rev-1" },
+      sha256: "hash",
+      commit: null,
+      enabled: true,
+      trusted: true,
+      auto_select: true,
+    };
+    listPromptSkillsMock.mockImplementation(async (_id: number, query?: string) =>
+      query ? new Promise(() => {}) : [autoSkill]
+    );
+
+    const { rerender } = render(pane(""));
+    await waitFor(() => expect(listPromptSkillsMock).toHaveBeenCalledTimes(1));
+
+    // Typing triggers pending automatic skill match (140ms debounce + unresolved promise);
+    // Send MUST remain stably enabled without flickering disabled.
+    rerender(pane("Add a transition"));
+    const sendBtn = screen.getByRole("button", { name: "Send message" });
+    expect(sendBtn).toBeEnabled();
+    expect(sendBtn).toHaveAttribute("data-state", "armed");
+
+    fireEvent.click(sendBtn);
+    await waitFor(() => {
+      expect(startAgentRunMock).toHaveBeenCalledWith(
+        1,
+        "Add a transition",
+        "gemini",
+        "gemini-3.6-flash",
+        null,
+        false,
+        []
+      );
+    });
+  });
+
+  it("renders a compact dismissible compaction pill that auto-dismisses after 4s and clears immediately on send", async () => {
+    const { container, rerender } = render(pane("/compact"));
+
+    // 1. Trigger /compact -> renders .nex-composer-status-pill with Dismiss button.
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    const pill = await screen.findByRole("status");
+    expect(pill).toHaveClass("nex-composer-status-pill");
+    expect(pill).toHaveTextContent("Context compacted (3 folded, 1 kept).");
+
+    // 2. Manual dismiss button clears it immediately.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(container.querySelector(".nex-composer-status-pill")).toBeNull();
+
+    // 3. Sending a new message clears the pill immediately.
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    await screen.findByText("Context compacted (3 folded, 1 kept).");
+    rerender(pane("Next prompt"));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() =>
+      expect(container.querySelector(".nex-composer-status-pill")).toBeNull()
+    );
+
+    // 4. Auto-dismisses after 4 seconds.
+    vi.useFakeTimers();
+    try {
+      rerender(pane("/compact"));
+      await act(async () => {
+        fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+        await Promise.resolve();
+      });
+      expect(container.querySelector(".nex-composer-status-pill")).not.toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(4_000);
+      });
+      expect(container.querySelector(".nex-composer-status-pill")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

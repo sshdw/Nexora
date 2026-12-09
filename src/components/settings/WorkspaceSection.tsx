@@ -23,17 +23,27 @@ export default function WorkspaceSection({
       className="nex-settings-section"
       aria-labelledby="workspace-heading"
     >
-      <h3 id="workspace-heading" className="nex-settings-heading">
-        {t("settings.sectionWorkspace")}
-      </h3>
-      <p className="nex-settings-hint">{t("settings.workspaceHint")}</p>
-      <div className="nex-settings-field">
-        <span className="nex-settings-label">{t("settings.currentRoot")}</span>
-        <p className="nex-settings-value" title={workspaceRoot ?? ""}>
-          {workspaceLoading
-            ? t("common.loading")
-            : (workspaceRoot ?? t("settings.unset"))}
-        </p>
+      <div className="nex-settings-section-head">
+        <h3 id="workspace-heading" className="nex-settings-heading">
+          {t("settings.sectionWorkspace")}
+        </h3>
+        <p className="nex-settings-hint">{t("settings.workspaceHint")}</p>
+      </div>
+      <div className="nex-settings-group">
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <span className="nex-settings-row-title">
+              {t("settings.currentRoot")}
+            </span>
+          </div>
+          <div className="nex-settings-row-control">
+            <p className="nex-settings-value" title={workspaceRoot ?? ""}>
+              {workspaceLoading
+                ? t("common.loading")
+                : (workspaceRoot ?? t("settings.unset"))}
+            </p>
+          </div>
+        </div>
       </div>
       <div className="nex-settings-field">
         <span className="nex-settings-label">{t("settings.recentLabel")}</span>

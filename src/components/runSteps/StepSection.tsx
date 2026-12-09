@@ -367,6 +367,8 @@ export const StepSection = memo(function StepSection({
     (step.tool_name === "write_file" || step.tool_name === "edit_file");
   const isQuestion =
     step.kind === "tool_call" && step.tool_name === "ask_user_question";
+  const isSpawnSubagent =
+    step.kind === "tool_call" && step.tool_name === "spawn_subagent";
   // Stable identities (not inline arrows) so the memo above survives a
   // re-render driven by any other row's frame.
   const seq = step.seq;
@@ -449,6 +451,11 @@ export const StepSection = memo(function StepSection({
               observation={displayObservation}
               answerLabel={t("agent.questionAnswerLabel")}
             />
+          ) : isSpawnSubagent ? (
+            <SpawnSubagentStepView
+              step={step}
+              observation={displayObservation}
+            />
           ) : (
             (() => {
               const formattedArgs = formatStepArguments(step);
@@ -527,6 +534,65 @@ export const StepSection = memo(function StepSection({
     </div>
   );
 });
+
+function SpawnSubagentStepView({
+  step,
+  observation,
+}: {
+  step: AgentStepView;
+  observation: string;
+}) {
+  const { t } = useStrings();
+  const [showRaw, setShowRaw] = useState(false);
+  const formattedArgs = formatStepArguments(step);
+  const trimmedObs = observation.trim();
+  const looksLikeRawJson =
+    trimmedObs.startsWith("{") || trimmedObs.startsWith("[");
+  const hasRawPayload = formattedArgs.length > 0 || trimmedObs.length > 0;
+
+  return (
+    <div className="nex-agent-subagent-step">
+      <div className="nex-agent-subagent-step-row">
+        <span className="nex-agent-subagent-step-note">
+          {t("agent.subagentRawSummary")}
+        </span>
+        {hasRawPayload && (
+          <Button
+            variant="quiet"
+            size="sm"
+            aria-expanded={showRaw}
+            onClick={() => setShowRaw((prev) => !prev)}
+          >
+            {showRaw ? t("agent.hideRawOutput") : t("agent.showRawOutput")}
+          </Button>
+        )}
+      </div>
+      {trimmedObs.length > 0 && !looksLikeRawJson && !showRaw && (
+        <p className="nex-agent-question-step-status">{trimmedObs}</p>
+      )}
+      {showRaw && (
+        <>
+          {formattedArgs.length > 0 && (
+            <dl
+              className="nex-agent-step-args-list nex-tag-mono"
+              aria-label={t("agent.toolArgs")}
+            >
+              {formattedArgs.map((entry) => (
+                <div key={entry.key} className="nex-agent-step-arg-row">
+                  <dt className="nex-agent-step-arg-key">{entry.key}</dt>
+                  <dd className="nex-agent-step-arg-val">{entry.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {observation && (
+            <pre className="nex-agent-step-observation">{observation}</pre>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 function QuestionStepView({
   argsJson,

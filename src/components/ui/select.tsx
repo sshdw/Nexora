@@ -140,6 +140,7 @@ export function Select({
       case "Escape":
         if (open) {
           event.preventDefault();
+          event.stopPropagation();
           setOpen(false);
           triggerRef.current?.focus();
         }

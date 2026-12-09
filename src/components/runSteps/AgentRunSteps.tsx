@@ -710,7 +710,10 @@ function AgentRunSteps({
                 const autoOpen =
                   isLast &&
                   isActive &&
-                  (isGroup(item) ? true : item.kind !== "model_turn");
+                  (isGroup(item)
+                    ? true
+                    : item.kind !== "model_turn" &&
+                      item.tool_name !== "spawn_subagent");
                 if (!isGroup(item)) {
                   const cp = checkpointForStep(item);
                   return (

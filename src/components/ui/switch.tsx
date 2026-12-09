@@ -57,7 +57,7 @@ export function Switch({
           "pointer-events-none block size-3.5 rounded-full transition-transform duration-[var(--nex-sys-motion-duration-fast)] ease-[var(--nex-sys-motion-easing-standard)] motion-reduce:transition-none",
           checked
             ? "translate-x-4 bg-primary-foreground"
-            : "translate-x-0 bg-foreground"
+            : "translate-x-0 bg-muted-foreground"
         )}
       />
     </button>

@@ -1,417 +1,533 @@
 /* ============================================================
-   Settings / provider / model / credential view — 0.3.0
-   Expressive Visual Reset. Composition: a compact section nav on
-   the sidebar tone + an open content canvas. Sections are carried
-   by heading hierarchy and spacing — not by wrapping every group
-   in a card; only genuinely contained groups (danger zone,
-   credential list) get surfaces. Fields/segmented/nav primitives
-   come from components.css; this sheet keeps layout only.
+   Centered Settings Modal — Stage 13 (UI-PR 6)
+   Two-pane architecture inside ModalShell (880x640px):
+   - Left nav: 200px --bg-surface-1, border-right 1px --border,
+     32px search field with aligned SearchIcon, 32px RailItem rows
+   - Right content pane: flex: 1, min-width: 0, --bg-modal,
+     pinned top-right 28x28 close button, scrollbar-gutter: stable
+   - Unified section grids:
+     * Credentials: 160px minmax(180px, 1fr) 176px (aligned inputs)
+     * Local Runtimes: 150px 1fr auto
+     * 2-col rows (Appearance, Provider, Agent, Web Access, Advanced):
+       1fr auto, min-height 48px, padding-block 10px, gap 16px
    ============================================================ */
 
 .nex-settings {
   display: flex;
   flex-direction: column;
+  width: 100%;
   height: 100%;
   min-height: 0;
+  background: var(--bg-modal);
+  color: var(--foreground);
 }
 
-/* ---- Page header (title band + back affordance) ---- */
-.nex-settings-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  min-height: var(--layout-header-height);
-  padding: var(--space-xs) var(--space-md);
-  background: var(--color-surface-container);
-  border-bottom: 1px solid var(--color-outline-variant);
-}
-
-.nex-settings-title {
-  font-size: var(--type-size-headline-small);
-  font-weight: var(--type-weight-semibold);
-  letter-spacing: -0.01em;
-  line-height: var(--type-line-height-tight);
-  color: var(--color-on-surface);
-}
-
-.nex-settings-subtitle {
-  margin-top: var(--space-xxxs);
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-tertiary);
-}
-
-/* Header title wrapper: the h2 + subtitle stack as blocks; the
-   min-width guard keeps the band shrink-safe in the header row. */
-.nex-settings-heading-block {
-  min-width: 0;
-}
-
-.nex-settings-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: var(--space-md) var(--space-lg);
-}
-
-/* ---- Layout: nav pane + content pane ---- */
+/* ---- Two-pane modal layout ---- */
 .nex-settings-layout {
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
-}
-
-/* Compact section navigation (quiet list rows on the sidebar
-   tone; the shared .nex-nav-entry primitive carries the active
-   pill indicator). */
-.nex-settings-nav {
-  width: 200px;
-  flex-shrink: 0;
-  padding: var(--space-md) var(--space-sm);
-  border-right: 1px solid var(--color-outline-variant);
-  background: var(--color-surface-container-low);
-  overflow-y: auto;
-}
-
-.nex-settings-nav-group {
-  margin-bottom: var(--space-sm);
-}
-
-.nex-settings-nav-label {
-  margin: 0 0 var(--space-xxs);
-  padding-left: var(--space-sm);
-  font-size: var(--type-size-label-medium);
-  font-weight: var(--type-weight-medium);
-  /* Sentence case — no uppercase tracking (skill typography.md §3). */
-  color: var(--color-on-surface-tertiary);
-}
-
-.nex-settings-nav-item {
-  position: relative;
-  display: block;
-  width: 100%;
-  min-height: 32px;
-  padding: 6px var(--space-sm);
-  border: none;
-  border-radius: var(--shape-small);
-  background: transparent;
-  color: var(--color-on-surface-variant);
-  font-size: var(--type-size-body-medium);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--nex-sys-motion-duration-fast)
-      var(--nex-sys-motion-easing-standard),
-    color var(--nex-sys-motion-duration-fast)
-      var(--nex-sys-motion-easing-standard);
-}
-
-.nex-settings-nav-item:hover {
-  background: var(--state-hover);
-  color: var(--color-on-surface);
-}
-
-.nex-settings-nav-item:active {
-  background: var(--state-pressed);
-}
-
-/* Selected: tone step + emphasized label + thin accent pill
-   (shared active-indicator language with the sidebar). */
-.nex-settings-nav-item.is-active {
-  background: var(--color-surface-container-high);
-  color: var(--color-on-surface);
-  font-weight: var(--type-weight-medium);
-}
-.nex-settings-nav-item.is-active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: var(--nav-indicator-width);
-  height: var(--nav-indicator-height);
-  border-radius: var(--shape-full);
-  background: var(--color-primary);
-}
-
-/* The scrolling content pane sits right of the nav. */
-.nex-settings .nex-settings-body {
-  flex: 1 1 auto;
   min-width: 0;
 }
 
+/* ---- Left navigation sidebar (200px, --bg-surface-1) ---- */
+.nex-settings-nav {
+  display: flex;
+  flex-direction: column;
+  width: var(--settings-nav-width);
+  flex-shrink: 0;
+  padding: var(--space-sm) var(--space-xs);
+  border-right: 1px solid var(--border);
+  background: var(--bg-surface-1);
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.nex-settings-nav-title {
+  margin: 0 0 var(--space-xs);
+  padding: var(--space-xxs) var(--space-xs) 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+
+.nex-settings-search {
+  margin-bottom: var(--space-xs);
+}
+
+.nex-settings-search-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  transition:
+    border-color var(--motion-duration-hover) var(--ease-hover),
+    background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+.nex-settings-search-field:focus-within {
+  border-color: var(--ring);
+}
+
+:root[data-theme="light"] .nex-settings-search-field {
+  background: var(--bg-elevated);
+}
+
+.nex-settings-search-icon {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.nex-settings-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.nex-settings-search-input::placeholder {
+  color: var(--text-3);
+}
+
+.nex-settings-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.nex-settings-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-settings-search-clear:hover {
+    color: var(--foreground);
+    background: var(--state-hover);
+  }
+}
+
+.nex-settings-result-count {
+  margin: var(--space-xxs) 0 0;
+  padding-left: var(--space-xs);
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.nex-settings-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxxs);
+}
+
+.nex-settings-replay {
+  margin-top: auto;
+  padding-top: var(--space-xs);
+  border-top: 1px solid var(--hairline-soft);
+}
+
+/* ---- Right content pane (--bg-modal + pinned top-right X) ---- */
+.nex-settings-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-modal);
+}
+
+.nex-settings-close-btn {
+  position: absolute;
+  top: var(--space-md);
+  right: var(--space-md);
+  z-index: 2;
+  border-radius: var(--radius-sm);
+}
+
+.nex-settings-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 24px 28px;
+  scrollbar-gutter: stable;
+}
+
+@media (max-width: 980px) {
+  .nex-settings-body {
+    padding: 20px 20px;
+  }
+}
+
 .nex-settings-inner {
-  max-width: var(--layout-content-max);
-  margin: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-lg);
+  min-width: 0;
 }
 
-/* ---- Section composition (0.3.0): heading + hint + controls on
-   the open canvas; no wrapper card. ---- */
+/* ---- Compact inline scope selector (only on .nexora-scoped sections) ---- */
+.nex-settings-scope-inline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+  padding-right: 40px;
+  padding-bottom: var(--space-xs);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.nex-settings-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.nex-settings-scope-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.nex-settings-scope-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+  line-height: 1.35;
+}
+
+/* ---- Section headings & 2-column row grid ---- */
 .nex-settings-section {
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
+  min-width: 0;
+}
+
+.nex-settings-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+  padding-right: 40px;
 }
 
 .nex-settings-heading {
-  font-size: var(--type-size-title-medium);
-  font-weight: var(--type-weight-semibold);
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
   letter-spacing: -0.01em;
-  line-height: var(--type-line-height-tight);
-  color: var(--color-on-surface);
+  line-height: 1.3;
+  color: var(--foreground);
 }
 
 .nex-settings-hint {
-  max-width: 560px;
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-variant);
-}
-
-.nex-settings-field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-  margin-top: var(--space-xs);
-}
-
-.nex-settings-label {
-  font-size: var(--type-size-body-small);
-  font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface-variant);
-}
-
-/* Read-only value under a settings label (workspace root, routing
-   summaries, preset state): body read, full-contrast, wraps anywhere
-   so long paths never force sideways scroll. */
-.nex-settings-value {
   margin: 0;
-  font-size: var(--type-size-body-medium);
-  color: var(--color-on-surface);
-  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
 }
 
-/* Field primitives (.nex-input / .nex-select / .nex-textarea) and
-   the segmented control live in components.css. */
-
-/* ---- Danger zone (Data management — FR-013 explicit confirmation).
-   The one contained surface of the page: a distinct error-toned
-   area — OFFICIAL error-container / error-outline roles — so
-   normal and destructive operations separate at a glance. ---- */
-.nex-danger-zone {
-  margin-top: var(--space-xs);
-  padding: var(--space-lg);
-  border: 1px solid var(--color-error-outline);
-  background: var(--color-error-container);
-  border-radius: var(--shape-large); /* inner step of the canvas */
-}
-
-.nex-danger-title {
-  margin: 0 0 var(--space-xs);
-  font-size: var(--type-size-body-medium);
-  font-weight: var(--type-weight-semibold);
-  color: var(--color-error);
-}
-
-.nex-danger-text {
-  margin: 0 0 var(--space-sm);
-  max-width: 520px;
-  font-size: var(--type-size-body-small);
-  line-height: var(--type-line-height-normal);
-  color: var(--color-on-surface-variant);
-}
-
-.nex-danger-button {
-  color: var(--color-error);
-}
-
-/* On the tinted zone, the shared danger hover (error-container)
-   would vanish into the surface — swap to the neutral state layer. */
-.nex-danger-zone .nex-btn-danger:hover:not(:disabled),
-.nex-danger-zone .nex-btn-danger:active:not(:disabled) {
-  color: var(--color-error);
-  background: var(--state-hover);
-}
-
-/* ---- Settings search + advanced power-key rows (slim surface).
-    Token-only: no raw colors, sizes, or radii. ---- */
-.nex-settings-search {
-  margin-bottom: var(--space-sm);
-}
-
-.nex-settings-result-count {
-  margin: var(--space-xs) 0 0;
-  padding-left: var(--space-sm);
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-tertiary);
-}
-
-/* Advanced flag toggles: clean aligned rows with label + description on
-   the left, compact status + monochrome switch on the right, separated by
-   1px solid var(--border) hairlines. */
-.nex-flag-list {
+.nex-settings-group {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border);
-  border-radius: var(--shape-medium);
-  background: var(--color-surface-container);
+  border-top: 1px solid var(--hairline-soft);
 }
 
-.nex-flag-row {
-  display: flex;
+.nex-settings-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-md);
-  padding: var(--space-xs) var(--space-sm);
-  border-bottom: 1px solid var(--border);
+  min-height: 48px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--hairline-soft);
 }
 
-.nex-flag-row:last-child {
-  border-bottom: none;
-}
-
-.nex-flag-info {
+.nex-settings-row-info {
   display: flex;
   flex-direction: column;
   gap: var(--space-xxxs);
   min-width: 0;
 }
 
-.nex-flag-title {
-  font-size: var(--type-size-body-medium);
-  font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface);
-  cursor: pointer;
+.nex-settings-row-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--foreground);
 }
 
-.nex-flag-desc {
+.nex-settings-row-desc {
   margin: 0;
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-variant);
-  line-height: var(--type-line-height-normal);
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
 }
 
-.nex-flag-control {
+.nex-settings-row-control {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-sm);
+  justify-content: flex-end;
+  gap: var(--space-xs);
   flex-shrink: 0;
 }
 
+.nex-settings-select-wide {
+  width: 210px;
+}
+
+.nex-settings-select-compact {
+  width: 180px;
+  height: var(--control-h-std);
+  min-height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  font-size: 13px;
+}
+
+.nex-settings-key-compact {
+  width: 170px;
+  height: var(--control-h-std);
+  min-height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  font-size: 13px;
+}
+
+.nex-settings-num-sm {
+  width: 80px;
+  height: var(--control-h-std);
+  min-height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  font-size: 13px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.nex-settings-num-md {
+  width: 100px;
+  height: var(--control-h-std);
+  min-height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  font-size: 13px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.nex-settings-num-lg {
+  width: 132px;
+  height: var(--control-h-std);
+  min-height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  font-size: 13px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.nex-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.nex-settings-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.nex-settings-label-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+}
+
+.nex-settings-inline-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+}
+
+.nex-settings-value {
+  margin: 0;
+  font-size: 13px;
+  font-family: var(--font-mono);
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.nex-settings-error {
+  margin: var(--space-xxs) 0 0;
+  font-size: 12px;
+  color: var(--state-err);
+}
+
+/* ---- Advanced flags & details ---- */
+.nex-flag-list {
+  margin-top: var(--space-xxs);
+}
+
+.nex-flag-title {
+  cursor: pointer;
+}
+
 .nex-flag-status {
-  font-size: var(--type-size-label-small);
-  color: var(--color-on-surface-tertiary);
+  font-size: 11px;
+  color: var(--text-3);
   white-space: nowrap;
 }
 
-/* Advanced read-only power keys: demarked collapsible containers on the
-   quiet sidebar tone (native <details> — keyboard + reduced-motion safe). */
 .nex-settings-details {
-  margin-top: var(--space-xs);
   padding: var(--space-sm) var(--space-md);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--shape-small);
-  background: var(--color-surface-container-low);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-1);
 }
 
 .nex-settings-details summary {
   cursor: pointer;
-  font-size: var(--type-size-body-medium);
-  font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--foreground);
 }
 
-/* ---- Inline validation / command errors (FR-012) ---- */
-.nex-settings-error {
-  margin: var(--space-xs) 0 0;
-  font-size: var(--type-size-body-small);
-  color: var(--color-error);
-}
-
-/* ---- Provider credential list: quiet contained group; rows
-   separated by hairlines (structural seam), status as a tag with
-   dot + label (color never alone). ---- */
+/* ---- Credentials Grid (160px | minmax(180px, 1fr) | aligned action slot) ---- */
 .nex-provider-list {
   display: flex;
   flex-direction: column;
-  margin-top: var(--space-xs);
-  border: 1px solid var(--border);
-  border-radius: var(--shape-medium);
-  background: var(--color-surface-container);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--hairline-soft);
 }
 
 .nex-provider-row {
-  display: flex;
-  flex-direction: row;
+  display: grid;
+  grid-template-columns: 160px minmax(180px, 1fr) 172px;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  padding: var(--space-xs) var(--space-sm);
-  border-bottom: 1px solid var(--border);
-  flex-wrap: wrap;
-}
-
-.nex-provider-row:last-child {
-  border-bottom: none;
+  column-gap: var(--space-sm);
+  row-gap: var(--space-xxs);
+  min-height: 44px;
+  padding: var(--space-1-5) 0;
+  border-bottom: 1px solid var(--hairline-soft);
 }
 
 .nex-provider-meta {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-xs);
+  gap: var(--space-1-5);
   min-width: 0;
 }
 
 .nex-provider-name {
-  font-size: var(--type-size-body-medium);
-  font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.nex-provider-status {
+.nex-provider-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+  background: var(--text-3);
+}
+
+.nex-provider-dot.is-ok {
+  background: var(--state-ok);
+}
+
+.nex-provider-meta-sub {
   display: inline-flex;
   align-items: center;
+  gap: var(--space-1-5);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.nex-provider-meta-sub.is-warn {
+  color: var(--state-warn);
+}
+
+.nex-provider-key-input {
+  width: 100%;
+  height: var(--control-h-std);
+  min-height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  font-size: 13px;
 }
 
 .nex-provider-actions {
   display: flex;
   align-items: center;
-  gap: var(--space-xs);
-  margin-left: auto;
+  justify-content: flex-start;
+  gap: var(--space-xxs);
 }
 
-.nex-provider-actions .nex-input {
-  height: 32px;
-  min-height: 32px;
-  width: 220px;
-  max-width: 240px;
-  padding: 0 var(--space-xs);
-  font-size: var(--type-size-body-small);
+.nex-provider-test-result {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+}
+
+.nex-provider-test-result.is-ok {
+  color: var(--state-ok);
+}
+
+.nex-provider-test-result.is-error {
+  color: var(--state-err);
 }
 
 .nex-provider-remove {
-  color: var(--color-error);
+  color: var(--state-err);
 }
 
-.nex-provider-remove:hover:not(:disabled) {
-  color: var(--color-error);
-  background: var(--color-error-container);
+@media (hover: hover) and (pointer: fine) {
+  .nex-provider-remove:hover:not(:disabled) {
+    color: var(--state-err);
+    background: var(--color-error-container);
+  }
 }
 
-/* ---- Opt-in ChatGPT OAuth card (S11-11) ---- */
+/* ---- Compact ChatGPT OAuth Card ---- */
 .nex-optin-card {
   display: flex;
   flex-direction: column;
   gap: var(--space-xs);
-  margin-top: var(--space-sm);
   padding: var(--space-sm) var(--space-md);
   border: 1px solid var(--border);
-  border-radius: var(--shape-medium);
-  background: var(--color-surface-container);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-1);
 }
 
 .nex-optin-header {
@@ -424,13 +540,13 @@
 
 .nex-optin-notice {
   margin: 0;
-  padding: var(--space-xs) var(--space-sm);
-  border-left: 2px solid var(--color-outline);
-  background: var(--color-surface-container-low);
-  border-radius: var(--shape-extra-small);
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-variant);
-  line-height: 1.45;
+  padding: var(--space-1-5) var(--space-sm);
+  border-left: 2px solid var(--border);
+  background: var(--bg-surface-2);
+  border-radius: var(--radius-xs);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.4;
 }
 
 .nex-optin-actions {
@@ -446,37 +562,44 @@
   text-underline-offset: 2px;
 }
 
-.nex-optin-link:hover {
-  color: var(--primary);
+@media (hover: hover) and (pointer: fine) {
+  .nex-optin-link:hover {
+    color: var(--primary);
+  }
 }
 
-/* Official Sign in with ChatGPT button format, rendered strictly with
-   Nexora's monochrome tokens (no raw hex or durations). */
+/* Official Sign in with ChatGPT button format, monochrome tokens */
 .nex-siwc-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-xs);
-  height: 32px;
-  min-height: 32px;
-  padding: 0 var(--space-md);
-  border-radius: var(--shape-full);
+  height: var(--control-h-std);
+  min-height: var(--control-h-std);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--primary);
   color: var(--primary-foreground);
-  font-size: var(--type-size-body-small);
-  font-weight: var(--type-weight-medium);
+  font-size: 13px;
+  font-weight: 500;
   line-height: 1;
+  cursor: pointer;
   transition:
-    background-color var(--nex-sys-motion-duration-hover)
-      var(--motion-easing-standard),
-    border-color var(--nex-sys-motion-duration-hover)
-      var(--motion-easing-standard),
-    transform var(--motion-duration-press) var(--motion-easing-standard);
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    border-color var(--motion-duration-hover) var(--ease-hover),
+    transform var(--motion-duration-press) var(--ease-out);
 }
 
-.nex-siwc-btn:hover:not(:disabled) {
-  background: var(--primary-hover);
+.nex-siwc-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-siwc-btn:hover:not(:disabled) {
+    background: var(--primary-hover);
+  }
 }
 
 .nex-siwc-btn:active:not(:disabled) {
@@ -488,44 +611,84 @@
   white-space: nowrap;
 }
 
-.nex-cli-list {
+/* ---- Local Runtimes Grid (150px | 1fr | auto, min-height 44px) ---- */
+.nex-local-runtimes-card {
+  margin-top: var(--space-xs);
+}
+
+.nex-local-runtime-list {
   display: flex;
   flex-direction: column;
-  margin: 0;
+  margin: var(--space-xxs) 0 0;
   padding: 0;
   list-style: none;
-  border-top: 1px solid var(--color-outline-variant);
+  border-top: 1px solid var(--hairline-soft);
 }
 
-.nex-cli-row {
-  display: flex;
+.nex-local-runtime-row {
+  display: grid;
+  grid-template-columns: 150px 1fr auto;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-  padding: var(--space-sm) 0;
-  border-bottom: 1px solid var(--color-outline-variant);
+  column-gap: var(--space-sm);
+  row-gap: var(--space-xxs);
+  min-height: 44px;
+  padding: var(--space-1-5) 0;
+  border-bottom: 1px solid var(--hairline-soft);
 }
 
-.nex-cli-row:last-child {
+.nex-local-runtime-row:last-child {
   border-bottom: none;
   padding-bottom: 0;
 }
 
-.nex-cli-meta {
+.nex-local-runtime-meta {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xxs);
+  gap: var(--space-xxxs);
+  min-width: 0;
 }
 
-.nex-cli-version {
-  font-size: var(--type-size-label-small);
-  color: var(--color-on-surface-variant);
+.nex-local-runtime-count {
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.nex-local-runtime-input {
+  width: 100%;
+  height: var(--control-h-std);
+  min-height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  font-size: 13px;
   font-family: var(--font-mono);
 }
 
+.nex-local-runtime-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  flex-shrink: 0;
+}
+
+.nex-local-runtime-result {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.35;
+}
+
+.nex-local-runtime-result.is-ok {
+  color: var(--state-ok);
+}
+
+.nex-local-runtime-result.is-error {
+  color: var(--state-err);
+}
+
+/* ---- Capabilities panel ---- */
 .nex-capabilities-details {
-  margin-top: var(--space-md);
+  margin-top: var(--space-xs);
 }
 
 .nex-capabilities-panel {
@@ -555,116 +718,41 @@
 .nex-capabilities-check {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-xxs);
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface);
+  gap: var(--space-1-5);
+  font-size: 12.5px;
+  color: var(--foreground);
   cursor: pointer;
 }
 
-/* ---- Local runtimes card (Stage 12) ---- */
-.nex-local-runtimes-card {
-  margin-top: var(--space-md);
+/* ---- Danger zone (Data management) ---- */
+.nex-danger-zone {
+  margin-top: var(--space-xs);
+  padding: var(--space-md);
+  border: 1px solid var(--color-error-outline);
+  background: var(--color-error-container);
+  border-radius: var(--radius-md);
 }
 
-.nex-local-runtime-list {
-  display: flex;
-  flex-direction: column;
-  margin: var(--space-xs) 0 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--border);
+.nex-danger-title {
+  margin: 0 0 var(--space-xxs);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--state-err);
 }
 
-.nex-local-runtime-row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-  padding: var(--space-sm) 0;
-  border-bottom: 1px solid var(--border);
+.nex-danger-text {
+  margin: 0 0 var(--space-sm);
+  max-width: 520px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
 }
 
-.nex-local-runtime-row:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
+.nex-danger-button {
+  color: var(--state-err);
 }
 
-.nex-local-runtime-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-}
-
-.nex-local-runtime-controls {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  flex-wrap: wrap;
-}
-
-.nex-local-runtime-controls .nex-input {
-  flex: 1 1 13.75rem;
-  min-width: 11.25rem;
-  height: var(--space-2xl);
-  min-height: var(--space-2xl);
-  padding: 0 var(--space-xs);
-  font-size: var(--type-size-body-small);
-}
-
-.nex-local-runtime-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  flex-wrap: wrap;
-}
-
-.nex-local-runtime-result {
-  margin: 0;
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-variant);
-  line-height: 1.4;
-}
-
-.nex-local-runtime-result.is-error {
-  color: var(--color-error);
-}
-
-/* ---- Stage 4: Scope selector & source provenance badges ---- */
-.nex-settings-scope-bar {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-  padding: var(--space-sm) var(--space-md);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--shape-small);
-  background: var(--color-surface-container-low);
-}
-
-.nex-settings-scope-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-}
-
-.nex-settings-label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-xs);
-  flex-wrap: wrap;
-}
-
-.nex-settings-inline-row {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-xs);
-  flex-wrap: wrap;
-}
-
+/* ---- Source provenance badges & blocked overrides ---- */
 .nex-setting-provenance {
   display: inline-flex;
   align-items: center;
@@ -674,28 +762,28 @@
 .nex-setting-source-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px var(--space-xs);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--shape-full);
-  background: var(--color-surface-container);
-  font-size: var(--type-size-label-small);
-  font-weight: var(--type-weight-medium);
-  color: var(--color-on-surface-variant);
-  line-height: var(--type-line-height-tight);
+  padding: 2px var(--space-1-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-2);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  line-height: 1.2;
 }
 
 .nex-setting-source-badge[data-source="project"] {
-  color: var(--color-on-surface);
-  border-color: var(--color-outline);
+  color: var(--foreground);
+  border-color: var(--input);
 }
 
 .nex-setting-source-badge[data-source="session"] {
-  color: var(--color-on-surface);
-  background: var(--color-surface-container-high);
+  color: var(--foreground);
+  background: var(--bg-elevated);
 }
 
 .nex-setting-source-blocked {
-  color: var(--color-error);
+  color: var(--state-err);
   border-color: var(--color-error-outline);
   background: var(--color-error-container);
 }
@@ -706,18 +794,54 @@
   gap: var(--space-xs);
   padding: var(--space-sm) var(--space-md);
   border: 1px solid var(--color-error-outline);
-  border-radius: var(--shape-small);
+  border-radius: var(--radius-md);
   background: var(--color-error-container);
 }
 
 .nex-settings-blocked-list {
   margin: 0;
   padding-left: var(--space-md);
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface);
+  font-size: 12px;
+  color: var(--foreground);
 }
 
-/* ---- Stage 9 (M18 / P26): User-added MCP servers & OAuth ---- */
+/* ---- MCP servers ---- */
+.nex-cli-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.nex-cli-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+  padding: var(--space-sm) 0;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.nex-cli-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.nex-cli-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+}
+
+.nex-cli-version {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+}
+
 .nex-mcp-badges {
   display: inline-flex;
   flex-wrap: wrap;
@@ -726,9 +850,9 @@
 }
 
 .nex-mcp-endpoint {
-  font-family: var(--type-family-mono, monospace);
-  font-size: var(--type-size-body-small);
-  color: var(--color-on-surface-variant);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted-foreground);
   word-break: break-all;
 }
 
@@ -738,27 +862,27 @@
   gap: var(--space-xxs);
   margin: var(--space-xs) 0 0;
   padding: var(--space-xs) var(--space-sm);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--shape-small);
-  background: var(--color-surface-container-low);
-  font-size: var(--type-size-body-small);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-1);
+  font-size: 12px;
 }
 
 .nex-mcp-form {
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
-  margin-top: var(--space-md);
+  margin-top: var(--space-sm);
   padding: var(--space-md);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--shape-large);
-  background: var(--color-surface-container-low);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-1);
 }
 
 .nex-mcp-textarea {
   min-height: 72px;
   resize: vertical;
-  font-family: var(--type-family-mono, monospace);
+  font-family: var(--font-mono);
 }
 
 .nex-mcp-oauth-fields {
@@ -766,13 +890,25 @@
   flex-direction: column;
   gap: var(--space-sm);
   padding-left: var(--space-md);
-  border-left: 1px solid var(--color-outline-variant);
+  border-left: 1px solid var(--border);
+}
+
+/* ---- Light theme surface clarity inside Settings modal ---- */
+:root[data-theme="light"] .nex-settings .nex-input,
+:root[data-theme="light"] .nex-settings select.nex-input {
+  background: var(--bg-elevated);
+  border-color: var(--input);
+}
+
+:root[data-theme="light"] .nex-optin-notice {
+  background: var(--bg-canvas);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .nex-mcp-form,
   .nex-mcp-tools-list,
-  .nex-siwc-btn {
+  .nex-siwc-btn,
+  .nex-settings-search-field {
     transition: none;
     animation: none;
   }

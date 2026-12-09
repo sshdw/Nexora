@@ -1175,4 +1175,29 @@ describe("App — Stage5 PR5A shell integration", () => {
       });
     }
   });
+
+  it("renders Settings inside a centered modal while keeping Dock, Tabs, and conversation mounted underneath", async () => {
+    render(<App />);
+    await screen.findByRole("textbox", { name: "Message" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(dialog).toHaveAttribute("data-size", "settings");
+    expect(within(dialog).getByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: "Back to conversations" })
+    ).toBeNull();
+
+    // Dock, ConversationTabs, and the active conversation remain mounted underneath (not hidden/unmounted).
+    expect(document.querySelector(".nex-sidebar")).not.toBeNull();
+    expect(document.querySelector(".nex-tabstrip")).not.toBeNull();
+    expect(document.querySelector(".nex-main-hidden")).toBeNull();
+
+    // Clicking the pinned top-right Close button dismisses the Settings modal.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    });
+  });
 });

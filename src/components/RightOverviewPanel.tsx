@@ -68,6 +68,7 @@ export interface RightOverviewPanelProps {
   selectedProvider?: string | null;
   selectedModel?: string | null;
   contextRevision?: string;
+  onContextCompacted?: () => void;
   onSendToAgent?: (prompt: string) => void;
   onOpenFullTasks?: () => void;
 }
@@ -109,6 +110,7 @@ export default function RightOverviewPanel({
   selectedProvider = null,
   selectedModel = null,
   contextRevision = "",
+  onContextCompacted,
   onSendToAgent,
   onOpenFullTasks,
 }: RightOverviewPanelProps) {
@@ -481,6 +483,7 @@ export default function RightOverviewPanel({
               selectedConnectionId={selectedProvider}
               selectedModel={selectedModel}
               revision={contextRevision}
+              onCompacted={onContextCompacted}
             />
           </div>
         )}

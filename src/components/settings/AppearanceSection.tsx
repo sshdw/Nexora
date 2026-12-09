@@ -33,42 +33,61 @@ export default function AppearanceSection({
       className="nex-settings-section"
       aria-labelledby="appearance-heading"
     >
-      <h3 id="appearance-heading" className="nex-settings-heading">
-        {t("settings.sectionAppearance")}
-      </h3>
-      <p className="nex-settings-hint">{t("settings.appearanceHint")}</p>
-      <div className="nex-settings-field">
-        <div className="nex-settings-label-row">
-          <span className="nex-settings-label" id="theme-label">
-            {t("settings.themeLabel")}
-          </span>
-          <SettingSourceBadge entry={resolvedEntries?.["appearance.theme"]} />
-        </div>
-        <SegmentedGroup
-          labelledBy="theme-label"
-          value={displayedTheme}
-          onChange={handleThemeChange}
-          options={[
-            { value: "dark", label: t("settings.themeDark") },
-            { value: "light", label: t("settings.themeLight") },
-          ]}
-        />
-        <p className="nex-settings-hint">{t("settings.themeProvisional")}</p>
+      <div className="nex-settings-section-head">
+        <h3 id="appearance-heading" className="nex-settings-heading">
+          {t("settings.sectionAppearance")}
+        </h3>
+        <p className="nex-settings-hint">{t("settings.appearanceHint")}</p>
       </div>
-      <div className="nex-settings-field">
-        <span className="nex-settings-label" id="language-label">
-          {t("settings.languageLabel")}
-        </span>
-        <SegmentedGroup
-          labelledBy="language-label"
-          value={locale}
-          onChange={onLocaleChange}
-          options={[
-            { value: "en", label: t("settings.langEn") },
-            { value: "ru", label: t("settings.langRu") },
-          ]}
-        />
-        <p className="nex-settings-hint">{t("settings.languageHint")}</p>
+      <div className="nex-settings-group">
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <div className="nex-settings-label-row">
+              <span className="nex-settings-row-title" id="theme-label">
+                {t("settings.themeLabel")}
+              </span>
+              <SettingSourceBadge
+                entry={resolvedEntries?.["appearance.theme"]}
+              />
+            </div>
+            <p className="nex-settings-row-desc">
+              {t("settings.themeProvisional")}
+            </p>
+          </div>
+          <div className="nex-settings-row-control">
+            <SegmentedGroup
+              labelledBy="theme-label"
+              value={displayedTheme}
+              onChange={handleThemeChange}
+              options={[
+                { value: "dark", label: t("settings.themeDark") },
+                { value: "light", label: t("settings.themeLight") },
+              ]}
+            />
+          </div>
+        </div>
+
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <span className="nex-settings-row-title" id="language-label">
+              {t("settings.languageLabel")}
+            </span>
+            <p className="nex-settings-row-desc">
+              {t("settings.languageHint")}
+            </p>
+          </div>
+          <div className="nex-settings-row-control">
+            <SegmentedGroup
+              labelledBy="language-label"
+              value={locale}
+              onChange={onLocaleChange}
+              options={[
+                { value: "en", label: t("settings.langEn") },
+                { value: "ru", label: t("settings.langRu") },
+              ]}
+            />
+          </div>
+        </div>
       </div>
     </section>
   );

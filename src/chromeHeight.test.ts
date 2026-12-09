@@ -66,13 +66,13 @@ function resolve(value: string | undefined): string | undefined {
 const CHROME_ROWS = [["tab strip", ".nex-tabstrip"]] as const;
 
 /**
- * The five un-migrated sheets that still own the legacy 52px row.
- * Each keeps its own selector so the pin names the surface, not just
- * the file — a file-level grep would pass if the wrong rule moved.
+ * The four un-migrated sheets that still own the legacy 52px row.
+ * Settings moved to the centered modal in Stage 13 UI-PR 6 (no full-page
+ * header bar). Each remaining sheet keeps its own selector so the pin names
+ * the surface, not just the file.
  */
 const LEGACY_ROWS = [
   ["src/styles/activityHealth.css", ".nex-activity-header"],
-  ["src/styles/settings.css", ".nex-settings-header"],
   ["src/styles/prompts.css", ".nex-prompt-library-header"],
   ["src/styles/versionControl.css", ".nex-vcs-header"],
   ["src/styles.css", ".nex-main-header"],

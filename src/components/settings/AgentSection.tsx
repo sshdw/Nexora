@@ -63,69 +63,89 @@ export default function AgentSection({
 
   return (
     <section className="nex-settings-section" aria-labelledby="agent-heading">
-      <h3 id="agent-heading" className="nex-settings-heading">
-        {t("settings.sectionAgent")}
-      </h3>
-      <p className="nex-settings-hint">{t("settings.agentHint")}</p>
-      <div className="nex-settings-label-row">
-        <span className="nex-settings-label">{t("access.label")}</span>
-        <SettingSourceBadge
-          entry={resolvedEntries?.["agent.access_profile"]}
-        />
-      </div>
-      <AccessProfileControl store={accessStore} showLabel={false} />
-      <div className="nex-settings-field">
-        <div className="nex-settings-label-row">
-          <span className="nex-settings-label" id="autonomy-label">
-            {t("settings.autonomyLabel")}
-          </span>
-          <SettingSourceBadge entry={resolvedEntries?.["agent.autonomy"]} />
-        </div>
-        <SegmentedGroup
-          labelledBy="autonomy-label"
-          value={effectiveAutonomy ?? autonomy.mode}
-          onChange={(mode) => void onAutonomyChange(mode)}
-          options={AUTONOMY_MODES.map((mode) => ({
-            value: mode,
-            label: t(AUTONOMY_LABELS[mode]),
-          }))}
-        />
-        <p className="nex-settings-hint">{t("settings.autonomyHint")}</p>
-        {autonomy.error && (
-          <p className="nex-settings-error nex-fade-in" role="alert">
-            {autonomy.error}
-          </p>
-        )}
+      <div className="nex-settings-section-head">
+        <h3 id="agent-heading" className="nex-settings-heading">
+          {t("settings.sectionAgent")}
+        </h3>
+        <p className="nex-settings-hint">{t("settings.agentHint")}</p>
       </div>
 
-      <div className="nex-settings-field">
-        <div className="nex-settings-label-row">
-          <label className="nex-settings-label" htmlFor="spend-limit">
-            {t("settings.spendLabel")}
-          </label>
-          <SettingSourceBadge
-            entry={resolvedEntries?.["agent.spend_limit_micro_usd"]}
-          />
+      <div className="nex-settings-group">
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <div className="nex-settings-label-row">
+              <span className="nex-settings-row-title">{t("access.label")}</span>
+              <SettingSourceBadge
+                entry={resolvedEntries?.["agent.access_profile"]}
+              />
+            </div>
+          </div>
+          <div className="nex-settings-row-control">
+            <AccessProfileControl store={accessStore} showLabel={false} />
+          </div>
         </div>
-        <input
-          id="spend-limit"
-          className="nex-input"
-          type="text"
-          value={spendValue}
-          placeholder={t("settings.spendPh")}
-          onChange={(event) => onSpendDraftChange(event.target.value)}
-          onBlur={onSpendCommit}
-          onKeyDown={(event) => {
-            // shortcut:settings.spend-commit.
-            if (event.key === "Enter") onSpendCommit();
-          }}
-        />
-        <p className="nex-settings-hint">{t("settings.spendHint")}</p>
-        {spendLimit.error && (
-          <p className="nex-settings-error nex-fade-in" role="alert">
-            {spendLimit.error.message}
-          </p>
-        )}
+
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <div className="nex-settings-label-row">
+              <span className="nex-settings-row-title" id="autonomy-label">
+                {t("settings.autonomyLabel")}
+              </span>
+              <SettingSourceBadge entry={resolvedEntries?.["agent.autonomy"]} />
+            </div>
+            <p className="nex-settings-row-desc">{t("settings.autonomyHint")}</p>
+            {autonomy.error && (
+              <p className="nex-settings-error nex-fade-in" role="alert">
+                {autonomy.error}
+              </p>
+            )}
+          </div>
+          <div className="nex-settings-row-control">
+            <SegmentedGroup
+              labelledBy="autonomy-label"
+              value={effectiveAutonomy ?? autonomy.mode}
+              onChange={(mode) => void onAutonomyChange(mode)}
+              options={AUTONOMY_MODES.map((mode) => ({
+                value: mode,
+                label: t(AUTONOMY_LABELS[mode]),
+              }))}
+            />
+          </div>
+        </div>
+
+        <div className="nex-settings-row">
+          <div className="nex-settings-row-info">
+            <div className="nex-settings-label-row">
+              <label className="nex-settings-row-title" htmlFor="spend-limit">
+                {t("settings.spendLabel")}
+              </label>
+              <SettingSourceBadge
+                entry={resolvedEntries?.["agent.spend_limit_micro_usd"]}
+              />
+            </div>
+            <p className="nex-settings-row-desc">{t("settings.spendHint")}</p>
+            {spendLimit.error && (
+              <p className="nex-settings-error nex-fade-in" role="alert">
+                {spendLimit.error.message}
+              </p>
+            )}
+          </div>
+          <div className="nex-settings-row-control">
+            <input
+              id="spend-limit"
+              className="nex-input nex-settings-num-lg"
+              type="text"
+              value={spendValue}
+              placeholder={t("settings.spendPh")}
+              onChange={(event) => onSpendDraftChange(event.target.value)}
+              onBlur={onSpendCommit}
+              onKeyDown={(event) => {
+                // shortcut:settings.spend-commit.
+                if (event.key === "Enter") onSpendCommit();
+              }}
+            />
+          </div>
+        </div>
       </div>
     </section>
   );

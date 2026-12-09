@@ -745,60 +745,14 @@
   outline: none;
 }
 
-/* Context-window popover (Stage 13 #8 / #13): compact summary anchored cleanly
-   above its trigger without duplicating Session/Model metadata. */
-.nex-composer-context-menu {
-  width: min(320px, calc(100vw - 32px));
-  max-width: min(320px, calc(100vw - 32px));
-  max-height: min(460px, calc(100vh - 2 * var(--space-2xl)));
-  padding: var(--space-xs);
-  gap: var(--space-xxs);
-  border-radius: var(--radius-lg);
-  background: var(--popover);
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-
-.nex-composer-context-usage {
-  margin: 0;
-  font-size: var(--type-size-label-large);
-  color: var(--foreground);
-  font-variant-numeric: tabular-nums;
-}
-
-.nex-composer-context-usage.is-empty {
-  font-size: var(--type-size-body-small);
-  color: var(--muted-foreground);
-}
-
-.nex-composer-context-subheader {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.nex-composer-context-percent {
-  font-size: var(--type-size-body-small);
-  font-weight: var(--type-weight-semibold);
-  color: var(--foreground);
-  white-space: nowrap;
-}
-
-.nex-composer-context-tokens {
-  font-family: var(--font-mono);
-  font-size: var(--type-size-label-small);
-  color: var(--muted-foreground);
-  white-space: nowrap;
-}
-
-/* The ring's ink lives in the icon layer: the track is the boundary token
-   (`--muted-foreground`, ≥5.6:1 on the card in every theme) and the value
-   arc is `currentColor`. The trigger therefore owns only the DATA colour;
-   hover feedback is the ghost button's own background wash. */
+/* Context-window ring trigger (Stage 13 UI-PR 6): hover tooltip + click
+   toggles the Right Overview Panel -> Context tab. */
 .nex-composer-context-trigger {
   color: var(--foreground);
+}
+
+.nex-composer-context-trigger.is-active {
+  background: var(--muted);
 }
 
 /* Model list (R6-02): a real listbox, not the segmented primitive. Rows
@@ -935,8 +889,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
 }
 
 .nex-composer-send-icon {
@@ -1252,18 +1206,49 @@
   text-align: left;
 }
 
-.nex-composer-strip-status {
+/* Compact dismissible compaction toast/pill (Stage 13 UI-PR 6): auto-dismisses
+   after 4s or immediately on the next message/run. */
+.nex-composer-status-pill {
   flex-shrink: 0;
-  width: 100%;
-  max-width: 760px;
-  margin: 0 auto;
-  padding: var(--space-xs) var(--space-sm);
-  font-size: var(--type-size-body-small);
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--space-xs);
+  width: fit-content;
+  max-width: min(760px, calc(100% - 2 * var(--space-md)));
+  margin: var(--space-xxs) auto;
+  padding: var(--space-xxs) var(--space-xxs) var(--space-xxs) var(--space-sm);
+  font-size: var(--type-size-label-medium);
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-full);
+  box-shadow: var(--surface-top-highlight);
+}
+
+.nex-composer-status-pill-text {
+  min-width: 0;
+}
+
+.nex-composer-status-pill-close {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: var(--radius-full);
+  color: var(--text-3);
+}
+
+.nex-composer-status-pill-close:hover {
   color: var(--foreground);
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  text-align: left;
+}
+
+.nex-composer-status-pill-close svg {
+  width: 12px;
+  height: 12px;
 }
 /* ============================================================
    Autonomy as a compact popover (D-03 / O-12)
@@ -1457,53 +1442,116 @@
   color: var(--text-3);
 }
 
-/* ---- Stage 5 PR 5B: Plan toggle + / and @ triggers (shadcn tokens only) ---- */
+/* ---- Plan active chip + compact skill chips (Stage 13 UI-PR 6) ---- */
 
-.nex-composer-plan-banner {
+.nex-composer-prompt-row {
   display: flex;
   align-items: center;
-  gap: var(--space-xs);
-  padding-block: var(--space-xxs);
-  padding-inline: 0;
-  color: var(--muted-foreground);
-  font-size: var(--type-size-label-small);
-  line-height: var(--type-line-height-normal);
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  min-width: 0;
+  padding-block: 0 var(--space-xxs);
 }
 
-.nex-composer-plan-banner svg {
-  flex: none;
-  color: var(--foreground);
-}
-
-.nex-composer-plan-toggle {
+.nex-composer-plan-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-xxs);
-  height: 28px;
-  padding: 0 var(--space-sm);
-  border-radius: var(--radius-4xl);
-  border: 1px solid transparent;
-  color: var(--muted-foreground);
-  font-size: var(--type-size-body-small);
+  height: 26px;
+  min-height: 26px;
+  padding: 0 var(--space-xxs) 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  color: var(--foreground);
+  font-size: var(--type-size-label-medium);
   font-weight: var(--type-weight-medium);
+  line-height: 1;
+}
+
+.nex-composer-plan-chip-content {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
+}
+
+.nex-composer-plan-chip-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--foreground);
+}
+
+.nex-composer-plan-chip-label {
+  white-space: nowrap;
+}
+
+.nex-composer-plan-chip .nex-chip-remove,
+.nex-composer-attachments .nex-chip.nex-composer-compact-chip .nex-chip-remove {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  color: var(--muted-foreground);
+}
+
+.nex-composer-plan-chip .nex-chip-remove svg,
+.nex-composer-attachments
+  .nex-chip.nex-composer-compact-chip
+  .nex-chip-remove
+  svg {
+  width: 12px;
+  height: 12px;
+}
+
+.nex-composer-attachments .nex-chip.nex-composer-compact-chip {
+  height: 26px;
+  min-height: 26px;
+  gap: var(--space-xxs);
+  padding: 0 var(--space-xxs) 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  font-size: var(--type-size-label-medium);
+  line-height: 1;
+}
+
+.nex-composer-attachments .nex-chip.nex-composer-compact-chip code {
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-medium);
+  line-height: 1;
+}
+
+.nex-prompt-info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
   transition:
-    background-color var(--nex-sys-motion-duration-fast)
-      var(--nex-sys-motion-easing-standard),
     color var(--nex-sys-motion-duration-fast)
       var(--nex-sys-motion-easing-standard),
-    border-color var(--nex-sys-motion-duration-fast)
+    background-color var(--nex-sys-motion-duration-fast)
       var(--nex-sys-motion-easing-standard);
 }
 
-.nex-composer-plan-toggle:hover:not(:disabled) {
-  background: var(--secondary);
+.nex-prompt-info-btn:hover,
+.nex-prompt-info-btn:focus-visible {
   color: var(--foreground);
+  background: var(--muted);
 }
 
-.nex-composer-plan-toggle.is-active {
-  background: var(--secondary);
-  border-color: var(--border);
-  color: var(--foreground);
+.nex-prompt-info-btn:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--background),
+    0 0 0 4px var(--ring);
 }
 
 .nex-composer-plus-anchor {
@@ -1519,8 +1567,9 @@
 }
 
 .nex-composer-plus-menu {
-  width: 210px;
-  max-width: calc(100vw - var(--space-lg));
+  width: max-content;
+  min-width: 280px;
+  max-width: min(320px, calc(100vw - var(--space-lg)));
   overflow-y: auto;
   padding: var(--space-1-5);
   gap: var(--space-xxs);
@@ -1552,6 +1601,21 @@
   white-space: nowrap;
   color: var(--foreground);
   font-size: var(--type-size-body-small);
+}
+
+.nex-composer-plus-hint {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-small);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.nex-composer-plus-check {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--tick);
 }
 
 /* Stage 13 #6 / #18: `/` and `@` menus span 100% of `.nex-composer-shell`
@@ -1925,22 +1989,14 @@
   justify-content: flex-end;
 }
 
-.nex-composer-context {
-  min-width: 0;
-}
-
 .nex-prompt-chip-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: start;
-}
-
-.nex-prompt-inline-note {
-  margin: 0 var(--space-md) var(--space-xs);
-  color: var(--muted-foreground);
-  font-size: var(--type-size-label-small);
+  color: var(--foreground);
+  cursor: pointer;
 }
 
 .nex-prompt-sheet {

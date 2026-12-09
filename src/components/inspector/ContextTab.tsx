@@ -14,7 +14,7 @@ import {
 import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
 import ContextPanel from "../ContextPanel";
-import { formatCompactTokens } from "../ContextRing";
+import { formatCompactTokens, formatUsagePercent } from "../ContextRing";
 import LoadingIndicator from "../LoadingIndicator";
 import { GaugeIcon } from "../icons";
 import PanelEmptyState from "./PanelEmptyState";
@@ -194,7 +194,7 @@ export default function ContextTab({
         <div className="nex-context-inspector-summary">
           <span className="nex-context-inspector-headline">
             {known && stats !== null && resolvedWindow !== null
-              ? `${formatCompactTokens(stats.total_tokens)} / ${formatCompactTokens(resolvedWindow)} (${Math.round(stats.usage_percent)}%)`
+              ? `${formatCompactTokens(stats.total_tokens)} / ${formatCompactTokens(resolvedWindow)} (${formatUsagePercent(stats.usage_percent)}%)`
               : stats?.has_token_data
                 ? `${formatCompactTokens(stats.total_tokens)} / ${t("ctx.windowUnknown")}`
                 : t("ctx.noTokenData")}

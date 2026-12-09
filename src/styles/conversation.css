@@ -1769,6 +1769,25 @@
   color: var(--color-on-surface-variant);
 }
 
+.nex-agent-subagent-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.nex-agent-subagent-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.nex-agent-subagent-step-note {
+  font-size: var(--type-size-label-medium);
+  color: var(--muted-foreground);
+}
+
 .nex-agent-step-args {
   margin: 0;
   padding: var(--space-xs) var(--space-sm);

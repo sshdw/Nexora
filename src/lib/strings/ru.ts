@@ -58,6 +58,7 @@ export const ru: Record<StringKey, string> = {
 
   "common.backToConversations": "К разговорам",
   "common.close": "Закрыть",
+  "common.dismiss": "Скрыть",
   "common.cancel": "Отмена",
   "common.undo": "Отменить",
   "common.retry": "Повторить",
@@ -252,6 +253,9 @@ export const ru: Record<StringKey, string> = {
   "conv.contextAria": "Контекстное окно: использовано {percent}%",
   "conv.contextAriaNa": "Контекстное окно: н/д",
   "conv.contextAriaUnknown": "Контекстное окно: Неизвестно",
+  "conv.contextTooltip": "Контекст · {used} / {limit} ({percent}%)",
+  "conv.contextTooltipUnknown": "Контекст · {used} / Неизвестно",
+  "conv.contextTooltipNa": "Контекст · Нет данных о токенах",
   "conv.hintSend": "Enter — отправить · Shift+Enter — новая строка",
   "conv.hintSetup":
     "Чтобы отправлять сообщения, выберите провайдера и модель в настройках.",
@@ -294,10 +298,12 @@ export const ru: Record<StringKey, string> = {
     "Выбранная модель не передаёт нативные размышления.",
   "conv.planLabel": "План",
   "conv.planToggleAria": "Режим плана",
+  "conv.planDisableAria": "Выключить режим плана",
   "conv.planToggleTitle":
     "Режим плана — наметить шаги до правок (только Агент)",
   "conv.planActiveHint":
     "Режим плана активен — планирование без выполнения правок",
+  "conv.plusMenuPlanHint": "Shift+Tab · /plan",
   "conv.plusMenuAria": "Добавить",
   "conv.plusMenuTitle": "Прикрепить файлы, команды или контекст",
   "conv.plusMenuHeader": "Добавить контекст",
@@ -517,6 +523,10 @@ export const ru: Record<StringKey, string> = {
   "agent.subagentNoSteps": "Шаги субагента пока не записаны.",
   "agent.subagentResultHeading": "Итог",
   "agent.subagentErrorHeading": "Ошибка",
+  "agent.subagentRawSummary":
+    "Подробности о субагентах показаны в блоке «Субагенты» ниже.",
+  "agent.showRawOutput": "Показать сырой вывод",
+  "agent.hideRawOutput": "Скрыть сырой вывод",
 
   "ctx.group": "Контекст разговора",
   "ctx.loadingFiles": "Загрузка изменённых файлов",
@@ -606,7 +616,7 @@ export const ru: Record<StringKey, string> = {
   "settings.themeDark": "Тёмная",
   "settings.themeLight": "Светлая",
   "settings.themeProvisional":
-    "Светлая тема предварительная — финальная палитра ещё открыта.",
+    "Переключение между монохромной тёмной и светлой палитрами.",
   "settings.languageLabel": "Язык",
   "settings.languageHint":
     "Язык интерфейса этого устройства. Применяется сразу и сохраняется между сессиями.",

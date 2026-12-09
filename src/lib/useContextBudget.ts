@@ -47,18 +47,39 @@ export const CONTEXT_BUDGET_STEP = 8_000;
 /** Used when nothing is stored (or storage is unavailable). */
 export const CONTEXT_BUDGET_DEFAULT = 128_000;
 
+/** Compute valid slider bounds (`min < max`) for a given model context limit. */
+export function contextBudgetBounds(
+  maxBudget: number = CONTEXT_BUDGET_MAX
+): { min: number; max: number; step: number } {
+  const max =
+    Number.isFinite(maxBudget) && maxBudget > 0
+      ? Math.min(CONTEXT_BUDGET_MAX, Math.floor(maxBudget))
+      : CONTEXT_BUDGET_MAX;
+  if (max > CONTEXT_BUDGET_MIN) {
+    return { min: CONTEXT_BUDGET_MIN, max, step: CONTEXT_BUDGET_STEP };
+  }
+  const min = Math.max(0, Math.floor(max / 2));
+  const step = Math.max(
+    1,
+    Math.min(CONTEXT_BUDGET_STEP, Math.floor((max - min) / 4))
+  );
+  return { min, max, step };
+}
+
 /** Clamp any number into the slider's own range, and snap it to a step. */
-export function clampContextBudget(value: number): number {
-  if (!Number.isFinite(value)) return CONTEXT_BUDGET_DEFAULT;
-  const clamped = Math.min(
-    CONTEXT_BUDGET_MAX,
-    Math.max(CONTEXT_BUDGET_MIN, value)
-  );
-  const steps = Math.round(
-    (clamped - CONTEXT_BUDGET_MIN) / CONTEXT_BUDGET_STEP
-  );
-  const snapped = CONTEXT_BUDGET_MIN + steps * CONTEXT_BUDGET_STEP;
-  return Math.min(CONTEXT_BUDGET_MAX, Math.max(CONTEXT_BUDGET_MIN, snapped));
+export function clampContextBudget(
+  value: number,
+  maxBudget: number = CONTEXT_BUDGET_MAX
+): number {
+  const { min: lower, max: upper, step } = contextBudgetBounds(maxBudget);
+  if (!Number.isFinite(value)) {
+    return Math.min(upper, Math.max(lower, CONTEXT_BUDGET_DEFAULT));
+  }
+  const clamped = Math.min(upper, Math.max(lower, value));
+  if (clamped === upper) return upper;
+  const steps = Math.round((clamped - lower) / step);
+  const snapped = lower + steps * step;
+  return Math.min(upper, Math.max(lower, snapped));
 }
 
 /** Parse a stored value; `null` for anything unusable. */
@@ -100,10 +121,10 @@ export interface ContextBudgetStore {
   /** Current budget in tokens (always inside [MIN, MAX]). */
   budget: number;
   /** Live update from the slider thumb — renders immediately. */
-  setBudget: (value: number) => void;
+  setBudget: (value: number, maxBudget?: number) => void;
   /** Thumb released / value committed — persists. Split from
    *  `setBudget` so dragging does not write on every pixel. */
-  commitBudget: (value: number) => void;
+  commitBudget: (value: number, maxBudget?: number) => void;
   /** Last persist failure, cleared on the next commit. */
   error: string | null;
 }
@@ -123,12 +144,12 @@ export function useContextBudget(): ContextBudgetStore {
     setBudgetState(readContextBudget());
   }, []);
 
-  const setBudget = useCallback((value: number) => {
-    setBudgetState(clampContextBudget(value));
+  const setBudget = useCallback((value: number, maxBudget?: number) => {
+    setBudgetState(clampContextBudget(value, maxBudget));
   }, []);
 
-  const commitBudget = useCallback((value: number) => {
-    const next = clampContextBudget(value);
+  const commitBudget = useCallback((value: number, maxBudget?: number) => {
+    const next = clampContextBudget(value, maxBudget);
     setBudgetState(next);
     setError(null);
     try {

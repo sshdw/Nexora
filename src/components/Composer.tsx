@@ -69,7 +69,6 @@ import {
   openExternalUrl,
   type Attachment,
   type AutonomyMode,
-  type CompactionResult,
   type ConnectionModelCapabilities,
 } from "../lib/tauri";
 import type { AutonomyStore } from "../lib/useAutonomy";
@@ -96,12 +95,14 @@ import {
   BookIcon,
   BranchIcon,
   ChatGptMarkIcon,
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
   CodeIcon,
   FileTextIcon,
   FolderIcon,
+  InfoIcon,
   PaperclipIcon,
   PlusIcon,
   SearchIcon,
@@ -192,8 +193,10 @@ export interface ComposerProps {
   onCompactContext?: () => void;
   /** True while manual `/compact` is in flight. */
   compactBusy?: boolean;
-  /** Notified when `ContextRing` completes a manual compaction. */
-  onCompacted?: (result: CompactionResult) => void;
+  /** Toggle/open Right Overview Panel directly on the Context tab. */
+  onToggleContext?: () => void;
+  /** Whether the Right Overview Panel is currently open on the Context tab. */
+  contextOpen?: boolean;
   promptContext?: ComposerContextState;
   onReview?: (view: PromptContextView) => Promise<boolean>;
   onUndo?: () => void;
@@ -307,7 +310,8 @@ export default function Composer({
   autoFocusField = false,
   onCompactContext,
   compactBusy = false,
-  onCompacted,
+  onToggleContext,
+  contextOpen = false,
   promptContext,
   onReview,
   onUndo,
@@ -1195,32 +1199,112 @@ export default function Composer({
             </ul>
           )}
 
-          {promptContext?.active && (
-            <div className="nex-composer-context">
-              <ul className="nex-composer-attachments" aria-label={t("prompt.included")}>
-                {promptContext.selected.map((skill) => (
-                  <li className="nex-chip" key={skill.reference.source_id}>
-                    <button type="button" className="nex-prompt-chip-name" disabled={busy}
-                      onClick={() => promptContext.setSheet({ kind: "skill", skill })}>
-                      <code>/{skill.name}</code>
-                    </button>
-                    <IconButton size="sm" className="nex-chip-remove" disabled={busy}
-                      label={t("prompt.remove", { name: skill.name })}
-                      onClick={() => promptContext.removeSkill(skill)}><CloseIcon /></IconButton>
-                  </li>
-                ))}
-                {promptContext.contexts.map((context) => (
-                  <li className="nex-chip" key={context.reference.revision}>
-                    <span className="nex-chip-name" title={context.label}>
-                      <code>@{context.reference.selector.kind} {context.label}</code>
+          {(effectivePlan || promptContext?.active) && (
+            <div className="nex-composer-prompt-row">
+              {effectivePlan && (
+                <span
+                  className="nex-composer-plan-chip"
+                  role="status"
+                  data-state="on"
+                >
+                  <Tooltip
+                    label={t("conv.planActiveHint")}
+                    side="top"
+                    align="start"
+                  >
+                    <span className="nex-composer-plan-chip-content">
+                      <TaskIcon
+                        size={16}
+                        className="nex-composer-plan-chip-icon"
+                      />
+                      <span className="nex-composer-plan-chip-label">
+                        {t("conv.planLabel")}
+                      </span>
                     </span>
-                    <IconButton size="sm" className="nex-chip-remove" disabled={busy}
-                      label={t("prompt.remove", { name: context.label })}
-                      onClick={() => promptContext.removeContext(context)}><CloseIcon /></IconButton>
-                  </li>
-                ))}
-              </ul>
-              {agentMode && !sheet && <p className="nex-prompt-inline-note">{t("prompt.noShell")}</p>}
+                  </Tooltip>
+                  <IconButton
+                    size="sm"
+                    tooltipSide="top"
+                    className="nex-chip-remove"
+                    disabled={busy}
+                    label={t("conv.planDisableAria")}
+                    onClick={() => setPlanEnabled(false)}
+                  >
+                    <CloseIcon size={16} />
+                  </IconButton>
+                </span>
+              )}
+              {promptContext?.active && (
+                <>
+                  <ul
+                    className="nex-composer-attachments"
+                    aria-label={t("prompt.included")}
+                  >
+                    {promptContext.selected.map((skill) => (
+                      <li
+                        className="nex-chip nex-composer-compact-chip"
+                        key={skill.reference.source_id}
+                      >
+                        <button
+                          type="button"
+                          className="nex-prompt-chip-name"
+                          disabled={busy}
+                          onClick={() =>
+                            promptContext.setSheet({ kind: "skill", skill })
+                          }
+                        >
+                          <code>/{skill.name}</code>
+                        </button>
+                        <IconButton
+                          size="sm"
+                          className="nex-chip-remove"
+                          disabled={busy}
+                          label={t("prompt.remove", { name: skill.name })}
+                          onClick={() => promptContext.removeSkill(skill)}
+                        >
+                          <CloseIcon size={16} />
+                        </IconButton>
+                      </li>
+                    ))}
+                    {promptContext.contexts.map((context) => (
+                      <li
+                        className="nex-chip nex-composer-compact-chip"
+                        key={context.reference.revision}
+                      >
+                        <span className="nex-chip-name" title={context.label}>
+                          <code>
+                            @{context.reference.selector.kind} {context.label}
+                          </code>
+                        </span>
+                        <IconButton
+                          size="sm"
+                          className="nex-chip-remove"
+                          disabled={busy}
+                          label={t("prompt.remove", { name: context.label })}
+                          onClick={() => promptContext.removeContext(context)}
+                        >
+                          <CloseIcon size={16} />
+                        </IconButton>
+                      </li>
+                    ))}
+                  </ul>
+                  {agentMode && !sheet && (
+                    <Tooltip
+                      label={t("prompt.noShell")}
+                      side="top"
+                      align="start"
+                    >
+                      <button
+                        type="button"
+                        className="nex-prompt-info-btn"
+                        aria-label={t("prompt.noShell")}
+                      >
+                        <InfoIcon size={16} />
+                      </button>
+                    </Tooltip>
+                  )}
+                </>
+              )}
             </div>
           )}
 
@@ -1355,6 +1439,19 @@ export default function Composer({
                     }
                   }
                 }
+                if (
+                  event.key === "Tab" &&
+                  event.shiftKey &&
+                  !event.ctrlKey &&
+                  !event.altKey &&
+                  !event.metaKey &&
+                  agentMode &&
+                  !busy
+                ) {
+                  event.preventDefault();
+                  togglePlanMode();
+                  return;
+                }
                 // shortcut:composer.send (Shift+Enter = shortcut:composer.newline).
                 // Stage 13 (#19): during a live run, non-empty Enter steers via
                 // onClarifyNow (matching the ■ <-> ↑ button morph), while
@@ -1381,13 +1478,6 @@ export default function Composer({
               }}
             />
           </div>
-
-          {effectivePlan && (
-            <div className="nex-composer-plan-banner" role="status">
-              <TaskIcon />
-              <span>{t("conv.planActiveHint")}</span>
-            </div>
-          )}
 
           <div className="nex-composer-bar">
             {/* "+" consolidated action menu (available in both Chat and Agent
@@ -1492,32 +1582,42 @@ export default function Composer({
                         {t("conv.plusMenuMentions")}
                       </span>
                     </button>
+                    {agentMode && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={effectivePlan}
+                        className="nex-composer-trigger-option"
+                        disabled={busy}
+                        onClick={() => {
+                          togglePlanMode();
+                          setPlusOpen(false);
+                          fieldRef.current?.focus();
+                        }}
+                      >
+                        <span className="nex-composer-trigger-icon">
+                          <TaskIcon size={16} />
+                        </span>
+                        <span className="nex-composer-plus-label">
+                          {t("conv.planToggleAria")}
+                        </span>
+                        <span className="nex-composer-plus-hint">
+                          {t("conv.plusMenuPlanHint")}
+                        </span>
+                        {effectivePlan && (
+                          <span
+                            className="nex-composer-plus-check"
+                            aria-hidden="true"
+                          >
+                            <CheckIcon size={16} />
+                          </span>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </PopoverContent>
               </Popover>
             </div>
-
-            {agentMode && (
-              <Tooltip label={t("conv.planToggleTitle")} side="top" align="start">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className={
-                    "nex-composer-plan-toggle" +
-                    (effectivePlan ? " is-active" : "")
-                  }
-                  aria-pressed={effectivePlan}
-                  aria-label={t("conv.planToggleAria")}
-                  data-state={effectivePlan ? "on" : "off"}
-                  disabled={busy}
-                  onClick={togglePlanMode}
-                >
-                  <TaskIcon />
-                  <span>{t("conv.planLabel")}</span>
-                </Button>
-              </Tooltip>
-            )}
 
             <span className="nex-composer-bar-spacer" />
 
@@ -1613,7 +1713,8 @@ export default function Composer({
                   revision={contextRevision}
                   selectedConnectionId={selectedConnectionId}
                   selectedModel={selectedModel}
-                  onCompacted={onCompacted}
+                  onToggleContext={onToggleContext}
+                  contextOpen={contextOpen}
                 />
               )}
 
@@ -1697,7 +1798,7 @@ export default function Composer({
                     data-icon="stop"
                     data-visible={showStop ? "true" : "false"}
                   >
-                    <StopIcon size={16} />
+                    <StopIcon size={16} className="size-2.5" />
                   </span>
                   <span
                     className={
@@ -1706,7 +1807,11 @@ export default function Composer({
                     data-icon="send"
                     data-visible={!showStop ? "true" : "false"}
                   >
-                    <ArrowUpIcon size={20} className="size-5" />
+                    <ArrowUpIcon
+                      size={16}
+                      strokeWidth={2}
+                      className="size-4"
+                    />
                   </span>
                 </span>
               </Button>
