@@ -22,7 +22,6 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-surface-1);
-  border-inline-end: 1px solid var(--border);
   overflow: hidden;
   user-select: none;
 }
@@ -42,9 +41,12 @@
 /* Narrow (< 1180px) expanded overlay drawer: GPU transform + opacity only */
 .nex-sidebar.is-overlay {
   position: fixed;
-  inset-block: 0;
-  inset-inline-start: 0;
+  inset-block: var(--shell-frame);
+  inset-inline-start: var(--shell-frame);
+  height: auto;
   z-index: var(--nex-sys-z-popover);
+  border: 1px solid var(--border);
+  border-radius: var(--workspace-radius);
   box-shadow: var(--nex-sys-elevation-level1);
   transform-origin: left center;
   opacity: 1;

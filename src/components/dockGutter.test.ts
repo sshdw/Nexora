@@ -69,6 +69,7 @@ const stageSheet = code("src/styles/conversation.css");
 const composerSheet = code("src/styles/composer.css");
 const shellSheet = code("src/styles.css");
 const dockPanelsSheet = code("src/styles/dockPanels.css");
+const overviewPanelSheet = code("src/styles/overviewPanel.css");
 const viewSource = readRepoFile("src/components/ConversationView.tsx");
 
 function divDepthAt(index: number): number {
@@ -120,6 +121,61 @@ describe("unified collapsible left sidebar tokens & flex shell (CFS-3)", () => {
     expect(declaration(stage, "padding-inline")).toBeUndefined();
     expect(stageSheet).not.toMatch(/--dock-width/);
     expect(composerSheet).not.toMatch(/--dock-width/);
+  });
+
+  it("frames the inset .nex-workspace screen with 8px frame/gap and 12px radius (#34)", () => {
+    expect(resolve("var(--shell-frame)")).toBe("8px");
+    expect(resolve("var(--shell-gap)")).toBe("8px");
+    expect(resolve("var(--workspace-radius)")).toBe("12px");
+
+    const app = ruleBody(shellSheet, ".nex-app");
+    expect(declaration(app, "background")).toBe("var(--bg-surface-1)");
+    expect(declaration(app, "padding")).toBe(
+      "var(--shell-frame) var(--shell-frame) var(--shell-frame) 0"
+    );
+    expect(declaration(app, "gap")).toBe("var(--shell-gap)");
+
+    const workspace = ruleBody(shellSheet, ".nex-workspace");
+    expect(declaration(workspace, "position")).toBe("relative");
+    expect(declaration(workspace, "background")).toBe("var(--bg-canvas)");
+    expect(declaration(workspace, "border")).toBe("1px solid var(--border)");
+    expect(declaration(workspace, "border-radius")).toBe(
+      "var(--workspace-radius)"
+    );
+    expect(declaration(workspace, "overflow")).toBe("hidden");
+    // Must never re-anchor fixed children or portaled popovers.
+    expect(declaration(workspace, "transform")).toBeUndefined();
+    expect(declaration(workspace, "filter")).toBeUndefined();
+    expect(declaration(workspace, "contain")).toBeUndefined();
+    expect(declaration(workspace, "perspective")).toBeUndefined();
+
+    // Docked sidebar drops border-inline-end; overlay keeps frame-aligned border & radius.
+    const sidebar = ruleBody(dockPanelsSheet, ".nex-sidebar");
+    expect(declaration(sidebar, "border-inline-end")).toBeUndefined();
+    const sidebarOverlay = ruleBody(dockPanelsSheet, ".nex-sidebar.is-overlay");
+    expect(declaration(sidebarOverlay, "position")).toBe("fixed");
+    expect(declaration(sidebarOverlay, "inset-block")).toBe(
+      "var(--shell-frame)"
+    );
+    expect(declaration(sidebarOverlay, "inset-inline-start")).toBe(
+      "var(--shell-frame)"
+    );
+    expect(declaration(sidebarOverlay, "border")).toBe(
+      "1px solid var(--border)"
+    );
+    expect(declaration(sidebarOverlay, "border-radius")).toBe(
+      "var(--workspace-radius)"
+    );
+
+    // Inspector overlay is absolute inside .nex-workspace, below the 40px tab strip.
+    const inspectorOverlay = ruleBody(
+      overviewPanelSheet,
+      ".nex-inspector.is-overlay"
+    );
+    expect(declaration(inspectorOverlay, "position")).toBe("absolute");
+    expect(declaration(inspectorOverlay, "top")).toBe("var(--chrome-height)");
+    expect(declaration(inspectorOverlay, "inset-inline-end")).toBe("0");
+    expect(declaration(inspectorOverlay, "bottom")).toBe("0");
   });
 });
 

@@ -201,6 +201,9 @@
   --space-2xl: 32px;
 
   /* Shell & layout dimensions */
+  --shell-frame: var(--space-xs);
+  --shell-gap: var(--space-xs);
+  --workspace-radius: var(--radius-lg);
   --chrome-height: 40px;
   --pane-header-height: 32px;
   --dock-width: 52px;
