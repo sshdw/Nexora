@@ -2,7 +2,8 @@
    Unified Collapsible Left Sidebar & Sessions — Stage 13 (`CFS-3`)
 
    Single full-height `<aside className="nex-sidebar">` glued to
-   the left edge (`100vh`, `--bg-surface-1`, `1px solid var(--border)`).
+   the left edge (`100%`, `--bg-surface-1`, borderless in docked
+   mode; `1px solid var(--border)` in overlay mode).
    - Expanded (`256px`, `--sidebar-width`): docked flex child at `>= 1180px`,
      or fixed overlay drawer with `--nex-sys-elevation-level1` at `< 1180px`.
    - Collapsed (`52px`, `--dock-width`): integer-snapped 3-icon rail.
@@ -22,7 +23,6 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-surface-1);
-  border-inline-end: 1px solid var(--border);
   overflow: hidden;
   user-select: none;
 }
@@ -35,16 +35,19 @@
   width: var(--dock-width);
   align-items: center;
   justify-content: space-between;
-  padding-block: var(--space-xs) var(--space-sm);
+  padding-block: var(--space-xxxs) var(--space-sm);
   padding-inline: 7px 8px;
 }
 
 /* Narrow (< 1180px) expanded overlay drawer: GPU transform + opacity only */
 .nex-sidebar.is-overlay {
   position: fixed;
-  inset-block: 0;
-  inset-inline-start: 0;
+  inset-block: var(--shell-frame);
+  inset-inline-start: var(--shell-frame);
+  height: auto;
   z-index: var(--nex-sys-z-popover);
+  border: 1px solid var(--border);
+  border-radius: var(--workspace-radius);
   box-shadow: var(--nex-sys-elevation-level1);
   transform-origin: left center;
   opacity: 1;
@@ -70,7 +73,6 @@
   gap: var(--space-xs);
   height: var(--chrome-height);
   padding-inline: var(--space-sm) var(--space-xs);
-  border-bottom: 1px solid var(--hairline-soft);
 }
 
 .nex-sidebar-brand {
@@ -154,7 +156,6 @@
   align-items: center;
   height: 44px;
   padding: var(--space-xxs) var(--space-xs);
-  border-top: 1px solid var(--hairline-soft);
 }
 
 .nex-sidebar-footer-btn {

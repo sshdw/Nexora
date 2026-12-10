@@ -206,6 +206,7 @@ export default function ConversationTabs({
               size="sm"
               onClick={onToggleInspector}
               aria-pressed={inspectorOpen}
+              data-inspector-toggle=""
             >
               <InspectorIcon size={16} />
               {t("inspector.toggleLabel")}

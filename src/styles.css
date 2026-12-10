@@ -11,22 +11,57 @@
    live in components.css.
    ============================================================ */
 
-/* ---- App shell: flex row (<LeftSidebar /> + .nex-main) ----
+/* ---- App shell: flex row (<LeftSidebar /> + .nex-shell-body) ----
    Unified collapsible left sidebar sits in flow as a flex child
-   (256px expanded at >= 1180px, 52px collapsed rail). Below 1180px,
-   expanding renders an overlay drawer while a 52px rail spacer holds
-   stage geometry steady so .nex-main never reflows. */
+   (256px expanded at >= 1180px, 52px collapsed rail) flush to the
+   left window edge on `--bg-surface-1`. Below 1180px, expanding
+   renders an overlay drawer while a 52px rail spacer holds stage
+   geometry steady so .nex-workspace never reflows. */
 .nex-app {
   display: flex;
   flex-direction: row;
   width: 100vw;
   height: 100vh;
-  background: var(--bg-canvas);
+  padding: 0 var(--shell-frame) var(--shell-frame) 0;
+  gap: var(--shell-gap);
+  background: var(--bg-surface-1);
   color: var(--foreground);
   font-family: var(--type-family);
   font-size: var(--type-size-body-medium);
   font-weight: var(--type-weight-regular);
   line-height: var(--type-line-height-normal);
+  overflow: hidden;
+}
+
+.nex-app.is-full-overlay {
+  padding: var(--shell-frame);
+}
+
+/* Right-hand shell column: top chrome bar (ConversationTabs) sits on the
+   outer --bg-surface-1 frame directly above the inset .nex-workspace screen. */
+.nex-shell-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- Framed inset workspace ("TV screen", Stage 14 #34) ----
+   Wraps .nex-main and the right inspector inside one 12px rounded
+   screen on --bg-canvas. Establishes positioning context for the
+   overlay inspector drawer; NEVER add transform, filter, contain,
+   or perspective here (would re-anchor fixed children/popovers). */
+.nex-workspace {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--workspace-radius);
   overflow: hidden;
 }
 

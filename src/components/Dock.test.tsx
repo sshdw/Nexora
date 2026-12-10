@@ -33,7 +33,7 @@ describe("sidebar — collapsed 52px rail (CFS-3)", () => {
     expect(aside).toHaveClass("nex-sidebar");
     expect(aside).toHaveClass("is-collapsed");
     expect(aside).toHaveClass("bg-[var(--bg-surface-1)]");
-    expect(aside).toHaveClass("border-r");
+    expect(aside).not.toHaveClass("border-r");
     expect(aside).toHaveClass("pl-[7px]");
     expect(aside).toHaveClass("pr-[8px]");
   });
@@ -115,6 +115,7 @@ describe("sidebar — expanded 256px unified aside (left-sidebar-spec.md)", () =
     expect(aside).toHaveAttribute("data-sidebar-state", "expanded");
     expect(aside).toHaveClass("is-expanded");
     expect(aside).not.toHaveClass("is-overlay");
+    expect(aside).not.toHaveClass("border-r");
     expect(screen.getByText("Nexora")).toBeInTheDocument();
     expect(screen.getByTestId("sessions-body")).toBeInTheDocument();
 

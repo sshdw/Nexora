@@ -123,6 +123,7 @@ const WIDE_BOTH_BREAKPOINT = 1440;
 const SIDEBAR_EXPANDED_WIDTH = 256;
 const SIDEBAR_COLLAPSED_WIDTH = 52;
 const MIN_CENTER_STAGE_PX = 440;
+const SHELL_FRAME_PX = 8;
 const SIDEBAR_STORAGE_KEY = "nexora.sidebarExpanded";
 const INSPECTOR_WIDTH_STORAGE_KEY = "nexora.inspectorWidth";
 
@@ -1146,7 +1147,7 @@ function AppShell() {
     INSPECTOR_WIDTH_MAX,
     Math.max(
       INSPECTOR_WIDTH_MIN,
-      viewportWidth - leftDockedWidth - MIN_CENTER_STAGE_PX
+      viewportWidth - leftDockedWidth - MIN_CENTER_STAGE_PX - SHELL_FRAME_PX * 2
     )
   );
 
@@ -1336,7 +1337,7 @@ function AppShell() {
 
   return (
     <SnackbarProvider>
-      <div className="nex-app">
+      <div className={showFullOverlays ? "nex-app is-full-overlay" : "nex-app"}>
         <a className="nex-skip-link" href="#nex-main-content">
           {t("app.skipLink")}
         </a>
@@ -1370,7 +1371,7 @@ function AppShell() {
             />
           </NavigationProvider>
         )}
-        <div className="nex-main" id="nex-main-content" tabIndex={-1}>
+        <div className="nex-shell-body">
           {!showFullOverlays && (
             <ConversationTabs
               tabs={tabs.openIds.map(resolveTab)}
@@ -1387,100 +1388,104 @@ function AppShell() {
               onToggleInspector={toggleInspector}
             />
           )}
-          {showFullOverlays ? (
-            <>
-              {/* Live panes stay mounted under full-screen overlays (VCS,
-                Tasks, etc.): hidden via CSS (display:none) but never
-                unmounted. Settings renders as a centered modal above the
-                still-visible workspace instead of taking over this branch. */}
-              <div className="nex-main-hidden" aria-hidden="true">
-                {conversationContent}
-              </div>
-              {router.libraryOpen ? (
-                <PromptLibraryView
-                  onClose={router.closeLibrary}
-                  hasActiveConversation={hasActiveConversation}
-                  onUse={handleUsePrompt}
-                  initialEditId={router.promptToEditId}
-                />
-              ) : router.vcsOpen ? (
-                <VersionControlPanel
-                  onClose={router.closeVcs}
-                  request={router.vcsRequest}
-                  onSendToAgent={
-                    hasActiveConversation
-                      ? (prompt: string) => {
-                          if (tabs.activeId !== null) {
-                            setDraftFor(tabs.activeId)(prompt);
-                          }
-                          router.closeVcs();
+          <div className="nex-workspace">
+            <div className="nex-main" id="nex-main-content" tabIndex={-1}>
+              {showFullOverlays ? (
+                <>
+                  {/* Live panes stay mounted under full-screen overlays (VCS,
+                    Tasks, etc.): hidden via CSS (display:none) but never
+                    unmounted. Settings renders as a centered modal above the
+                    still-visible workspace instead of taking over this branch. */}
+                  <div className="nex-main-hidden" aria-hidden="true">
+                    {conversationContent}
+                  </div>
+                  {router.libraryOpen ? (
+                    <PromptLibraryView
+                      onClose={router.closeLibrary}
+                      hasActiveConversation={hasActiveConversation}
+                      onUse={handleUsePrompt}
+                      initialEditId={router.promptToEditId}
+                    />
+                  ) : router.vcsOpen ? (
+                    <VersionControlPanel
+                      onClose={router.closeVcs}
+                      request={router.vcsRequest}
+                      onSendToAgent={
+                        hasActiveConversation
+                          ? (prompt: string) => {
+                              if (tabs.activeId !== null) {
+                                setDraftFor(tabs.activeId)(prompt);
+                              }
+                              router.closeVcs();
+                            }
+                          : undefined
+                      }
+                    />
+                  ) : router.activityOpen ? (
+                    <ActivityHealthPanel
+                      onClose={router.closeActivity}
+                      initialTab={router.activityTab}
+                      tabRequest={router.activityRequest}
+                      activeConversationId={tabs.activeId}
+                    />
+                  ) : router.tasksOpen ? (
+                    <TaskPanel
+                      onClose={router.closeTasks}
+                      defaultProvider={providers.selectedProvider}
+                      defaultModel={providers.selectedModel}
+                    />
+                  ) : router.auditOpen ? (
+                    <AuditPanel onClose={router.closeAudit} />
+                  ) : router.debtOpen ? (
+                    <DebtPanel onClose={router.closeDebt} />
+                  ) : router.ghOpen ? (
+                    <IssuesPanel onClose={router.closeGh} />
+                  ) : router.docsOpen ? (
+                    <DocsPanel onClose={router.closeDocs} />
+                  ) : router.releaseOpen ? (
+                    <ReleasePanel onClose={router.closeRelease} />
+                  ) : null}
+                </>
+              ) : (
+                conversationContent
+              )}
+            </div>
+            {!showFullOverlays && (
+              <RightOverviewPanel
+                open={inspectorOpen}
+                activeTab={inspectorTab}
+                onTabChange={setInspectorTab}
+                onClose={() => setInspectorOpen(false)}
+                overlay={narrowViewport}
+                width={inspectorWidth}
+                onWidthChange={handleInspectorWidthChange}
+                maxDockedWidth={maxInspectorDockedWidth}
+                conversationId={tabs.activeId}
+                runs={activeRuns}
+                selectedSubagent={selectedSubagent}
+                onSelectSubagent={setSelectedSubagent}
+                onKillSubagent={activeKillSubagent}
+                onLoadRunSteps={activeLoadRunSteps}
+                targetFile={inspectorTargetFile}
+                onOpenFile={handleOpenFile}
+                selectedProvider={providers.selectedProvider}
+                selectedModel={providers.selectedModel}
+                contextRevision={activeContextRevision}
+                onContextCompacted={() => setContextRefreshTick((v) => v + 1)}
+                onSendToAgent={
+                  hasActiveConversation
+                    ? (prompt: string) => {
+                        if (tabs.activeId !== null) {
+                          setDraftFor(tabs.activeId)(prompt);
                         }
-                      : undefined
-                  }
-                />
-              ) : router.activityOpen ? (
-                <ActivityHealthPanel
-                  onClose={router.closeActivity}
-                  initialTab={router.activityTab}
-                  tabRequest={router.activityRequest}
-                  activeConversationId={tabs.activeId}
-                />
-              ) : router.tasksOpen ? (
-                <TaskPanel
-                  onClose={router.closeTasks}
-                  defaultProvider={providers.selectedProvider}
-                  defaultModel={providers.selectedModel}
-                />
-              ) : router.auditOpen ? (
-                <AuditPanel onClose={router.closeAudit} />
-              ) : router.debtOpen ? (
-                <DebtPanel onClose={router.closeDebt} />
-              ) : router.ghOpen ? (
-                <IssuesPanel onClose={router.closeGh} />
-              ) : router.docsOpen ? (
-                <DocsPanel onClose={router.closeDocs} />
-              ) : router.releaseOpen ? (
-                <ReleasePanel onClose={router.closeRelease} />
-              ) : null}
-            </>
-          ) : (
-            conversationContent
-          )}
+                      }
+                    : undefined
+                }
+                onOpenFullTasks={router.openTasks}
+              />
+            )}
+          </div>
         </div>
-        {!showFullOverlays && (
-          <RightOverviewPanel
-            open={inspectorOpen}
-            activeTab={inspectorTab}
-            onTabChange={setInspectorTab}
-            onClose={() => setInspectorOpen(false)}
-            overlay={narrowViewport}
-            width={inspectorWidth}
-            onWidthChange={handleInspectorWidthChange}
-            maxDockedWidth={maxInspectorDockedWidth}
-            conversationId={tabs.activeId}
-            runs={activeRuns}
-            selectedSubagent={selectedSubagent}
-            onSelectSubagent={setSelectedSubagent}
-            onKillSubagent={activeKillSubagent}
-            onLoadRunSteps={activeLoadRunSteps}
-            targetFile={inspectorTargetFile}
-            onOpenFile={handleOpenFile}
-            selectedProvider={providers.selectedProvider}
-            selectedModel={providers.selectedModel}
-            contextRevision={activeContextRevision}
-            onContextCompacted={() => setContextRefreshTick((v) => v + 1)}
-            onSendToAgent={
-              hasActiveConversation
-                ? (prompt: string) => {
-                    if (tabs.activeId !== null) {
-                      setDraftFor(tabs.activeId)(prompt);
-                    }
-                  }
-                : undefined
-            }
-            onOpenFullTasks={router.openTasks}
-          />
-        )}
         {settingsModalOpen && (
           <ModalShell
             title={t("settings.title")}

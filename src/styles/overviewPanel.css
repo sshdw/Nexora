@@ -28,11 +28,11 @@
 }
 
 .nex-inspector.is-overlay {
-  position: fixed;
-  top: var(--chrome-height);
+  position: absolute;
+  top: 0;
   bottom: 0;
   inset-inline-end: 0;
-  width: min(380px, calc(100vw - var(--dock-width)));
+  width: min(380px, 100%);
   height: auto;
   z-index: var(--nex-sys-z-popover);
   box-shadow: var(--nex-sys-elevation-level1);
