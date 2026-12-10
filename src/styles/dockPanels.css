@@ -23,7 +23,6 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-surface-1);
-  border-block: 1px solid transparent;
   overflow: hidden;
   user-select: none;
 }
@@ -36,7 +35,7 @@
   width: var(--dock-width);
   align-items: center;
   justify-content: space-between;
-  padding-block: var(--space-xs) var(--space-sm);
+  padding-block: var(--space-xxxs) var(--space-sm);
   padding-inline: 7px 8px;
 }
 
@@ -74,7 +73,6 @@
   gap: var(--space-xs);
   height: var(--chrome-height);
   padding-inline: var(--space-sm) var(--space-xs);
-  border-bottom: 1px solid var(--hairline-soft);
 }
 
 .nex-sidebar-brand {
@@ -158,7 +156,6 @@
   align-items: center;
   height: 44px;
   padding: var(--space-xxs) var(--space-xs);
-  border-top: 1px solid var(--hairline-soft);
 }
 
 .nex-sidebar-footer-btn {

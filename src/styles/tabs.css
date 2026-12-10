@@ -1,11 +1,11 @@
 /* ============================================================
    Nexora Conversation Tabs + Split identity — Stage 13 (UI-PR 2)
 
-   40px top bar on `--bg-surface-1` with `1px solid var(--border)`
-   bottom seam, `0ms` tab switch, `2px` bottom `--tick` on active
-   tab, lifecycle indicators (running spinner, approval warn dot,
-   background unread dot), and aligned trailing `[Split]` +
-   `[Terminal]` controls.
+   40px top bar on `--bg-surface-1` (outer shell frame above
+   `.nex-workspace`, no bottom divider line), `0ms` tab switch,
+   `2px` bottom `--tick` on active tab, lifecycle indicators
+   (running spinner, approval warn dot, background unread dot),
+   and aligned trailing `[Split]` + `[Overview]` controls.
    ============================================================ */
 
 .nex-tabstrip {
@@ -16,7 +16,7 @@
   min-height: var(--chrome-height);
   padding: var(--space-xxs) var(--space-sm);
   background: var(--bg-surface-1);
-  border-bottom: 1px solid var(--border);
+  border-bottom: none;
   flex-shrink: 0;
 }
 

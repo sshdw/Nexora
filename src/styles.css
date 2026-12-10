@@ -11,7 +11,7 @@
    live in components.css.
    ============================================================ */
 
-/* ---- App shell: flex row (<LeftSidebar /> + .nex-workspace) ----
+/* ---- App shell: flex row (<LeftSidebar /> + .nex-shell-body) ----
    Unified collapsible left sidebar sits in flow as a flex child
    (256px expanded at >= 1180px, 52px collapsed rail) flush to the
    left window edge on `--bg-surface-1`. Below 1180px, expanding
@@ -22,7 +22,7 @@
   flex-direction: row;
   width: 100vw;
   height: 100vh;
-  padding: var(--shell-frame) var(--shell-frame) var(--shell-frame) 0;
+  padding: 0 var(--shell-frame) var(--shell-frame) 0;
   gap: var(--shell-gap);
   background: var(--bg-surface-1);
   color: var(--foreground);
@@ -34,7 +34,17 @@
 }
 
 .nex-app.is-full-overlay {
-  padding-inline-start: var(--shell-frame);
+  padding: var(--shell-frame);
+}
+
+/* Right-hand shell column: top chrome bar (ConversationTabs) sits on the
+   outer --bg-surface-1 frame directly above the inset .nex-workspace screen. */
+.nex-shell-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ---- Framed inset workspace ("TV screen", Stage 14 #34) ----
@@ -46,6 +56,7 @@
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: row;
   background: var(--bg-canvas);
