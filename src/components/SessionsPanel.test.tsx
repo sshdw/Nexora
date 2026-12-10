@@ -606,8 +606,8 @@ describe("sessions panel — export", () => {
   });
 });
 
-describe("sessions panel — Stage 13 live indicators and search polish (#29, #33)", () => {
-  it("renders a monochrome Spinner for running rows and a --state-warn dot + Approval label for parked rows", () => {
+describe("sessions panel — Stage 14 compact one-line rows & live indicators (#29, #33, #46)", () => {
+  it("renders leading 12px Spinner (running) and 6px --state-warn dot (approval) via aria-label and portal tooltip without row badge text", () => {
     renderPanel({
       liveStatuses: {
         1: "running",
@@ -615,16 +615,117 @@ describe("sessions panel — Stage 13 live indicators and search polish (#29, #3
       },
     });
     const alphaRow = screen.getByRole("button", { name: /Alpha thread/ });
-    expect(
-      alphaRow.querySelector(".nex-sessions-status-spinner")
-    ).not.toBeNull();
-    expect(alphaRow).toHaveTextContent("Running");
+    const spinner = alphaRow.querySelector(".nex-sessions-status-spinner");
+    expect(spinner).not.toBeNull();
+    expect(spinner).toHaveAttribute("aria-label", "Running");
+    expect(alphaRow.querySelector(".nex-sessions-status-badge")).toBeNull();
+    expect(alphaRow).not.toHaveTextContent("Running");
 
     const betaRow = screen.getByRole("button", { name: /Beta thread/ });
+    const dot = betaRow.querySelector(".nex-sessions-status-dot.is-approval");
+    expect(dot).not.toBeNull();
+    expect(dot).toHaveAttribute("aria-label", "Approval");
+    expect(betaRow.querySelector(".nex-sessions-status-badge")).toBeNull();
+    expect(betaRow).not.toHaveTextContent("Approval");
+
+    // Both status indicators expose Portal tooltips instead of native title attrs.
+    const bubbles = [
+      ...document.body.querySelectorAll('[data-slot="tooltip-bubble"]'),
+    ];
+    expect(bubbles.some((b) => b.textContent === "Running")).toBe(true);
+    expect(bubbles.some((b) => b.textContent === "Approval")).toBe(true);
+  });
+
+  it("enforces single-line 32px row geometry, zero-shift meta/actions swap, 26px action buttons, and 32px rename input", () => {
+    const { container } = renderPanel({ activeId: 1 });
+    const row = screen.getByRole("button", { name: /Alpha thread/ });
+    expect(row.querySelector(".nex-sessions-row-head")).toBeNull();
+    expect(row.querySelector(".nex-sessions-row-title")).not.toBeNull();
+    expect(row.querySelector(".nex-sessions-row-meta")).not.toBeNull();
+
+    // Hover action buttons are 26px compact targets.
+    const actionButtons = [
+      ...container.querySelectorAll(
+        '.nex-sessions-actions [data-slot="button"]'
+      ),
+    ];
+    expect(actionButtons.length).toBeGreaterThan(0);
+    for (const btn of actionButtons) {
+      expect(btn.className).toContain("size-[26px]");
+    }
+
+    const sheet = readRepoFile("src/styles/dockPanels.css");
+
+    // Single-line 32px horizontal row contract.
+    const rowStart = sheet.indexOf(".nex-sessions-row {");
+    expect(rowStart).toBeGreaterThan(-1);
+    const rowBody = sheet.slice(rowStart, sheet.indexOf("}", rowStart));
+    expect(rowBody).toMatch(/flex-direction:\s*row/);
+    expect(rowBody).toMatch(/align-items:\s*center/);
+    expect(rowBody).toMatch(/gap:\s*var\(--space-1-5\)/);
+    expect(rowBody).toMatch(/min-height:\s*var\(--control-h-std\)/);
+    expect(rowBody).toMatch(/padding:\s*var\(--space-xxs\)\s+var\(--space-sm\)/);
+
+    // Title: 13px/400 default, 500 when active.
+    const titleStart = sheet.indexOf(".nex-sessions-row-title {");
+    expect(titleStart).toBeGreaterThan(-1);
+    const titleBody = sheet.slice(titleStart, sheet.indexOf("}", titleStart));
+    expect(titleBody).toMatch(/font-size:\s*var\(--type-size-body-small\)/);
+    expect(titleBody).toMatch(/font-weight:\s*var\(--type-weight-regular\)/);
+
+    const activeTitleStart = sheet.indexOf(
+      ".nex-sessions-row.is-current .nex-sessions-row-title {"
+    );
+    expect(activeTitleStart).toBeGreaterThan(-1);
     expect(
-      betaRow.querySelector(".nex-sessions-status-dot.is-approval")
-    ).not.toBeNull();
-    expect(betaRow).toHaveTextContent("Approval");
+      sheet.slice(activeTitleStart, sheet.indexOf("}", activeTitleStart))
+    ).toMatch(/font-weight:\s*var\(--type-weight-medium\)/);
+
+    // Meta: right-aligned 11px --text-3 tabular-nums, fades on hover & focus-within.
+    const metaStart = sheet.indexOf(".nex-sessions-row-meta {");
+    expect(metaStart).toBeGreaterThan(-1);
+    const metaBody = sheet.slice(metaStart, sheet.indexOf("}", metaStart));
+    expect(metaBody).toMatch(/flex-shrink:\s*0/);
+    expect(metaBody).toMatch(/margin-inline-start:\s*auto/);
+    expect(metaBody).toMatch(/font-size:\s*var\(--type-size-label-small\)/);
+    expect(metaBody).toMatch(/color:\s*var\(--text-3\)/);
+    expect(metaBody).toMatch(/font-variant-numeric:\s*tabular-nums/);
+    expect(metaBody).toMatch(
+      /transition:\s*opacity\s+var\(--motion-duration-hover\)/
+    );
+
+    // Zero-shift hover/focus-within swap: no padding-inline-end: 124px hack.
+    expect(sheet).not.toMatch(/padding-inline-end:\s*124px/);
+
+    const focusMetaStart = sheet.indexOf(
+      ".nex-sessions-item:focus-within .nex-sessions-row-meta {"
+    );
+    expect(focusMetaStart).toBeGreaterThan(-1);
+    expect(
+      sheet.slice(focusMetaStart, sheet.indexOf("}", focusMetaStart))
+    ).toMatch(/opacity:\s*0/);
+
+    const hoverMetaStart = sheet.indexOf(
+      ".nex-sessions-item:hover .nex-sessions-row-meta {"
+    );
+    expect(hoverMetaStart).toBeGreaterThan(-1);
+    expect(
+      sheet.slice(hoverMetaStart, sheet.indexOf("}", hoverMetaStart))
+    ).toMatch(/opacity:\s*0/);
+
+    // Actions plate anchored at right: 6px (--space-1-5).
+    const actionsStart = sheet.indexOf(".nex-sessions-row-actions {");
+    expect(actionsStart).toBeGreaterThan(-1);
+    expect(
+      sheet.slice(actionsStart, sheet.indexOf("}", actionsStart))
+    ).toMatch(/inset-inline-end:\s*var\(--space-1-5\)/);
+
+    // Inline rename input keeps exact 32px row height without text jump.
+    const renameStart = sheet.indexOf(".nex-sessions-rename-input {");
+    expect(renameStart).toBeGreaterThan(-1);
+    const renameBody = sheet.slice(renameStart, sheet.indexOf("}", renameStart));
+    expect(renameBody).toMatch(/height:\s*var\(--control-h-std\)/);
+    expect(renameBody).toMatch(/padding:\s*0\s+var\(--space-sm\)/);
   });
 
   it("centers the search magnifier as an inline flex child and omits native title tooltips", () => {
