@@ -160,8 +160,9 @@ export default function SessionsPanel({
               {liveStatus === "running" ? (
                 <Tooltip portal side="top" label={t("dock.sessionsRunning")}>
                   <Spinner
-                    className="nex-sessions-status-spinner"
+                    className="size-3 nex-sessions-status-spinner"
                     role="img"
+                    aria-hidden={undefined}
                     aria-label={t("dock.sessionsRunning")}
                   />
                 </Tooltip>

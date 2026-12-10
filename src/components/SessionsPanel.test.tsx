@@ -615,8 +615,11 @@ describe("sessions panel — Stage 14 compact one-line rows & live indicators (#
       },
     });
     const alphaRow = screen.getByRole("button", { name: /Alpha thread/ });
-    const spinner = alphaRow.querySelector(".nex-sessions-status-spinner");
-    expect(spinner).not.toBeNull();
+    const spinner = within(alphaRow).getByRole("img", { name: "Running" });
+    expect(spinner).toHaveClass("nex-sessions-status-spinner");
+    expect(spinner).toHaveClass("size-3");
+    expect(spinner).not.toHaveClass("size-4");
+    expect(spinner).not.toHaveAttribute("aria-hidden");
     expect(spinner).toHaveAttribute("aria-label", "Running");
     expect(alphaRow.querySelector(".nex-sessions-status-badge")).toBeNull();
     expect(alphaRow).not.toHaveTextContent("Running");
