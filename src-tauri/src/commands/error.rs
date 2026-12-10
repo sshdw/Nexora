@@ -160,6 +160,9 @@ impl From<ConversationError> for CommandError {
                     "the conversation history contains an invalid stored message role",
                 )
             }
+            ConversationError::InvalidWorkspace(message) => {
+                Self::new(ErrorKind::InvalidInput, message)
+            }
             ConversationError::Request(inner) => Self::from(inner),
             ConversationError::Database(inner) => Self::from(inner),
         }

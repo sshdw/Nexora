@@ -1,14 +1,16 @@
-//! Sessions panel — Stage 14 PR 2 (`#46` compact one-line rows).
+//! Sessions panel — Stage 14 PR 2 & PR 3 (`#46` compact one-line rows +
+//! `#35` Projects grouping reusing `conversations.workspace_root`).
 //!
-//! Searchable history list anchored in the collapsible left sidebar. Displays
-//! compact 32px single-line rows with leading live run indicators (12px
-//! monochrome Spinner for active runs; 6px `--state-warn` dot with tooltip and
-//! `aria-label` for parked approval runs), inline-flex vertically centered
-//! search magnifier, unclipped 2px×16px left `--tick` on the active row, and
-//! zero-shift hover/focus-within swap between right-aligned relative time and
-//! single Portal `<Tooltip>` hover actions on a solid `--bg-surface-2` plate.
+//! Searchable history list anchored in the collapsible left sidebar. Displays:
+//!   - `PROJECTS` section: collapsible project groups from the workspace roots
+//!     registry plus any orphan `workspace_root` found on active conversations,
+//!     sorted active project first, then most recent `updated_at` desc, then
+//!     registry order; `Show N more` after 5 rows; persisted collapse state in
+//!     `localStorage["nexora.projects.collapsed"]`.
+//!   - `CONVERSATIONS` section: active unbound rows (`workspace_root == null`).
+//!   - `ARCHIVED (N)` global collapsible section below `CONVERSATIONS`.
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { formatRelativeTime } from "../lib/format";
 import type { Conversation } from "../lib/tauri";
@@ -24,16 +26,84 @@ import {
   ChevronRightIcon,
   CloseIcon,
   ExportIcon,
+  FolderIcon,
+  MoreHorizontalIcon,
   PencilIcon,
+  PlusIcon,
   SearchIcon,
   TrashIcon,
   UnarchiveIcon,
 } from "./icons";
 
+export const PROJECTS_COLLAPSED_STORAGE_KEY = "nexora.projects.collapsed";
+export const PROJECTS_VISIBLE_LIMIT = 5;
+
+function readCollapsedProjects(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(PROJECTS_COLLAPSED_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(
+      parsed.filter((item): item is string => typeof item === "string")
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function writeCollapsedProjects(collapsed: ReadonlySet<string>): void {
+  try {
+    window.localStorage.setItem(
+      PROJECTS_COLLAPSED_STORAGE_KEY,
+      JSON.stringify([...collapsed])
+    );
+  } catch {
+    // Ignore storage quota or restricted-mode errors.
+  }
+}
+
+function splitPathSegments(path: string): string[] {
+  return path.split(/[/\\]+/).filter((part) => part.length > 0);
+}
+
+function projectBasename(path: string): string {
+  const parts = splitPathSegments(path);
+  return parts[parts.length - 1] ?? path;
+}
+
+function projectParent(path: string): string | null {
+  const parts = splitPathSegments(path);
+  return parts.length >= 2 ? (parts[parts.length - 2] ?? null) : null;
+}
+
+function buildProjectLabels(paths: readonly string[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const path of paths) {
+    const key = projectBasename(path).toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const path of paths) {
+    const base = projectBasename(path);
+    if ((counts.get(base.toLowerCase()) ?? 0) > 1) {
+      const parent = projectParent(path);
+      labels.set(path, parent ? `${base} · ${parent}` : path);
+    } else {
+      labels.set(path, base);
+    }
+  }
+  return labels;
+}
+
 export interface SessionsPanelProps {
   conversations: readonly Conversation[];
   loading: boolean;
   activeId: number | null;
+  /** Registered workspace roots (`roots_list`). */
+  workspaceRoots?: readonly string[];
+  /** Currently active global workspace root (`get_workspace_root`). */
+  activeWorkspaceRoot?: string | null;
   /** Live execution / approval statuses keyed by conversation id. */
   liveStatuses?: Readonly<Record<number, SessionLiveStatus>>;
   /** A rename/archive/restore/delete is in flight. */
@@ -44,12 +114,32 @@ export interface SessionsPanelProps {
   onArchive: (id: number) => Promise<boolean>;
   onRestore: (id: number) => Promise<boolean>;
   onDelete: (id: number) => Promise<boolean>;
+  /** Open folder picker and register a new project root (`roots_add`). */
+  onAddProject?: () => void | Promise<unknown>;
+  /** Create a new conversation stamped with `workspaceRoot`. */
+  onNewInProject?: (workspaceRoot: string) => void | Promise<unknown>;
+  /** Switch active global workspace root to `workspaceRoot`. */
+  onSelectProject?: (workspaceRoot: string) => void | Promise<unknown>;
+  /** Unregister `workspaceRoot` from the workspace registry (`roots_remove`). */
+  onRemoveProject?: (workspaceRoot: string) => void | Promise<unknown>;
+}
+
+interface ProjectGroup {
+  path: string;
+  label: string;
+  registered: boolean;
+  isActive: boolean;
+  conversations: Conversation[];
+  latestUpdatedAt: number;
+  registryOrder: number;
 }
 
 export default function SessionsPanel({
   conversations,
   loading,
   activeId,
+  workspaceRoots = [],
+  activeWorkspaceRoot = null,
   liveStatuses,
   busy = false,
   onOpen,
@@ -58,25 +148,167 @@ export default function SessionsPanel({
   onArchive,
   onRestore,
   onDelete,
+  onAddProject,
+  onNewInProject,
+  onSelectProject,
+  onRemoveProject,
 }: SessionsPanelProps) {
   const { t, locale } = useStrings();
   const [query, setQuery] = useState("");
   const [archivedExpanded, setArchivedExpanded] = useState(false);
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() =>
+    readCollapsedProjects()
+  );
+  const [expandedMoreProjects, setExpandedMoreProjects] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
   const rowRefs = useRef(new Map<number, HTMLButtonElement>());
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const skipBlur = useRef(false);
 
+  const trimmedQuery = query.trim();
+  const isFiltering = trimmedQuery !== "";
+
+  useEffect(() => {
+    if (openMenuPath === null) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && menuContainerRef.current?.contains(target)) return;
+      setOpenMenuPath(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpenMenuPath(null);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuPath]);
+
   const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = trimmedQuery.toLowerCase();
     if (needle === "") return conversations;
     return conversations.filter((c) => c.title.toLowerCase().includes(needle));
-  }, [conversations, query]);
+  }, [conversations, trimmedQuery]);
 
-  const active = filtered.filter((c) => c.status === "active");
-  const archived = filtered.filter((c) => c.status !== "active");
-  const showArchived = archivedExpanded || query.trim() !== "";
+  const activeAll = useMemo(
+    () => conversations.filter((c) => c.status === "active"),
+    [conversations]
+  );
+  const activeFiltered = useMemo(
+    () => filtered.filter((c) => c.status === "active"),
+    [filtered]
+  );
+  const archived = useMemo(
+    () => filtered.filter((c) => c.status !== "active"),
+    [filtered]
+  );
+
+  const { projectGroups, unboundActive } = useMemo(() => {
+    const registryIndex = new Map<string, number>();
+    workspaceRoots.forEach((root, idx) => {
+      const trimmed = root.trim();
+      if (trimmed !== "" && !registryIndex.has(trimmed)) {
+        registryIndex.set(trimmed, idx);
+      }
+    });
+
+    const allPaths: string[] = [...registryIndex.keys()];
+    const seen = new Set<string>(allPaths);
+    const latestByRoot = new Map<string, number>();
+
+    for (const c of activeAll) {
+      const root = c.workspace_root?.trim() ?? "";
+      if (root === "") continue;
+      if (!seen.has(root)) {
+        seen.add(root);
+        allPaths.push(root);
+      }
+      const prev = latestByRoot.get(root) ?? -1;
+      if (c.updated_at > prev) latestByRoot.set(root, c.updated_at);
+    }
+
+    const filteredByRoot = new Map<string, Conversation[]>();
+    const unbound: Conversation[] = [];
+    for (const c of activeFiltered) {
+      const root = c.workspace_root?.trim() ?? "";
+      if (root === "") {
+        unbound.push(c);
+      } else {
+        const list = filteredByRoot.get(root);
+        if (list) list.push(c);
+        else filteredByRoot.set(root, [c]);
+      }
+    }
+
+    const labels = buildProjectLabels(allPaths);
+    const normalizedActiveRoot = activeWorkspaceRoot?.trim() || null;
+
+    const groups: ProjectGroup[] = [];
+    allPaths.forEach((path, idx) => {
+      const items = filteredByRoot.get(path) ?? [];
+      if (isFiltering && items.length === 0) return;
+      groups.push({
+        path,
+        label: labels.get(path) ?? projectBasename(path),
+        registered: registryIndex.has(path),
+        isActive: normalizedActiveRoot !== null && path === normalizedActiveRoot,
+        conversations: items,
+        latestUpdatedAt: latestByRoot.get(path) ?? -1,
+        registryOrder: registryIndex.get(path) ?? allPaths.length + idx,
+      });
+    });
+
+    groups.sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      if (a.latestUpdatedAt !== b.latestUpdatedAt) {
+        return b.latestUpdatedAt - a.latestUpdatedAt;
+      }
+      return a.registryOrder - b.registryOrder;
+    });
+
+    return { projectGroups: groups, unboundActive: unbound };
+  }, [
+    workspaceRoots,
+    activeAll,
+    activeFiltered,
+    activeWorkspaceRoot,
+    isFiltering,
+  ]);
+
+  const showArchived = archivedExpanded || isFiltering;
+  const hasAnyContent =
+    projectGroups.length > 0 || unboundActive.length > 0 || archived.length > 0;
+  const showProjectsSection =
+    projectGroups.length > 0 || (!isFiltering && onAddProject !== undefined);
+
+  const toggleProjectCollapsed = (path: string) => {
+    setCollapsedProjects((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      writeCollapsedProjects(next);
+      return next;
+    });
+  };
+
+  const expandMoreForProject = (path: string) => {
+    setExpandedMoreProjects((prev) => {
+      const next = new Set(prev);
+      next.add(path);
+      return next;
+    });
+  };
 
   const returnFocus = (id: number) => {
     window.setTimeout(() => rowRefs.current.get(id)?.focus(), 0);
@@ -254,6 +486,144 @@ export default function SessionsPanel({
     );
   };
 
+  const renderProjectGroup = (group: ProjectGroup) => {
+    const isExpanded = isFiltering || !collapsedProjects.has(group.path);
+    const isMenuOpen = openMenuPath === group.path;
+    const showAll = isFiltering || expandedMoreProjects.has(group.path);
+    const visibleConversations = showAll
+      ? group.conversations
+      : group.conversations.slice(0, PROJECTS_VISIBLE_LIMIT);
+    const remaining = group.conversations.length - visibleConversations.length;
+    const hasMenuActions =
+      (onSelectProject !== undefined && !group.isActive) ||
+      (onRemoveProject !== undefined && group.registered);
+    const hasHeaderActions = onNewInProject !== undefined || hasMenuActions;
+
+    return (
+      <div
+        key={group.path}
+        className="nex-project-group"
+        data-project-path={group.path}
+      >
+        <div
+          ref={isMenuOpen ? menuContainerRef : undefined}
+          className={
+            "nex-project-head-wrap" + (isMenuOpen ? " is-menu-open" : "")
+          }
+        >
+          <Tooltip portal side="top" label={group.path}>
+            <button
+              type="button"
+              className="nex-project-head"
+              aria-expanded={isExpanded}
+              onClick={() => toggleProjectCollapsed(group.path)}
+            >
+              <span className="nex-project-chevron" aria-hidden="true">
+                <ChevronRightIcon size={16} />
+              </span>
+              <span className="nex-project-folder" aria-hidden="true">
+                <FolderIcon size={16} />
+              </span>
+              <span className="nex-project-name">{group.label}</span>
+              <span className="nex-project-count">
+                {group.conversations.length}
+              </span>
+            </button>
+          </Tooltip>
+          {hasHeaderActions && (
+            <div className="nex-project-actions">
+              {onNewInProject && (
+                <IconButton
+                  size="sm"
+                  className="size-[26px]"
+                  tooltipPortal
+                  tooltipSide="top"
+                  label={t("dock.projectNewChat", { name: group.label })}
+                  disabled={busy}
+                  onClick={() => {
+                    setOpenMenuPath(null);
+                    void onNewInProject(group.path);
+                  }}
+                >
+                  <PlusIcon />
+                </IconButton>
+              )}
+              {hasMenuActions && (
+                <IconButton
+                  size="sm"
+                  className="size-[26px]"
+                  tooltipPortal
+                  tooltipSide="top"
+                  label={t("dock.projectMenu", { name: group.label })}
+                  aria-haspopup="menu"
+                  aria-expanded={isMenuOpen}
+                  disabled={busy}
+                  onClick={() =>
+                    setOpenMenuPath((prev) =>
+                      prev === group.path ? null : group.path
+                    )
+                  }
+                >
+                  <MoreHorizontalIcon />
+                </IconButton>
+              )}
+            </div>
+          )}
+          {isMenuOpen && hasMenuActions && (
+            <div
+              role="menu"
+              aria-label={t("dock.projectMenu", { name: group.label })}
+              className="nex-project-menu"
+            >
+              {onSelectProject && !group.isActive && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="nex-project-menu-item"
+                  onClick={() => {
+                    setOpenMenuPath(null);
+                    void onSelectProject(group.path);
+                  }}
+                >
+                  {t("dock.projectSetActive")}
+                </button>
+              )}
+              {onRemoveProject && group.registered && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="nex-project-menu-item is-danger"
+                  onClick={() => {
+                    setOpenMenuPath(null);
+                    void onRemoveProject(group.path);
+                  }}
+                >
+                  {t("dock.projectRemove")}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        {isExpanded && visibleConversations.length > 0 && (
+          <div className="nex-project-body">
+            <ul className="nex-sessions-list">
+              {visibleConversations.map(row)}
+            </ul>
+            {remaining > 0 && (
+              <button
+                type="button"
+                className="nex-project-show-more"
+                onClick={() => expandMoreForProject(group.path)}
+              >
+                {t("dock.projectShowMore", { count: remaining })}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="nex-sessions">
       <div className="nex-sessions-search">
@@ -286,7 +656,7 @@ export default function SessionsPanel({
 
       {loading ? (
         <p className="nex-dock-panel-note">{t("common.loading")}</p>
-      ) : filtered.length === 0 ? (
+      ) : !hasAnyContent && !showProjectsSection ? (
         <p className="nex-dock-panel-note">
           {conversations.length === 0
             ? t("dock.sessionsEmpty")
@@ -294,12 +664,51 @@ export default function SessionsPanel({
         </p>
       ) : (
         <div className="nex-sessions-scroll">
-          {active.length > 0 && (
+          {showProjectsSection && (
             <>
-              <p className="nex-dock-panel-group">{t("common.active")}</p>
-              <ul className="nex-sessions-list">{active.map(row)}</ul>
+              <div className="nex-projects-section-head">
+                <p className="nex-dock-panel-group nex-projects-section-label">
+                  {t("dock.projectsGroup")}
+                </p>
+                {onAddProject && (
+                  <IconButton
+                    size="sm"
+                    className="size-[24px]"
+                    tooltipPortal
+                    tooltipSide="top"
+                    label={t("dock.addProject")}
+                    disabled={busy}
+                    onClick={() => void onAddProject()}
+                  >
+                    <PlusIcon />
+                  </IconButton>
+                )}
+              </div>
+              {projectGroups.length > 0 && (
+                <div className="nex-projects-list">
+                  {projectGroups.map(renderProjectGroup)}
+                </div>
+              )}
             </>
           )}
+
+          {unboundActive.length > 0 && (
+            <>
+              <p className="nex-dock-panel-group">
+                {t("dock.conversationsGroup")}
+              </p>
+              <ul className="nex-sessions-list">{unboundActive.map(row)}</ul>
+            </>
+          )}
+
+          {!hasAnyContent && (
+            <p className="nex-dock-panel-note">
+              {conversations.length === 0
+                ? t("dock.sessionsEmpty")
+                : t("dock.sessionsNoMatch")}
+            </p>
+          )}
+
           {archived.length > 0 && (
             <>
               <button

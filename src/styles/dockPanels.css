@@ -338,6 +338,242 @@
   transform: rotate(90deg);
 }
 
+/* ---- Projects grouping (Stage 14 PR 3 / #35) ---- */
+.nex-projects-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xxs);
+  min-height: var(--space-xl);
+  margin: var(--space-xs) var(--space-xs) var(--space-xxs);
+}
+
+.nex-projects-section-label {
+  margin: 0;
+}
+
+.nex-projects-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxxs);
+}
+
+.nex-project-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.nex-project-head-wrap {
+  position: relative;
+}
+
+.nex-project-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  min-height: var(--control-h-std);
+  padding: 0 var(--space-xs) 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--foreground);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-project-head:hover,
+  .nex-project-head-wrap:hover .nex-project-head {
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-project-head:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.nex-project-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--space-sm);
+  height: var(--space-sm);
+  color: var(--text-3);
+  transition: transform var(--motion-duration-micro) var(--ease-out);
+}
+
+.nex-project-chevron svg {
+  width: var(--space-sm);
+  height: var(--space-sm);
+}
+
+.nex-project-head[aria-expanded="true"] .nex-project-chevron {
+  transform: rotate(90deg);
+}
+
+.nex-project-folder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--text-3);
+}
+
+.nex-project-folder svg {
+  width: 14px;
+  height: 14px;
+}
+
+.nex-project-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nex-project-count {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+  font-size: var(--type-size-label-small);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  transition: opacity var(--motion-duration-hover) var(--ease-hover);
+}
+
+.nex-project-actions {
+  position: absolute;
+  top: 50%;
+  inset-inline-end: var(--space-1-5);
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding-inline-start: var(--space-xxs);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-duration-hover) var(--ease-hover);
+}
+
+.nex-project-head-wrap:focus-within .nex-project-count,
+.nex-project-head-wrap.is-menu-open .nex-project-count {
+  opacity: 0;
+}
+
+.nex-project-head-wrap:focus-within .nex-project-actions,
+.nex-project-head-wrap.is-menu-open .nex-project-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-project-head-wrap:hover .nex-project-count {
+    opacity: 0;
+  }
+
+  .nex-project-head-wrap:hover .nex-project-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.nex-project-menu {
+  position: absolute;
+  top: calc(100% + var(--space-xxs));
+  inset-inline-end: var(--space-xxs);
+  z-index: var(--nex-sys-z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxxs);
+  min-width: 176px;
+  padding: var(--space-xxs);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--popover);
+  box-shadow: var(--nex-sys-elevation-level1);
+}
+
+.nex-project-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: var(--control-h-compact);
+  padding: 0 var(--space-xs);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-regular);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-project-menu-item:hover {
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-project-menu-item:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.nex-project-menu-item.is-danger {
+  color: var(--state-err);
+}
+
+.nex-project-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxxs);
+  padding-inline-start: var(--space-xs);
+}
+
+.nex-project-show-more {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: var(--control-h-compact);
+  padding: 0 var(--space-sm);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    color var(--motion-duration-hover) var(--ease-hover),
+    background-color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-project-show-more:hover {
+    color: var(--foreground);
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-project-show-more:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
 .nex-dock-panel-note {
   margin: var(--space-xs);
   font-size: var(--type-size-body-small);

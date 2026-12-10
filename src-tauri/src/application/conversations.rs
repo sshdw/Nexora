@@ -192,7 +192,59 @@ impl<'a> ConversationService<'a> {
     /// Returns [`ConversationError::Database`] if the insert fails, for
     /// example a `title` rejected by the table CHECK constraint.
     pub(crate) fn create(&self, title: &str) -> Result<i64> {
-        Ok(self.conversations.create(title, STATUS_ACTIVE)?)
+        self.create_with_workspace(title, None)
+    }
+
+    /// Create and persist a new, active conversation, stamping `workspace_root`
+    /// with either the explicitly supplied path (validated and canonicalized) or
+    /// the active global `agent.workspace_root` when omitted (Stage 14 `#35`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConversationError::InvalidWorkspace`] if an explicit
+    /// `workspace_root` fails workspace path validation, or
+    /// [`ConversationError::Database`] if the insert fails.
+    pub(crate) fn create_with_workspace(
+        &self,
+        title: &str,
+        workspace_root: Option<&str>,
+    ) -> Result<i64> {
+        let resolved = match workspace_root {
+            Some(raw) => normalize_workspace_tag(Some(raw))?,
+            None => crate::application::settings::configured_workspace_root(self.db)
+                .map(|path| path.to_string_lossy().into_owned()),
+        };
+        Ok(self
+            .conversations
+            .create_with_workspace(title, STATUS_ACTIVE, resolved.as_deref())?)
+    }
+
+    /// Update the persisted `workspace_root` tag on an existing conversation
+    /// (Stage 14 `#35`). Passing `None` (or whitespace-only) unbinds the
+    /// conversation back to the global `Conversations` section.
+    ///
+    /// Returns the canonical workspace root that was persisted (`None` when
+    /// unbound).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConversationError::NotFound`] when `conversation_id` does not
+    /// exist, [`ConversationError::InvalidWorkspace`] when a supplied path is
+    /// invalid, or [`ConversationError::Database`] if persistence fails.
+    pub(crate) fn set_conversation_workspace(
+        &self,
+        conversation_id: i64,
+        workspace_root: Option<&str>,
+    ) -> Result<Option<String>> {
+        if !self.conversations.exists(conversation_id)? {
+            return Err(ConversationError::NotFound {
+                id: conversation_id,
+            });
+        }
+        let normalized = normalize_workspace_tag(workspace_root)?;
+        self.conversations
+            .update_workspace_root(conversation_id, normalized.as_deref())?;
+        Ok(normalized)
     }
 
     /// Persist `content` as a user message in the conversation
@@ -1319,8 +1371,23 @@ pub(crate) enum ConversationError {
     /// AI request execution failed (unknown provider, missing credentials,
     /// provider failure, ...).
     Request(RequestError),
+    /// A supplied workspace root failed path validation or canonicalization.
+    InvalidWorkspace(String),
     /// A persistence failure from a repository.
     Database(DatabaseError),
+}
+
+fn normalize_workspace_tag(workspace_root: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = workspace_root else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let canonical = crate::application::workspace::validate_workspace_root(trimmed)
+        .map_err(|err| ConversationError::InvalidWorkspace(err.to_string()))?;
+    Ok(Some(canonical.to_string_lossy().into_owned()))
 }
 
 impl std::fmt::Display for ConversationError {
@@ -1358,6 +1425,7 @@ impl std::fmt::Display for ConversationError {
                 )
             }
             Self::Request(err) => write!(f, "{err}"),
+            Self::InvalidWorkspace(message) => write!(f, "{message}"),
             Self::Database(err) => write!(f, "{err}"),
         }
     }
@@ -1368,6 +1436,7 @@ impl std::error::Error for ConversationError {
         match self {
             Self::AttachmentLimit
             | Self::NotFound { .. }
+            | Self::InvalidWorkspace(_)
             | Self::UnknownAttachment { .. }
             | Self::ForeignAttachment { .. }
             | Self::AttachmentUnreadable { .. }
@@ -3083,5 +3152,135 @@ mod tests {
             },
         );
         assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    struct TestWorkspaceDir(std::path::PathBuf);
+
+    impl TestWorkspaceDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let base = {
+                let tmp = std::env::temp_dir();
+                if crate::application::workspace::is_system_path(&tmp) {
+                    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("target")
+                        .join("nexora-test-tmp")
+                } else {
+                    tmp
+                }
+            };
+            let path = base.join(format!(
+                "nexora-pr3-test-{}-{}-{seq}",
+                std::process::id(),
+                tag
+            ));
+            std::fs::create_dir_all(&path).expect("create temp workspace dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestWorkspaceDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stage14_pr3_create_stamps_active_global_workspace_root() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory database");
+        crate::infrastructure::database::configure(&conn).expect("configure pragmas");
+        crate::infrastructure::database::migrate(&mut conn).expect("apply migrations");
+        let db = Database::new(conn);
+        let service = ConversationService::new(&db);
+
+        // Without a configured workspace root, new conversations are unbound (NULL).
+        let unbound_id = service.create("Unbound chat").unwrap();
+        let unbound = ConversationRepository::new(&db)
+            .read(unbound_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(unbound.workspace_root, None);
+
+        // Configure a real workspace directory in app_settings.
+        let dir = TestWorkspaceDir::new("global");
+        let canonical =
+            crate::application::workspace::validate_workspace_root(&dir.path().to_string_lossy())
+                .unwrap();
+        let canonical_str = canonical.to_string_lossy().into_owned();
+        crate::application::settings::SettingsService::new(&db)
+            .write(
+                nexora_core::config::WORKSPACE_ROOT_KEY,
+                Some(&canonical_str),
+            )
+            .unwrap();
+
+        let bound_id = service.create("Project chat").unwrap();
+        let bound = ConversationRepository::new(&db)
+            .read(bound_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bound.workspace_root.as_deref(),
+            Some(canonical_str.as_str())
+        );
+
+        // Explicit workspace_root overrides the global workspace root.
+        let other_dir = TestWorkspaceDir::new("explicit");
+        let other_canonical = crate::application::workspace::validate_workspace_root(
+            &other_dir.path().to_string_lossy(),
+        )
+        .unwrap();
+        let other_str = other_canonical.to_string_lossy().into_owned();
+        let explicit_id = service
+            .create_with_workspace("Other project chat", Some(&other_str))
+            .unwrap();
+        let explicit = ConversationRepository::new(&db)
+            .read(explicit_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit.workspace_root.as_deref(), Some(other_str.as_str()));
+    }
+
+    #[test]
+    fn stage14_pr3_set_conversation_workspace_updates_and_unbinds() {
+        let db = test_db();
+        let service = ConversationService::new(&db);
+        let id = service.create("Movable chat").unwrap();
+
+        let dir = TestWorkspaceDir::new("move");
+        let raw_path = dir.path().to_string_lossy().into_owned();
+        let expected = crate::application::workspace::validate_workspace_root(&raw_path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        let assigned = service
+            .set_conversation_workspace(id, Some(&raw_path))
+            .unwrap();
+        assert_eq!(assigned.as_deref(), Some(expected.as_str()));
+        let row = ConversationRepository::new(&db).read(id).unwrap().unwrap();
+        assert_eq!(row.workspace_root.as_deref(), Some(expected.as_str()));
+
+        // Passing None unbinds back to Conversations (NULL).
+        let cleared = service.set_conversation_workspace(id, None).unwrap();
+        assert_eq!(cleared, None);
+        let row = ConversationRepository::new(&db).read(id).unwrap().unwrap();
+        assert_eq!(row.workspace_root, None);
+
+        // Missing conversation fails with NotFound.
+        let missing = service.set_conversation_workspace(999_999, Some(&raw_path));
+        assert!(matches!(
+            missing,
+            Err(ConversationError::NotFound { id: 999_999 })
+        ));
+
+        // Non-existent path fails with InvalidWorkspace.
+        let bad = service.set_conversation_workspace(id, Some("Z:\\does\\not\\exist\\nexora-test"));
+        assert!(matches!(bad, Err(ConversationError::InvalidWorkspace(_))));
     }
 }
