@@ -135,6 +135,11 @@ describe("unified collapsible left sidebar tokens & flex shell (CFS-3)", () => {
     );
     expect(declaration(app, "gap")).toBe("var(--shell-gap)");
 
+    const fullOverlayApp = ruleBody(shellSheet, ".nex-app.is-full-overlay");
+    expect(declaration(fullOverlayApp, "padding-inline-start")).toBe(
+      "var(--shell-frame)"
+    );
+
     const workspace = ruleBody(shellSheet, ".nex-workspace");
     expect(declaration(workspace, "position")).toBe("relative");
     expect(declaration(workspace, "background")).toBe("var(--bg-canvas)");
@@ -149,9 +154,15 @@ describe("unified collapsible left sidebar tokens & flex shell (CFS-3)", () => {
     expect(declaration(workspace, "contain")).toBeUndefined();
     expect(declaration(workspace, "perspective")).toBeUndefined();
 
-    // Docked sidebar drops border-inline-end; overlay keeps frame-aligned border & radius.
+    // Docked sidebar drops border-inline-end (and Tailwind border-r); transparent
+    // 1px block border aligns .nex-sidebar-head divider with .nex-tabstrip inside
+    // .nex-workspace's 1px border. Overlay keeps frame-aligned border & radius.
     const sidebar = ruleBody(dockPanelsSheet, ".nex-sidebar");
     expect(declaration(sidebar, "border-inline-end")).toBeUndefined();
+    expect(declaration(sidebar, "border-right")).toBeUndefined();
+    expect(declaration(sidebar, "border-block")).toBe("1px solid transparent");
+    const dockSource = readRepoFile("src/components/Dock.tsx");
+    expect(dockSource).not.toMatch(/\bborder-r\b/);
     const sidebarOverlay = ruleBody(dockPanelsSheet, ".nex-sidebar.is-overlay");
     expect(declaration(sidebarOverlay, "position")).toBe("fixed");
     expect(declaration(sidebarOverlay, "inset-block")).toBe(

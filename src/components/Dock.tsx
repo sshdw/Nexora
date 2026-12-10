@@ -1,7 +1,8 @@
 //! Unified Collapsible Left Sidebar — Stage 13 (`CFS-3`, `left-sidebar-spec.md`).
 //!
 //! Single full-height `<aside className="nex-sidebar">` glued to the left edge
-//! (`100vh`, `--bg-surface-1`, `1px solid var(--border)` right seam) with two
+//! (`100vh`, `--bg-surface-1`, borderless in docked mode so it flows into the
+//! outer shell frame; `1px solid var(--border)` in overlay mode) with two
 //! clean states:
 //!   - **Expanded (`256px`, `--sidebar-width`):** `40px` top header
 //!     (`NexoraMark` + `"Nexora"` + `Ctrl+B` collapse toggle), full-width
@@ -221,7 +222,7 @@ export function LeftSidebar({
         ref={asideRef}
         aria-label={t("dock.aria")}
         data-sidebar-state="collapsed"
-        className="nex-sidebar nex-dock is-collapsed bg-[var(--bg-surface-1)] border-r border-[var(--border)] pl-[7px] pr-[8px]"
+        className="nex-sidebar nex-dock is-collapsed bg-[var(--bg-surface-1)] pl-[7px] pr-[8px]"
       >
         <div className="flex flex-col items-center gap-[var(--space-1-5)]">
           <Tooltip
@@ -285,7 +286,7 @@ export function LeftSidebar({
       aria-label={t("dock.aria")}
       data-sidebar-state={overlay ? "overlay" : "expanded"}
       className={cn(
-        "nex-sidebar nex-dock is-expanded bg-[var(--bg-surface-1)] border-r border-[var(--border)]",
+        "nex-sidebar nex-dock is-expanded bg-[var(--bg-surface-1)]",
         overlay && "is-overlay"
       )}
     >

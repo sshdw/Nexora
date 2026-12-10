@@ -1337,7 +1337,7 @@ function AppShell() {
 
   return (
     <SnackbarProvider>
-      <div className="nex-app">
+      <div className={showFullOverlays ? "nex-app is-full-overlay" : "nex-app"}>
         <a className="nex-skip-link" href="#nex-main-content">
           {t("app.skipLink")}
         </a>

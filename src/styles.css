@@ -33,6 +33,10 @@
   overflow: hidden;
 }
 
+.nex-app.is-full-overlay {
+  padding-inline-start: var(--shell-frame);
+}
+
 /* ---- Framed inset workspace ("TV screen", Stage 14 #34) ----
    Wraps .nex-main and the right inspector inside one 12px rounded
    screen on --bg-canvas. Establishes positioning context for the

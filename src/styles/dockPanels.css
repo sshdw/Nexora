@@ -2,7 +2,8 @@
    Unified Collapsible Left Sidebar & Sessions — Stage 13 (`CFS-3`)
 
    Single full-height `<aside className="nex-sidebar">` glued to
-   the left edge (`100vh`, `--bg-surface-1`, `1px solid var(--border)`).
+   the left edge (`100%`, `--bg-surface-1`, borderless in docked
+   mode; `1px solid var(--border)` in overlay mode).
    - Expanded (`256px`, `--sidebar-width`): docked flex child at `>= 1180px`,
      or fixed overlay drawer with `--nex-sys-elevation-level1` at `< 1180px`.
    - Collapsed (`52px`, `--dock-width`): integer-snapped 3-icon rail.
@@ -22,6 +23,7 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-surface-1);
+  border-block: 1px solid transparent;
   overflow: hidden;
   user-select: none;
 }
