@@ -1,11 +1,12 @@
-//! Sessions panel — Stage 13 (`#29`, `#33`).
+//! Sessions panel — Stage 14 PR 2 (`#46` compact one-line rows).
 //!
-//! Searchable history drawer anchored beside the 52px left rail. Displays
-//! live run indicators directly on rows (12px monochrome Spinner for active
-//! runs; 6px `--state-warn` dot + "Approval" micro-label for parked runs),
-//! inline-flex vertically centered search magnifier, unclipped 2px×16px left
-//! `--tick` on the active row, and single Portal `<Tooltip>` hover actions on
-//! a solid `--bg-surface-2` plate.
+//! Searchable history list anchored in the collapsible left sidebar. Displays
+//! compact 32px single-line rows with leading live run indicators (12px
+//! monochrome Spinner for active runs; 6px `--state-warn` dot with tooltip and
+//! `aria-label` for parked approval runs), inline-flex vertically centered
+//! search magnifier, unclipped 2px×16px left `--tick` on the active row, and
+//! zero-shift hover/focus-within swap between right-aligned relative time and
+//! single Portal `<Tooltip>` hover actions on a solid `--bg-surface-2` plate.
 
 import { useMemo, useRef, useState } from "react";
 
@@ -16,6 +17,7 @@ import { useStrings } from "../lib/useLocale";
 import ConfirmDialog from "./ConfirmDialog";
 import IconButton from "./IconButton";
 import Toolbar from "./Toolbar";
+import Tooltip from "./Tooltip";
 import { Spinner } from "./ui/spinner";
 import {
   ArchiveIcon,
@@ -155,36 +157,29 @@ export default function SessionsPanel({
               aria-current={isCurrent ? "true" : undefined}
               onClick={() => onOpen(conversation.id)}
             >
-              <span className="nex-sessions-row-head">
-                {liveStatus === "running" ? (
+              {liveStatus === "running" ? (
+                <Tooltip portal side="top" label={t("dock.sessionsRunning")}>
                   <Spinner
-                    className="nex-sessions-status-spinner"
-                    aria-hidden="true"
+                    className="size-3 nex-sessions-status-spinner"
+                    role="img"
+                    aria-hidden={undefined}
+                    aria-label={t("dock.sessionsRunning")}
                   />
-                ) : liveStatus === "approval" ? (
+                </Tooltip>
+              ) : liveStatus === "approval" ? (
+                <Tooltip portal side="top" label={t("dock.sessionsApproval")}>
                   <span
                     className="nex-sessions-status-dot is-approval"
-                    aria-hidden="true"
+                    role="img"
+                    aria-label={t("dock.sessionsApproval")}
                   />
-                ) : null}
-                <span className="nex-sessions-row-title">
-                  {conversation.title}
-                </span>
+                </Tooltip>
+              ) : null}
+              <span className="nex-sessions-row-title">
+                {conversation.title}
               </span>
               <span className="nex-sessions-row-meta">
-                <span>
-                  {formatRelativeTime(conversation.updated_at, locale)}
-                </span>
-                {liveStatus === "approval" && (
-                  <span className="nex-sessions-status-badge is-approval">
-                    {t("dock.sessionsApproval")}
-                  </span>
-                )}
-                {liveStatus === "running" && (
-                  <span className="nex-sessions-status-badge is-running">
-                    {t("dock.sessionsRunning")}
-                  </span>
-                )}
+                {formatRelativeTime(conversation.updated_at, locale)}
               </span>
             </button>
             <div className="nex-sessions-row-actions">
@@ -194,6 +189,7 @@ export default function SessionsPanel({
               >
                 <IconButton
                   size="sm"
+                  className="size-[26px]"
                   tooltipPortal
                   tooltipSide="top"
                   label={t("list.actionRename")}
@@ -205,6 +201,7 @@ export default function SessionsPanel({
                 {isArchived ? (
                   <IconButton
                     size="sm"
+                    className="size-[26px]"
                     tooltipPortal
                     tooltipSide="top"
                     label={t("list.actionRestore")}
@@ -216,6 +213,7 @@ export default function SessionsPanel({
                 ) : (
                   <IconButton
                     size="sm"
+                    className="size-[26px]"
                     tooltipPortal
                     tooltipSide="top"
                     label={t("list.actionArchive")}
@@ -227,6 +225,7 @@ export default function SessionsPanel({
                 )}
                 <IconButton
                   size="sm"
+                  className="size-[26px]"
                   tooltipPortal
                   tooltipSide="top"
                   label={t("list.actionExport")}
@@ -237,6 +236,7 @@ export default function SessionsPanel({
                 </IconButton>
                 <IconButton
                   size="sm"
+                  className="size-[26px]"
                   tooltipPortal
                   tooltipSide="top"
                   danger

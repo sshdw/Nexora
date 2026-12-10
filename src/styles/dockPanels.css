@@ -368,10 +368,12 @@
 .nex-sessions-row {
   position: relative;
   display: flex;
-  flex-direction: column;
-  gap: var(--space-xxxs);
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-1-5);
   width: 100%;
-  padding: var(--space-1-5) var(--space-sm);
+  min-height: var(--control-h-std);
+  padding: var(--space-xxs) var(--space-sm);
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   color: var(--foreground);
@@ -434,33 +436,32 @@
   }
 }
 
-.nex-sessions-row-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  width: 100%;
-  min-width: 0;
-}
-
 .nex-sessions-row-title {
   flex: 1 1 auto;
   min-width: 0;
   font-size: var(--type-size-body-small);
-  font-weight: var(--type-weight-medium);
+  font-weight: var(--type-weight-regular);
   color: var(--foreground);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.nex-sessions-row.is-current .nex-sessions-row-title {
+  font-weight: var(--type-weight-medium);
+}
+
 .nex-sessions-row-meta {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: var(--space-xs);
-  font-size: var(--type-size-label-medium);
-  color: var(--muted-foreground);
+  flex-shrink: 0;
+  margin-inline-start: auto;
+  font-size: var(--type-size-label-small);
+  color: var(--text-3);
   font-variant-numeric: tabular-nums;
-  min-width: 0;
+  white-space: nowrap;
+  transition: opacity var(--motion-duration-hover) var(--ease-hover);
 }
 
 .nex-sessions-status-spinner {
@@ -479,19 +480,6 @@
 
 .nex-sessions-status-dot.is-approval {
   background: var(--state-warn);
-}
-
-.nex-sessions-status-badge {
-  font-size: var(--type-size-label-small);
-  font-weight: var(--type-weight-medium);
-}
-
-.nex-sessions-status-badge.is-approval {
-  color: var(--state-warn);
-}
-
-.nex-sessions-status-badge.is-running {
-  color: var(--muted-foreground);
 }
 
 /* ---- Sessions search: inline-flex 32px field so magnifier is pixel-centered (#29) ---- */
@@ -615,7 +603,7 @@
 .nex-sessions-row-actions {
   position: absolute;
   top: 50%;
-  inset-inline-end: var(--space-xxs);
+  inset-inline-end: var(--space-1-5);
   transform: translateY(-50%);
   padding-inline-start: var(--space-xxs);
   border-radius: var(--radius-sm);
@@ -635,8 +623,8 @@
   background: var(--bg-elevated);
 }
 
-.nex-sessions-item:focus-within .nex-sessions-row:not(.is-renaming):not(.is-static) {
-  padding-inline-end: 124px;
+.nex-sessions-item:focus-within .nex-sessions-row-meta {
+  opacity: 0;
 }
 
 .nex-sessions-item:focus-within .nex-sessions-row-actions {
@@ -645,8 +633,8 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .nex-sessions-item:hover .nex-sessions-row:not(.is-renaming):not(.is-static) {
-    padding-inline-end: 124px;
+  .nex-sessions-item:hover .nex-sessions-row-meta {
+    opacity: 0;
   }
 
   .nex-sessions-item:hover .nex-sessions-row-actions {
@@ -663,20 +651,22 @@
 
 /* Inline rename */
 .nex-sessions-row.is-renaming {
-  background: var(--bg-surface-1);
+  padding: 0;
+  border: none;
+  background: transparent;
 }
 
 .nex-sessions-rename-input {
   width: 100%;
-  height: var(--control-h-compact);
-  padding: 0 var(--space-xs);
+  height: var(--control-h-std);
+  padding: 0 var(--space-sm);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--bg-canvas);
   color: var(--foreground);
   font-family: inherit;
   font-size: var(--type-size-body-small);
-  font-weight: var(--type-weight-medium);
+  font-weight: var(--type-weight-regular);
 }
 
 .nex-sessions-rename-input:focus-visible {
