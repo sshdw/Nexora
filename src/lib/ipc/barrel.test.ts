@@ -189,6 +189,7 @@ const SNAPSHOT: readonly string[] = [
   "sendMessage",
   "setAccessProfile",
   "setCompatConfig",
+  "setConversationWorkspace",
   "setModelCapabilityOverride",
   "setSetting",
   "setWebSearchCredential",
@@ -415,5 +416,30 @@ it("routes saveClipboardImage with byte array and camelCase mimeType", async () 
   expect(invoke).toHaveBeenLastCalledWith("save_clipboard_image", {
     bytes: [137, 80, 78, 71],
     mimeType: "image/png",
+  });
+});
+
+it("routes setConversationWorkspace and createConversation with camelCase workspaceRoot", async () => {
+  await barrel.setConversationWorkspace(7, "D:\\projects\\nx");
+  expect(invoke).toHaveBeenLastCalledWith("set_conversation_workspace", {
+    conversationId: 7,
+    workspaceRoot: "D:\\projects\\nx",
+  });
+
+  await barrel.setConversationWorkspace(7, null);
+  expect(invoke).toHaveBeenLastCalledWith("set_conversation_workspace", {
+    conversationId: 7,
+    workspaceRoot: null,
+  });
+
+  await barrel.createConversation("Scoped chat", "D:\\projects\\nx");
+  expect(invoke).toHaveBeenLastCalledWith("create_conversation", {
+    title: "Scoped chat",
+    workspaceRoot: "D:\\projects\\nx",
+  });
+
+  await barrel.createConversation("Default chat");
+  expect(invoke).toHaveBeenLastCalledWith("create_conversation", {
+    title: "Default chat",
   });
 });
