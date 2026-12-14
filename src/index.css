@@ -202,7 +202,7 @@
 
   /* Shell & layout dimensions */
   --shell-frame: var(--space-xs);
-  --shell-gap: var(--space-xs);
+  --shell-gap: 0px;
   --workspace-radius: var(--radius-lg);
   --chrome-height: 40px;
   --pane-header-height: 32px;

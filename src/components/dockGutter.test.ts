@@ -124,9 +124,9 @@ describe("unified collapsible left sidebar tokens & flex shell (CFS-3)", () => {
     expect(composerSheet).not.toMatch(/--dock-width/);
   });
 
-  it("frames the inset .nex-workspace screen with 8px frame/gap and 12px radius (#34)", () => {
+  it("frames the inset .nex-workspace screen with 8px frame, 0px gap, and 12px radius (#34)", () => {
     expect(resolve("var(--shell-frame)")).toBe("8px");
-    expect(resolve("var(--shell-gap)")).toBe("8px");
+    expect(resolve("var(--shell-gap)")).toBe("0px");
     expect(resolve("var(--workspace-radius)")).toBe("12px");
 
     const app = ruleBody(shellSheet, ".nex-app");
