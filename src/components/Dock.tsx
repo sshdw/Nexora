@@ -393,118 +393,167 @@ export function LeftSidebar({
 
       {setup && setup.visible && (
         <section className="nex-setup" aria-label={t("setup.title")}>
-          <div className="nex-setup-entry">
-            <button
-              type="button"
-              className="nex-setup-toggle"
-              aria-expanded={setup.expanded}
-              onClick={setup.onToggleExpanded}
-            >
-              {setup.allRequiredDone && !setup.expanded ? (
-                <>
-                  <CheckIcon size={16} className="nex-setup-ready-icon" />
-                  <span className="nex-setup-label">{t("setup.ready")}</span>
-                </>
-              ) : (
-                <>
-                  <TaskIcon size={16} className="nex-setup-entry-icon" />
-                  <span className="nex-setup-label">{t("setup.title")}</span>
-                  <span className="nex-setup-progress">
-                    {setup.requiredDone}/{setup.requiredTotal}
-                  </span>
-                </>
-              )}
-              <ChevronDownIcon
-                size={16}
-                className={cn("nex-setup-chevron", setup.expanded && "is-open")}
-              />
-            </button>
-            <button
-              type="button"
-              className="nex-setup-dismiss-icon"
-              aria-label={t("setup.dismiss")}
-              onClick={setup.onDismiss}
-            >
-              <CloseIcon size={16} />
-            </button>
-          </div>
-
-          {setup.expanded && (
-            <div className="nex-setup-panel">
-              <ul className="nex-setup-list">
-                {setup.requiredSteps.map((step) => (
-                  <li
-                    key={step.id}
-                    className={cn("nex-setup-step", step.done && "is-done")}
-                  >
-                    <span className="nex-setup-glyph" aria-hidden="true">
-                      {step.done ? (
-                        <CheckIcon size={16} className="nex-setup-check" />
-                      ) : (
-                        <span className="nex-setup-dot" />
-                      )}
+          <div className="nex-setup-card">
+            <div className="nex-setup-header">
+              <button
+                type="button"
+                className="nex-setup-toggle"
+                aria-expanded={setup.expanded}
+                onClick={setup.onToggleExpanded}
+              >
+                {setup.allRequiredDone && !setup.expanded ? (
+                  <>
+                    <CheckIcon size={16} className="nex-setup-ready-icon" />
+                    <span className="nex-setup-label">{t("setup.ready")}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="nex-setup-label">{t("setup.title")}</span>
+                    <span className="nex-setup-progress">
+                      {setup.requiredDone}/{setup.requiredTotal}
                     </span>
-                    <span className="nex-setup-step-label">{step.label}</span>
-                    {!step.done && step.actionLabel && (
-                      <button
-                        type="button"
-                        className="nex-setup-step-action"
-                        onClick={step.onAction}
-                      >
-                        {step.actionLabel}
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-
-              {setup.optionalSteps.length > 0 && (
-                <>
-                  <div className="nex-setup-section-label">
-                    {t("setup.optional")}
-                  </div>
-                  <ul className="nex-setup-list">
-                    {setup.optionalSteps.map((step) => (
-                      <li
-                        key={step.id}
-                        className={cn("nex-setup-step", step.done && "is-done")}
-                      >
-                        <span className="nex-setup-glyph" aria-hidden="true">
-                          {step.done ? (
-                            <CheckIcon size={16} className="nex-setup-check" />
-                          ) : (
-                            <span className="nex-setup-dot" />
-                          )}
-                        </span>
-                        <span className="nex-setup-step-label">
-                          {step.label}
-                        </span>
-                        {!step.done && step.actionLabel && (
-                          <button
-                            type="button"
-                            className="nex-setup-step-action"
-                            onClick={step.onAction}
-                          >
-                            {step.actionLabel}
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-
-              <div className="nex-setup-panel-footer">
-                <button
-                  type="button"
-                  className="nex-setup-dismiss-btn"
-                  onClick={setup.onDismiss}
-                >
-                  {t("setup.dismiss")}
-                </button>
-              </div>
+                  </>
+                )}
+                <ChevronDownIcon
+                  size={16}
+                  className={cn(
+                    "nex-setup-chevron",
+                    setup.expanded && "is-open"
+                  )}
+                />
+              </button>
+              <button
+                type="button"
+                className="nex-setup-dismiss-icon"
+                aria-label={t("setup.dismiss")}
+                onClick={setup.onDismiss}
+              >
+                <CloseIcon size={16} />
+              </button>
             </div>
-          )}
+
+            <div
+              className="nex-setup-progress-track"
+              role="progressbar"
+              aria-label={t("setup.title")}
+              aria-valuemin={0}
+              aria-valuemax={setup.requiredTotal}
+              aria-valuenow={setup.requiredDone}
+            >
+              <div
+                className="nex-setup-progress-fill"
+                style={{
+                  transform: `scaleX(${
+                    setup.requiredTotal > 0
+                      ? Math.min(
+                          1,
+                          Math.max(0, setup.requiredDone / setup.requiredTotal)
+                        )
+                      : 0
+                  })`,
+                }}
+              />
+            </div>
+
+            {setup.expanded && (
+              <div className="nex-setup-body">
+                <ul className="nex-setup-list">
+                  {setup.requiredSteps.map((step) => (
+                    <li
+                      key={step.id}
+                      className={cn("nex-setup-step", step.done && "is-done")}
+                    >
+                      {step.done ? (
+                        <div className="nex-setup-step-row">
+                          <span className="nex-setup-glyph" aria-hidden="true">
+                            <CheckIcon size={16} className="nex-setup-check" />
+                          </span>
+                          <span className="nex-setup-step-label">
+                            {step.label}
+                          </span>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="nex-setup-step-btn"
+                          onClick={step.onAction}
+                        >
+                          <span className="nex-setup-glyph" aria-hidden="true">
+                            <span className="nex-setup-dot" />
+                          </span>
+                          <span className="nex-setup-step-label">
+                            {step.label}
+                          </span>
+                          {step.actionLabel && (
+                            <span className="nex-setup-step-action">
+                              {step.actionLabel}
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+
+                {setup.optionalSteps.length > 0 && (
+                  <>
+                    <div className="nex-setup-section-label">
+                      {t("setup.optional")}
+                    </div>
+                    <ul className="nex-setup-list">
+                      {setup.optionalSteps.map((step) => (
+                        <li
+                          key={step.id}
+                          className={cn(
+                            "nex-setup-step",
+                            step.done && "is-done"
+                          )}
+                        >
+                          {step.done ? (
+                            <div className="nex-setup-step-row">
+                              <span
+                                className="nex-setup-glyph"
+                                aria-hidden="true"
+                              >
+                                <CheckIcon
+                                  size={16}
+                                  className="nex-setup-check"
+                                />
+                              </span>
+                              <span className="nex-setup-step-label">
+                                {step.label}
+                              </span>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="nex-setup-step-btn"
+                              onClick={step.onAction}
+                            >
+                              <span
+                                className="nex-setup-glyph"
+                                aria-hidden="true"
+                              >
+                                <span className="nex-setup-dot" />
+                              </span>
+                              <span className="nex-setup-step-label">
+                                {step.label}
+                              </span>
+                              {step.actionLabel && (
+                                <span className="nex-setup-step-action">
+                                  {step.actionLabel}
+                                </span>
+                              )}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </section>
       )}
 

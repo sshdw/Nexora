@@ -497,7 +497,9 @@ export default function SessionsPanel({
     const hasMenuActions =
       (onSelectProject !== undefined && !group.isActive) ||
       (onRemoveProject !== undefined && group.registered);
-    const hasHeaderActions = onNewInProject !== undefined || hasMenuActions;
+    const actionCount =
+      (onNewInProject !== undefined ? 1 : 0) + (hasMenuActions ? 1 : 0);
+    const hasHeaderActions = actionCount > 0;
 
     return (
       <div
@@ -508,7 +510,9 @@ export default function SessionsPanel({
         <div
           ref={isMenuOpen ? menuContainerRef : undefined}
           className={
-            "nex-project-head-wrap" + (isMenuOpen ? " is-menu-open" : "")
+            "nex-project-head-wrap" +
+            (isMenuOpen ? " is-menu-open" : "") +
+            (actionCount > 0 ? ` has-actions-${actionCount}` : "")
           }
         >
           <Tooltip portal side="top" label={group.path}>
@@ -671,17 +675,20 @@ export default function SessionsPanel({
                   {t("dock.projectsGroup")}
                 </p>
                 {onAddProject && (
-                  <IconButton
-                    size="sm"
-                    className="size-[24px]"
-                    tooltipPortal
-                    tooltipSide="top"
-                    label={t("dock.addProject")}
-                    disabled={busy}
-                    onClick={() => void onAddProject()}
-                  >
-                    <PlusIcon />
-                  </IconButton>
+                  <span className="nex-projects-section-action">
+                    <IconButton
+                      size="sm"
+                      className="size-[24px]"
+                      tooltipPortal
+                      tooltipSide="top"
+                      tooltipAlign="end"
+                      label={t("dock.addProject")}
+                      disabled={busy}
+                      onClick={() => void onAddProject()}
+                    >
+                      <PlusIcon />
+                    </IconButton>
+                  </span>
                 )}
               </div>
               {projectGroups.length > 0 && (

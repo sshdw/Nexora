@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { gitInfo } from "./tauri";
 
 export const SETUP_DISMISSED_KEY = "nexora.setup.dismissed";
+export const SETUP_COLLAPSED_KEY = "nexora.setup.collapsed";
 export const SETUP_WORKSPACE_CHOSEN_KEY = "nexora.setup.workspaceChosen";
 export const SETUP_TERMINAL_OPENED_KEY = "nexora.setup.terminalOpened";
 export const SETUP_SKILLS_VIEWED_KEY = "nexora.setup.skillsViewed";
@@ -106,7 +107,9 @@ export function useSetupChecklist({
   );
   const [gitDone, setGitDone] = useState<boolean>(false);
   const [gitSettled, setGitSettled] = useState<boolean>(false);
-  const [expanded, setExpanded] = useState<boolean>(false);
+  const [expanded, setExpanded] = useState<boolean>(
+    () => !readFlag(SETUP_COLLAPSED_KEY)
+  );
   const [forceVisible, setForceVisible] = useState<boolean>(false);
 
   // Whether the one-session "Workspace ready" banner was already shown in a
@@ -189,19 +192,26 @@ export function useSetupChecklist({
         (!allRequiredDone || !readyShownPriorSessionRef.current)));
 
   const toggleExpanded = useCallback(() => {
-    setExpanded((prev) => !prev);
+    setExpanded((prev) => {
+      const next = !prev;
+      writeFlag(SETUP_COLLAPSED_KEY, !next);
+      return next;
+    });
   }, []);
 
   const closeExpanded = useCallback(() => {
+    writeFlag(SETUP_COLLAPSED_KEY, true);
     setExpanded(false);
   }, []);
 
   const openExpanded = useCallback(() => {
+    writeFlag(SETUP_COLLAPSED_KEY, false);
     setExpanded(true);
   }, []);
 
   const openFromPalette = useCallback(() => {
     writeFlag(SETUP_DISMISSED_KEY, false);
+    writeFlag(SETUP_COLLAPSED_KEY, false);
     setDismissed(false);
     setForceVisible(true);
     setExpanded(true);

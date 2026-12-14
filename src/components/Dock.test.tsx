@@ -243,7 +243,7 @@ function makeSetup(overrides: Partial<DockSetupProps> = {}): DockSetupProps {
 }
 
 describe("sidebar — Setup your workspace checklist (Stage 14 #39)", () => {
-  it("renders inline entry above Settings, expands steps with Optional micro-label, and closes on Escape", () => {
+  it("renders inset card above Settings with progress bar, clickable step rows, Optional micro-label, and closes on Escape", () => {
     const onPickWorkspace = vi.fn();
     const onCloseExpanded = vi.fn();
     const onDismiss = vi.fn();
@@ -276,10 +276,16 @@ describe("sidebar — Setup your workspace checklist (Stage 14 #39)", () => {
       ],
     });
 
-    renderDock({ expanded: true, setup });
+    const { container } = renderDock({ expanded: true, setup });
 
+    expect(container.querySelector(".nex-setup-card")).not.toBeNull();
     expect(screen.getByText("Setup your workspace")).toBeInTheDocument();
     expect(screen.getByText("1/3")).toBeInTheDocument();
+    const progressBar = screen.getByRole("progressbar", {
+      name: "Setup your workspace",
+    });
+    expect(progressBar).toHaveAttribute("aria-valuenow", "1");
+    expect(progressBar).toHaveAttribute("aria-valuemax", "3");
     expect(screen.getByText("Connect a provider")).toBeInTheDocument();
     expect(screen.getByText("Choose a workspace")).toBeInTheDocument();
     expect(screen.getByText("Git repository ready")).toBeInTheDocument();
@@ -287,18 +293,33 @@ describe("sidebar — Setup your workspace checklist (Stage 14 #39)", () => {
     expect(screen.getByText("Open the terminal")).toBeInTheDocument();
     expect(screen.getByText("Browse skills")).toBeInTheDocument();
 
-    const pickButtons = screen.getAllByRole("button", { name: "Pick" });
-    fireEvent.click(pickButtons[0]);
+    fireEvent.click(
+      screen.getByRole("button", { name: /Choose a workspace/i })
+    );
     expect(onPickWorkspace).toHaveBeenCalledTimes(1);
 
     // Escape closes the expanded checklist panel.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onCloseExpanded).toHaveBeenCalledTimes(1);
 
-    // Bottom Dismiss button calls onDismiss.
-    const dismissButtons = screen.getAllByRole("button", { name: "Dismiss" });
-    fireEvent.click(dismissButtons[dismissButtons.length - 1]);
+    // Top-right × Dismiss button calls onDismiss.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("collapses to compact header + progress card when toggled collapsed", () => {
+    const { container } = renderDock({
+      expanded: true,
+      setup: makeSetup({ expanded: false, requiredDone: 2, requiredTotal: 3 }),
+    });
+
+    expect(container.querySelector(".nex-setup-card")).not.toBeNull();
+    expect(screen.getByText("Setup your workspace")).toBeInTheDocument();
+    expect(screen.getByText("2/3")).toBeInTheDocument();
+    expect(
+      screen.getByRole("progressbar", { name: "Setup your workspace" })
+    ).toHaveAttribute("aria-valuenow", "2");
+    expect(screen.queryByText("Choose a workspace")).toBeNull();
   });
 
   it("closes checklist on first Escape in overlay mode without collapsing the overlay drawer", () => {

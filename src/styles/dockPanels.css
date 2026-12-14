@@ -345,11 +345,18 @@
   justify-content: space-between;
   gap: var(--space-xxs);
   min-height: var(--space-xl);
-  margin: var(--space-xs) var(--space-xs) var(--space-xxs);
+  margin: var(--space-xs) var(--space-xxs) var(--space-xxs) var(--space-xs);
 }
 
 .nex-projects-section-label {
   margin: 0;
+}
+
+.nex-projects-section-action {
+  flex: none;
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
 }
 
 .nex-projects-list {
@@ -365,6 +372,12 @@
 
 .nex-project-head-wrap {
   position: relative;
+}
+
+.nex-project-head-wrap > span {
+  display: flex;
+  width: 100%;
+  min-width: 0;
 }
 
 .nex-project-head {
@@ -447,13 +460,14 @@
   font-size: var(--type-size-label-small);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
+  opacity: 0;
   transition: opacity var(--motion-duration-hover) var(--ease-hover);
 }
 
 .nex-project-actions {
   position: absolute;
   top: 50%;
-  inset-inline-end: var(--space-1-5);
+  inset-inline-end: var(--space-xxs);
   transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
@@ -466,9 +480,10 @@
   transition: opacity var(--motion-duration-hover) var(--ease-hover);
 }
 
+.nex-project-head:focus-visible .nex-project-count,
 .nex-project-head-wrap:focus-within .nex-project-count,
 .nex-project-head-wrap.is-menu-open .nex-project-count {
-  opacity: 0;
+  opacity: 1;
 }
 
 .nex-project-head-wrap:focus-within .nex-project-actions,
@@ -477,14 +492,32 @@
   pointer-events: auto;
 }
 
+.nex-project-head-wrap.has-actions-1:focus-within .nex-project-head,
+.nex-project-head-wrap.has-actions-1.is-menu-open .nex-project-head {
+  padding-inline-end: 36px;
+}
+
+.nex-project-head-wrap.has-actions-2:focus-within .nex-project-head,
+.nex-project-head-wrap.has-actions-2.is-menu-open .nex-project-head {
+  padding-inline-end: 62px;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .nex-project-head-wrap:hover .nex-project-count {
-    opacity: 0;
+    opacity: 1;
   }
 
   .nex-project-head-wrap:hover .nex-project-actions {
     opacity: 1;
     pointer-events: auto;
+  }
+
+  .nex-project-head-wrap.has-actions-1:hover .nex-project-head {
+    padding-inline-end: 36px;
+  }
+
+  .nex-project-head-wrap.has-actions-2:hover .nex-project-head {
+    padding-inline-end: 62px;
   }
 }
 
@@ -952,33 +985,40 @@
 
 /* ============================================================
    Sidebar Setup Checklist — Stage 14 PR 4 (`#39`)
+   Medium-sized monochrome inset card above Settings.
    ============================================================ */
 
 .nex-setup {
   flex: none;
-  display: flex;
-  flex-direction: column;
-  padding: var(--space-xxs) var(--space-xs) 0;
-  border-top: 1px solid var(--hairline-soft);
+  padding: var(--space-xs) var(--space-xs) var(--space-xxs);
   background: var(--bg-surface-1);
 }
 
-.nex-setup-entry {
+.nex-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: 10px var(--space-sm);
+  border: 1px solid var(--hairline-soft);
+  border-radius: 10px;
+  background: var(--bg-surface-2);
+}
+
+.nex-setup-header {
   display: flex;
   align-items: center;
-  gap: var(--space-xxxs);
-  height: var(--control-h-std);
-  border-radius: var(--radius-sm);
+  gap: var(--space-xxs);
+  min-height: 22px;
 }
 
 .nex-setup-toggle {
   flex: 1 1 auto;
   min-width: 0;
-  height: var(--control-h-std);
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
-  padding-inline: var(--space-xs) var(--space-xxs);
+  margin-inline-start: calc(var(--space-xxs) * -1);
+  padding: var(--space-xxxs) var(--space-xxs);
   border-radius: var(--radius-sm);
   color: var(--foreground);
   font-size: var(--type-size-body-small);
@@ -992,20 +1032,13 @@
 
 @media (hover: hover) and (pointer: fine) {
   .nex-setup-toggle:hover {
-    background: var(--bg-surface-2);
+    background: var(--bg-elevated);
   }
 }
 
 .nex-setup-toggle:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
-}
-
-.nex-setup-entry-icon {
-  flex-shrink: 0;
-  width: 15px;
-  height: 15px;
-  color: var(--text-3);
 }
 
 .nex-setup-ready-icon {
@@ -1048,8 +1081,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
+  margin-inline-end: calc(var(--space-xxs) * -1);
   border-radius: var(--radius-xs);
   color: var(--text-3);
   cursor: pointer;
@@ -1065,7 +1099,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .nex-setup-dismiss-icon:hover {
-    background: var(--bg-surface-2);
+    background: var(--bg-elevated);
     color: var(--foreground);
   }
 }
@@ -1075,36 +1109,80 @@
   outline-offset: 1px;
 }
 
-.nex-setup-panel {
+.nex-setup-progress-track {
+  width: 100%;
+  height: var(--space-xxxs);
+  border-radius: var(--radius-full);
+  background: var(--hairline-soft);
+  overflow: hidden;
+}
+
+.nex-setup-progress-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--foreground);
+  transform-origin: left center;
+  transition: transform var(--motion-duration-micro) var(--ease-out);
+}
+
+.nex-setup-body {
   display: flex;
   flex-direction: column;
   gap: var(--space-xxxs);
-  margin-top: var(--space-xxs);
   padding-top: var(--space-xxs);
   border-top: 1px solid var(--hairline-soft);
-  background: var(--bg-surface-1);
-  max-height: 320px;
+  max-height: 240px;
   overflow-y: auto;
 }
 
 .nex-setup-list {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: var(--space-xxxs);
 }
 
 .nex-setup-step {
   display: flex;
+}
+
+.nex-setup-step-row,
+.nex-setup-step-btn {
+  display: flex;
   align-items: center;
   gap: var(--space-xs);
-  min-height: var(--control-h-std);
-  padding-inline: var(--space-xs) var(--space-xxs);
+  width: 100%;
+  min-height: var(--control-h-compact);
+  padding: 0 var(--space-1-5);
   border-radius: var(--radius-sm);
   font-size: var(--type-size-body-small);
   color: var(--foreground);
+  text-align: start;
 }
 
-.nex-setup-step.is-done {
+.nex-setup-step-btn {
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-setup-step-btn:hover {
+    background: var(--bg-elevated);
+  }
+
+  .nex-setup-step-btn:hover .nex-setup-step-action {
+    color: var(--foreground);
+  }
+}
+
+.nex-setup-step-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.nex-setup-step.is-done .nex-setup-step-row {
   color: var(--muted-foreground);
 }
 
@@ -1141,75 +1219,17 @@
 
 .nex-setup-step-action {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: var(--control-h-compact);
-  padding-inline: var(--space-xs);
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: var(--type-size-label-medium);
+  color: var(--text-3);
+  font-size: var(--type-size-label-small);
   font-weight: var(--type-weight-medium);
-  cursor: pointer;
-  transition:
-    background-color var(--motion-duration-hover) var(--ease-hover),
-    color var(--motion-duration-hover) var(--ease-hover);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .nex-setup-step-action:hover {
-    background: var(--bg-surface-2);
-    color: var(--foreground);
-  }
-}
-
-.nex-setup-step-action:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
+  transition: color var(--motion-duration-hover) var(--ease-hover);
 }
 
 .nex-setup-section-label {
-  padding: var(--space-xs) var(--space-xs) var(--space-xxxs);
+  padding: var(--space-1-5) var(--space-1-5) var(--space-xxxs);
   font-size: var(--type-size-label-small);
   font-weight: var(--type-weight-medium);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-3);
-}
-
-.nex-setup-panel-footer {
-  display: flex;
-  align-items: center;
-  margin-top: var(--space-xxs);
-  padding: var(--space-xxs) var(--space-xxs) var(--space-xxs);
-  border-top: 1px solid var(--hairline-soft);
-}
-
-.nex-setup-dismiss-btn {
-  display: inline-flex;
-  align-items: center;
-  height: var(--control-h-compact);
-  padding-inline: var(--space-xs);
-  border-radius: var(--radius-sm);
-  color: var(--text-3);
-  font-size: var(--type-size-label-medium);
-  font-weight: var(--type-weight-medium);
-  cursor: pointer;
-  transition:
-    background-color var(--motion-duration-hover) var(--ease-hover),
-    color var(--motion-duration-hover) var(--ease-hover);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .nex-setup-dismiss-btn:hover {
-    background: var(--bg-surface-2);
-    color: var(--foreground);
-  }
-}
-
-.nex-setup-dismiss-btn:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
 }

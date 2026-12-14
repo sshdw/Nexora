@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  SETUP_COLLAPSED_KEY,
   SETUP_READY_SHOWN_KEY,
   SETUP_WORKSPACE_CHOSEN_KEY,
   useSetupChecklist,
@@ -162,5 +163,58 @@ describe("useSetupChecklist", () => {
     expect(result.current.expanded).toBe(false);
     expect(result.current.visible).toBe(true);
     expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe("1");
+  });
+
+  it("defaults to expanded when incomplete and respects explicit user collapse", async () => {
+    gitInfoMock.mockResolvedValue({ branch: "main" });
+
+    const { result, unmount } = renderHook(
+      (props: UseSetupChecklistOptions) => useSetupChecklist(props),
+      {
+        initialProps: {
+          anyProviderAvailable: false,
+          workspaceRoot: "/repo",
+          providersLoading: false,
+          workspaceLoading: false,
+        },
+      }
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.visible).toBe(true);
+    expect(result.current.allRequiredDone).toBe(false);
+    expect(result.current.expanded).toBe(true);
+
+    act(() => {
+      result.current.toggleExpanded();
+    });
+    expect(result.current.expanded).toBe(false);
+    expect(window.localStorage.getItem(SETUP_COLLAPSED_KEY)).toBe("1");
+
+    unmount();
+
+    // Remounting preserves the explicit user collapse preference.
+    const second = renderHook(
+      (props: UseSetupChecklistOptions) => useSetupChecklist(props),
+      {
+        initialProps: {
+          anyProviderAvailable: false,
+          workspaceRoot: "/repo",
+          providersLoading: false,
+          workspaceLoading: false,
+        },
+      }
+    );
+    expect(second.result.current.expanded).toBe(false);
+
+    // Palette reopen clears collapse and expands again.
+    act(() => {
+      second.result.current.openFromPalette();
+    });
+    expect(second.result.current.expanded).toBe(true);
+    expect(window.localStorage.getItem(SETUP_COLLAPSED_KEY)).toBeNull();
   });
 });

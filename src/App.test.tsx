@@ -293,6 +293,7 @@ beforeEach(() => {
   state.onAttachFile = null;
   window.localStorage.setItem("nexora.onboarding.completed", "1");
   window.localStorage.removeItem("nexora.setup.dismissed");
+  window.localStorage.removeItem("nexora.setup.collapsed");
   window.localStorage.removeItem("nexora.setup.workspaceChosen");
   window.localStorage.removeItem("nexora.setup.terminalOpened");
   window.localStorage.removeItem("nexora.setup.skillsViewed");
@@ -1226,14 +1227,20 @@ describe("App — Stage5 PR5A shell integration", () => {
         expect(within(setupToggle).getByText("2/3")).toBeInTheDocument();
       });
 
-      // Expand inline panel.
-      fireEvent.click(setupToggle);
+      // Default open when incomplete: checklist rows are immediately visible.
       expect(screen.getByText("Connect a provider")).toBeInTheDocument();
       expect(screen.getByText("Choose a workspace")).toBeInTheDocument();
       expect(screen.getByText("Git repository ready")).toBeInTheDocument();
       expect(screen.getByText("Optional")).toBeInTheDocument();
       expect(screen.getByText("Open the terminal")).toBeInTheDocument();
       expect(screen.getByText("Browse skills")).toBeInTheDocument();
+
+      // Toggling collapses the card body while keeping the header + progress bar.
+      fireEvent.click(setupToggle);
+      expect(screen.queryByText("Choose a workspace")).toBeNull();
+      expect(
+        screen.getByRole("progressbar", { name: "Setup your workspace" })
+      ).toBeInTheDocument();
 
       // Dismissing writes nexora.setup.dismissed and hides the entry.
       const dismissButtons = screen.getAllByRole("button", { name: "Dismiss" });
