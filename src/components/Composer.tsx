@@ -61,7 +61,7 @@ import ComposerPromptSheet from "./ComposerPromptSheet";
        re-renders from the prop when the write lands.
    ============================================================ */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useComposerPopoverLayout } from "../lib/composerPopover";
 import { formatBytes } from "../lib/format";
@@ -259,6 +259,11 @@ function mentionItemIcon(id: string, kind: "workspace" | "attachment" | "action"
   return <FolderIcon size={16} />;
 }
 
+export function clampCaretPosition(position: number, textLength: number): number {
+  if (!Number.isFinite(position) || textLength <= 0) return 0;
+  return Math.max(0, Math.min(Math.trunc(position), textLength));
+}
+
 function mentionAt(draft: string, caret: number) {
   const match = /(?:^|\s)(\/?@)(\S*)$/.exec(draft.slice(0, caret));
   if (!match) return null;
@@ -337,9 +342,14 @@ export default function Composer({
   const accessLayout = useComposerPopoverLayout();
   const [slashHighlight, setSlashHighlight] = useState<number | null>(null);
   const slashListId = useId();
+  const plusListId = useId();
+  const plusListRef = useRef<HTMLDivElement>(null);
+  const plusTriggerRef = useRef<HTMLButtonElement>(null);
+  const [plusActiveIndex, setPlusActiveIndex] = useState<number | null>(null);
   const [mentionHighlight, setMentionHighlight] = useState(0);
   const [caret, setCaret] = useState<number | null>(null);
   const includedCaret = useRef<number | null>(null);
+  const composingRef = useRef(false);
   const handoffTargetRef = useRef<"slash" | "mention" | null>(null);
   const handoffGuardRef = useRef(false);
   const handoffRafRef = useRef<number | null>(null);
@@ -490,14 +500,14 @@ export default function Composer({
         handoffGuardRef.current = false;
         const el = fieldRef.current;
         el?.focus();
-        if (
-          el &&
-          includedCaret.current !== null &&
-          el.value.length >= includedCaret.current
-        ) {
-          el.setSelectionRange(includedCaret.current, includedCaret.current);
-          includedCaret.current = null;
+        if (el && includedCaret.current !== null && !composingRef.current) {
+          const clamped = clampCaretPosition(
+            includedCaret.current,
+            el.value.length
+          );
+          el.setSelectionRange(clamped, clamped);
         }
+        includedCaret.current = null;
       });
     },
     [caret, draft, onDraftChange]
@@ -866,10 +876,116 @@ export default function Composer({
 
   const sheet = promptContext?.sheet;
   useEffect(() => {
-    if (sheet || includedCaret.current === null) return;
-    fieldRef.current?.setSelectionRange(includedCaret.current, includedCaret.current);
+    if (sheet || includedCaret.current === null || composingRef.current) return;
+    const el = fieldRef.current;
+    if (el) {
+      const clamped = clampCaretPosition(
+        includedCaret.current,
+        el.value.length
+      );
+      el.setSelectionRange(clamped, clamped);
+    }
     includedCaret.current = null;
   }, [draft, sheet]);
+
+  const plusItems = useMemo(() => {
+    const items: Array<{
+      id: "attach" | "slash" | "mention" | "plan";
+      role: "menuitem" | "menuitemcheckbox";
+      label: string;
+      hint?: string;
+      hintAriaHidden?: boolean;
+      disabled: boolean;
+      checked?: boolean;
+      separatorBefore?: boolean;
+      run: () => void;
+    }> = [
+      {
+        id: "attach",
+        role: "menuitem",
+        label: t("conv.plusMenuAttach"),
+        disabled: busy || attachmentsBusy || live,
+        run: () => {
+          setPlusOpen(false);
+          onPickFiles();
+        },
+      },
+      {
+        id: "slash",
+        role: "menuitem",
+        label: t("conv.plusMenuCommands"),
+        hint: "/",
+        hintAriaHidden: true,
+        disabled: busy,
+        run: () => handoffFromPlus("slash"),
+      },
+      {
+        id: "mention",
+        role: "menuitem",
+        label: t("conv.plusMenuMentions"),
+        hint: "@",
+        hintAriaHidden: true,
+        disabled: busy,
+        run: () => handoffFromPlus("mention"),
+      },
+    ];
+    if (agentMode) {
+      items.push({
+        id: "plan",
+        role: "menuitemcheckbox",
+        label: t("conv.planToggleAria"),
+        hint: t("conv.plusMenuPlanHint"),
+        disabled: busy,
+        checked: effectivePlan,
+        separatorBefore: true,
+        run: () => {
+          togglePlanMode();
+          setPlusOpen(false);
+          fieldRef.current?.focus();
+        },
+      });
+    }
+    return items;
+  }, [
+    agentMode,
+    attachmentsBusy,
+    busy,
+    effectivePlan,
+    handoffFromPlus,
+    live,
+    onPickFiles,
+    t,
+    togglePlanMode,
+  ]);
+
+  const firstEnabledPlusIndex = plusItems.findIndex((item) => !item.disabled);
+  const resolvedPlusIndex =
+    plusActiveIndex !== null &&
+    plusActiveIndex >= 0 &&
+    plusActiveIndex < plusItems.length &&
+    !plusItems[plusActiveIndex]?.disabled
+      ? plusActiveIndex
+      : firstEnabledPlusIndex >= 0
+        ? firstEnabledPlusIndex
+        : null;
+  const activePlusItemId =
+    resolvedPlusIndex !== null
+      ? `${plusListId}-${plusItems[resolvedPlusIndex]!.id}`
+      : undefined;
+
+  const stepPlusIndex = useCallback(
+    (current: number | null, delta: 1 | -1): number | null => {
+      const len = plusItems.length;
+      if (len === 0) return null;
+      const start = current ?? (delta === 1 ? -1 : 0);
+      for (let offset = 1; offset <= len; offset += 1) {
+        const candidate = (start + delta * offset + len) % len;
+        if (!plusItems[candidate]?.disabled) return candidate;
+      }
+      return null;
+    },
+    [plusItems]
+  );
 
   const runExactSlash = () => {
     if (slashQuery) {
@@ -1230,7 +1346,7 @@ export default function Composer({
                         className="nex-composer-plan-chip-icon"
                       />
                       <span className="nex-composer-plan-chip-label">
-                        {t("conv.planLabel")}
+                        {t("conv.planToggleAria")}
                       </span>
                     </span>
                   </Tooltip>
@@ -1333,6 +1449,30 @@ export default function Composer({
               aria-controls={slashOpen && slashItems.length > 0 ? slashListId : undefined}
               aria-activedescendant={slashOpen && slashItems.length > 0 ? `${slashListId}-${activeSlashIndex}` : undefined}
               disabled={busy}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={(event) => {
+                composingRef.current = false;
+                setCaret(
+                  clampCaretPosition(
+                    event.currentTarget.selectionStart,
+                    event.currentTarget.value.length
+                  )
+                );
+              }}
+              onFocus={(event) => {
+                if (!composingRef.current && event.currentTarget.value.length === 0) {
+                  event.currentTarget.setSelectionRange(0, 0);
+                  setCaret(0);
+                }
+              }}
+              onClick={(event) => {
+                if (!composingRef.current && event.currentTarget.value.length === 0) {
+                  event.currentTarget.setSelectionRange(0, 0);
+                  setCaret(0);
+                }
+              }}
               onChange={(event) => handleDraftInput(event.target.value, event.target.selectionStart)}
               onSelect={(event) => {
                 const field = event.currentTarget;
@@ -1499,7 +1639,12 @@ export default function Composer({
               <Popover
                 open={plusOpen}
                 onOpenChange={(next) => {
-                  if (next) plusLayout.measure();
+                  if (next) {
+                    plusLayout.measure();
+                    setPlusActiveIndex(
+                      firstEnabledPlusIndex >= 0 ? firstEnabledPlusIndex : null
+                    );
+                  }
                   setPlusOpen(next);
                   if (next) {
                     setSlashOpen(false);
@@ -1514,6 +1659,7 @@ export default function Composer({
                   >
                     <PopoverTrigger asChild>
                       <Button
+                        ref={plusTriggerRef}
                         type="button"
                         variant="ghost"
                         size="icon-sm"
@@ -1537,6 +1683,10 @@ export default function Composer({
                       : { maxHeight: plusLayout.maxHeight }
                   }
                   className="nex-composer-plus-menu"
+                  onOpenAutoFocus={(event) => {
+                    event.preventDefault();
+                    plusListRef.current?.focus();
+                  }}
                   onCloseAutoFocus={(event) => {
                     if (handoffTargetRef.current !== null) {
                       event.preventDefault();
@@ -1549,83 +1699,124 @@ export default function Composer({
                     {t("conv.plusMenuHeader")}
                   </p>
                   <div
+                    ref={plusListRef}
                     role="menu"
+                    tabIndex={-1}
                     aria-label={t("conv.plusMenuTitle")}
+                    aria-activedescendant={activePlusItemId}
                     className="nex-composer-plus-list"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="nex-composer-trigger-option"
-                      disabled={busy || attachmentsBusy || live}
-                      onClick={() => {
+                    onKeyDown={(event) => {
+                      if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        setPlusActiveIndex((cur) =>
+                          stepPlusIndex(cur ?? resolvedPlusIndex, 1)
+                        );
+                        return;
+                      }
+                      if (event.key === "ArrowUp") {
+                        event.preventDefault();
+                        setPlusActiveIndex((cur) =>
+                          stepPlusIndex(cur ?? resolvedPlusIndex, -1)
+                        );
+                        return;
+                      }
+                      if (event.key === "Home") {
+                        event.preventDefault();
+                        const first = plusItems.findIndex((i) => !i.disabled);
+                        setPlusActiveIndex(first >= 0 ? first : null);
+                        return;
+                      }
+                      if (event.key === "End") {
+                        event.preventDefault();
+                        let last = -1;
+                        for (let i = plusItems.length - 1; i >= 0; i -= 1) {
+                          if (!plusItems[i]!.disabled) {
+                            last = i;
+                            break;
+                          }
+                        }
+                        setPlusActiveIndex(last >= 0 ? last : null);
+                        return;
+                      }
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        if (resolvedPlusIndex !== null) {
+                          const target = plusItems[resolvedPlusIndex];
+                          if (target && !target.disabled) target.run();
+                        }
+                        return;
+                      }
+                      if (event.key === "Escape") {
+                        event.preventDefault();
                         setPlusOpen(false);
-                        onPickFiles();
-                      }}
-                    >
-                      <span className="nex-composer-trigger-icon">
-                        <PaperclipIcon />
-                      </span>
-                      <span className="nex-composer-plus-label">
-                        {t("conv.plusMenuAttach")}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="nex-composer-trigger-option"
-                      disabled={busy}
-                      onClick={() => handoffFromPlus("slash")}
-                    >
-                      <code className="nex-composer-trigger-cmd">/</code>
-                      <span className="nex-composer-plus-label">
-                        {t("conv.plusMenuCommands")}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="nex-composer-trigger-option"
-                      disabled={busy}
-                      onClick={() => handoffFromPlus("mention")}
-                    >
-                      <code className="nex-composer-trigger-cmd">@</code>
-                      <span className="nex-composer-plus-label">
-                        {t("conv.plusMenuMentions")}
-                      </span>
-                    </button>
-                    {agentMode && (
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={effectivePlan}
-                        className="nex-composer-trigger-option"
-                        disabled={busy}
-                        onClick={() => {
-                          togglePlanMode();
-                          setPlusOpen(false);
-                          fieldRef.current?.focus();
-                        }}
-                      >
-                        <span className="nex-composer-trigger-icon">
-                          <TaskIcon size={16} />
-                        </span>
-                        <span className="nex-composer-plus-label">
-                          {t("conv.planToggleAria")}
-                        </span>
-                        <span className="nex-composer-plus-hint">
-                          {t("conv.plusMenuPlanHint")}
-                        </span>
-                        {effectivePlan && (
+                        plusTriggerRef.current?.focus();
+                      }
+                    }}
+                  >
+                    {plusItems.map((item, idx) => (
+                      <Fragment key={item.id}>
+                        {item.separatorBefore && (
+                          <div
+                            role="separator"
+                            className="nex-composer-plus-sep"
+                          />
+                        )}
+                        <button
+                          id={`${plusListId}-${item.id}`}
+                          type="button"
+                          role={item.role}
+                          tabIndex={-1}
+                          aria-checked={
+                            item.role === "menuitemcheckbox"
+                              ? item.checked
+                              : undefined
+                          }
+                          className={
+                            "nex-composer-trigger-option" +
+                            (idx === resolvedPlusIndex ? " is-highlighted" : "")
+                          }
+                          disabled={item.disabled}
+                          onMouseEnter={() => {
+                            if (!item.disabled) setPlusActiveIndex(idx);
+                          }}
+                          onClick={item.run}
+                        >
                           <span
-                            className="nex-composer-plus-check"
+                            className="nex-composer-trigger-icon"
                             aria-hidden="true"
                           >
-                            <CheckIcon size={16} />
+                            {item.id === "attach" ? (
+                              <PaperclipIcon size={16} />
+                            ) : item.id === "slash" ? (
+                              <code className="nex-composer-plus-glyph">/</code>
+                            ) : item.id === "mention" ? (
+                              <code className="nex-composer-plus-glyph">@</code>
+                            ) : (
+                              <TaskIcon size={16} />
+                            )}
                           </span>
-                        )}
-                      </button>
-                    )}
+                          <span className="nex-composer-plus-label">
+                            {item.label}
+                          </span>
+                          {item.hint && (
+                            <span
+                              className="nex-composer-plus-hint"
+                              aria-hidden={item.hintAriaHidden || undefined}
+                            >
+                              {item.hint}
+                            </span>
+                          )}
+                          {item.role === "menuitemcheckbox" && item.checked && (
+                            <span
+                              className="nex-composer-plus-check"
+                              aria-hidden="true"
+                            >
+                              <CheckIcon size={16} />
+                            </span>
+                          )}
+                        </button>
+                      </Fragment>
+                    ))}
                   </div>
                 </PopoverContent>
               </Popover>

@@ -1442,7 +1442,7 @@
   color: var(--text-3);
 }
 
-/* ---- Plan active chip + compact skill chips (Stage 13 UI-PR 6) ---- */
+/* ---- Quiet Plan indicator + borderless skill/context tokens (Stage 14 PR 5) ---- */
 
 .nex-composer-prompt-row {
   display: flex;
@@ -1457,13 +1457,13 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-xxs);
-  height: 26px;
-  min-height: 26px;
-  padding: 0 var(--space-xxs) 0 var(--space-xs);
-  border-radius: var(--radius-sm);
-  background: var(--secondary);
-  border: 1px solid var(--border);
-  color: var(--foreground);
+  height: 24px;
+  min-height: 24px;
+  padding: 0 var(--space-xxxs);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted-foreground);
   font-size: var(--type-size-label-medium);
   font-weight: var(--type-weight-medium);
   line-height: 1;
@@ -1479,7 +1479,7 @@
   flex: none;
   width: 14px;
   height: 14px;
-  color: var(--foreground);
+  color: var(--text-3);
 }
 
 .nex-composer-plan-chip-label {
@@ -1488,13 +1488,37 @@
 
 .nex-composer-plan-chip .nex-chip-remove,
 .nex-composer-attachments .nex-chip.nex-composer-compact-chip .nex-chip-remove {
-  width: 18px;
-  height: 18px;
-  min-width: 18px;
-  min-height: 18px;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
   padding: 0;
   border-radius: var(--radius-xs);
-  color: var(--muted-foreground);
+  color: var(--text-3);
+  opacity: 0;
+  transition:
+    opacity var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard),
+    color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard);
+}
+
+.nex-composer-plan-chip:hover .nex-chip-remove,
+.nex-composer-plan-chip:focus-within .nex-chip-remove,
+.nex-composer-attachments
+  .nex-chip.nex-composer-compact-chip:hover
+  .nex-chip-remove,
+.nex-composer-attachments
+  .nex-chip.nex-composer-compact-chip:focus-within
+  .nex-chip-remove {
+  opacity: 1;
+}
+
+.nex-composer-plan-chip .nex-chip-remove:hover,
+.nex-composer-attachments
+  .nex-chip.nex-composer-compact-chip
+  .nex-chip-remove:hover {
+  color: var(--foreground);
 }
 
 .nex-composer-plan-chip .nex-chip-remove svg,
@@ -1506,14 +1530,46 @@
   height: 12px;
 }
 
+.nex-composer-plan-chip + .nex-composer-attachments::before {
+  content: "·";
+  color: var(--text-3);
+  align-self: center;
+  pointer-events: none;
+}
+
 .nex-composer-attachments .nex-chip.nex-composer-compact-chip {
-  height: 26px;
-  min-height: 26px;
+  height: 24px;
+  min-height: 24px;
   gap: var(--space-xxs);
-  padding: 0 var(--space-xxs) 0 var(--space-xs);
-  border-radius: var(--radius-sm);
+  padding: 0 var(--space-xxxs);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted-foreground);
   font-size: var(--type-size-label-medium);
   line-height: 1;
+}
+
+.nex-composer-attachments .nex-chip.nex-composer-compact-chip:hover {
+  background: transparent;
+  color: var(--foreground);
+}
+
+.nex-composer-attachments
+  .nex-chip.nex-composer-compact-chip
+  + .nex-chip.nex-composer-compact-chip::before {
+  content: "·";
+  color: var(--text-3);
+  margin-inline-end: var(--space-xxs);
+  pointer-events: none;
+}
+
+.nex-composer-attachments .nex-chip.nex-composer-compact-chip .nex-chip-name,
+.nex-composer-attachments
+  .nex-chip.nex-composer-compact-chip
+  .nex-prompt-chip-name {
+  color: inherit;
+  font-size: var(--type-size-label-medium);
 }
 
 .nex-composer-attachments .nex-chip.nex-composer-compact-chip code {
@@ -1567,9 +1623,8 @@
 }
 
 .nex-composer-plus-menu {
-  width: max-content;
-  min-width: 280px;
-  max-width: min(320px, calc(100vw - var(--space-lg)));
+  width: 260px;
+  max-width: calc(100vw - 20px);
   overflow-y: auto;
   padding: var(--space-1-5);
   gap: var(--space-xxs);
@@ -1581,7 +1636,7 @@
 
 .nex-composer-plus-header {
   margin: 0;
-  padding: var(--space-xxs) var(--space-xs);
+  padding: var(--space-xxs) var(--space-xs) var(--space-1-5);
   font-size: var(--type-size-label-medium);
   font-weight: var(--type-weight-medium);
   color: var(--text-3);
@@ -1591,6 +1646,35 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-xxxs);
+  outline: none;
+}
+
+.nex-composer-plus-sep {
+  height: 1px;
+  margin: var(--space-xxs) 0;
+  background: var(--hairline-soft);
+}
+
+.nex-composer-plus-menu .nex-composer-trigger-icon {
+  width: 16px;
+  height: 16px;
+  justify-content: center;
+  color: var(--text-3);
+}
+
+.nex-composer-plus-glyph {
+  font-family: var(--font-mono);
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  line-height: 1;
+  color: var(--text-3);
+}
+
+.nex-composer-plus-menu .nex-composer-trigger-option:focus-visible,
+.nex-composer-plus-menu .nex-composer-trigger-option.is-highlighted {
+  outline: none;
+  background: var(--bg-surface-2);
+  color: var(--foreground);
 }
 
 .nex-composer-plus-label {
@@ -1601,9 +1685,11 @@
   white-space: nowrap;
   color: var(--foreground);
   font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-regular);
 }
 
 .nex-composer-plus-hint {
+  margin-inline-start: auto;
   flex: none;
   font-family: var(--font-mono);
   font-size: var(--type-size-label-small);
