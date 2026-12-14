@@ -61,6 +61,8 @@ export function markSetupSkillsViewed(): void {
 export interface UseSetupChecklistOptions {
   anyProviderAvailable: boolean;
   workspaceRoot: string | null;
+  providersLoading?: boolean;
+  workspaceLoading?: boolean;
 }
 
 export interface SetupChecklistStore {
@@ -87,6 +89,8 @@ export interface SetupChecklistStore {
 export function useSetupChecklist({
   anyProviderAvailable,
   workspaceRoot,
+  providersLoading = false,
+  workspaceLoading = false,
 }: UseSetupChecklistOptions): SetupChecklistStore {
   const [dismissed, setDismissed] = useState<boolean>(() =>
     readFlag(SETUP_DISMISSED_KEY)
@@ -101,6 +105,7 @@ export function useSetupChecklist({
     readFlag(SETUP_SKILLS_VIEWED_KEY)
   );
   const [gitDone, setGitDone] = useState<boolean>(false);
+  const [gitSettled, setGitSettled] = useState<boolean>(false);
   const [expanded, setExpanded] = useState<boolean>(false);
   const [forceVisible, setForceVisible] = useState<boolean>(false);
 
@@ -130,30 +135,39 @@ export function useSetupChecklist({
 
   // Honest Git readiness probe: resolves iff the effective workspace is a git repo.
   useEffect(() => {
-    if (dismissed) return;
+    if (dismissed || workspaceLoading) return;
     let cancelled = false;
     void gitInfo(1)
       .then(() => {
-        if (!cancelled) setGitDone(true);
+        if (!cancelled) {
+          setGitDone(true);
+          setGitSettled(true);
+        }
       })
       .catch(() => {
-        if (!cancelled) setGitDone(false);
+        if (!cancelled) {
+          setGitDone(false);
+          setGitSettled(true);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [dismissed, workspaceRoot]);
+  }, [dismissed, workspaceLoading, workspaceRoot]);
 
   const providerDone = anyProviderAvailable;
   const requiredDone =
     (providerDone ? 1 : 0) + (workspaceDone ? 1 : 0) + (gitDone ? 1 : 0);
   const requiredTotal = 3;
   const allRequiredDone = requiredDone === requiredTotal;
+  const signalsSettled = !providersLoading && !workspaceLoading && gitSettled;
 
   // When all 3 required steps complete: collapse the expanded panel and record
   // `readyShown` so the entry shows `Workspace ready` for this session and
-  // hides automatically on the next session.
+  // hides automatically on the next session. Wait until async startup probes
+  // settle so Session 2 does not wipe `readyShown` while signals are loading.
   useEffect(() => {
+    if (!signalsSettled) return;
     if (allRequiredDone) {
       if (!prevAllRequiredDoneRef.current) {
         setExpanded(false);
@@ -164,11 +178,15 @@ export function useSetupChecklist({
       writeFlag(SETUP_READY_SHOWN_KEY, false);
     }
     prevAllRequiredDoneRef.current = allRequiredDone;
-  }, [allRequiredDone]);
+  }, [allRequiredDone, signalsSettled]);
 
+  const suppressWhileSettling =
+    !signalsSettled && readyShownPriorSessionRef.current;
   const visible =
     !dismissed &&
-    (forceVisible || !allRequiredDone || !readyShownPriorSessionRef.current);
+    (forceVisible ||
+      (!suppressWhileSettling &&
+        (!allRequiredDone || !readyShownPriorSessionRef.current)));
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => !prev);

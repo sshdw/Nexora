@@ -1602,6 +1602,7 @@ export default function ConversationView({
         />
       )}
       <Composer
+        isActive={isActive}
         draft={draft}
         promptContext={promptContext}
         onReview={handleReview}

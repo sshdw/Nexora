@@ -200,6 +200,8 @@ export interface ComposerProps {
   promptContext?: ComposerContextState;
   onReview?: (view: PromptContextView) => Promise<boolean>;
   onUndo?: () => void;
+  /** Whether this composer belongs to the primary active pane (defaults to true). */
+  isActive?: boolean;
 }
 
 const CONTEXT_SELECTORS = ["file", "folder", "diff", "symbol"] as const;
@@ -315,6 +317,7 @@ export default function Composer({
   promptContext,
   onReview,
   onUndo,
+  isActive = true,
 }: ComposerProps) {
   const { t } = useStrings();
   const busy = sending || agentBusy;
@@ -906,14 +909,14 @@ export default function Composer({
   };
   const fieldFocus = () => fieldRef.current?.focus();
   useEffect(() => {
-    if (conversationId === null || !promptContext) return;
+    if (!isActive || conversationId === null || !promptContext) return;
     const onOpenSkills = () => {
       void promptContext.refresh();
       promptContext.setSheet({ kind: "skills" });
     };
     window.addEventListener("nexora:open-skills", onOpenSkills);
     return () => window.removeEventListener("nexora:open-skills", onOpenSkills);
-  }, [conversationId, promptContext]);
+  }, [isActive, conversationId, promptContext]);
   const finishContext = () => {
     const token = sheet?.kind === "context" ? sheet.token : undefined;
     if (!token || token.draft !== draft) return;

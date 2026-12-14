@@ -964,6 +964,8 @@ function AppShell() {
   const setupChecklist = useSetupChecklist({
     anyProviderAvailable,
     workspaceRoot: workspace.root,
+    providersLoading: providers.loading,
+    workspaceLoading: workspace.loading,
   });
 
   const openSetupChecklist = useCallback(() => {
@@ -997,16 +999,21 @@ function AppShell() {
     setupChecklist.openExpanded();
   }, [narrowViewport, setupChecklist]);
 
+  const activeConversation =
+    tabs.activeId !== null
+      ? conversations.find((c) => c.id === tabs.activeId)
+      : undefined;
+
   const handleSetupOpenSkills = useCallback(() => {
     if (narrowViewport) setSidebarExpanded(false);
-    if (tabs.activeId !== null) {
+    if (activeConversation !== undefined) {
       router.closeAll();
       window.dispatchEvent(new Event("nexora:open-skills"));
     } else {
       markSetupSkillsViewed();
       router.openLibrary();
     }
-  }, [narrowViewport, router, tabs.activeId]);
+  }, [activeConversation, narrowViewport, router]);
 
   const dockSetup: DockSetupProps = useMemo(
     () => ({
@@ -1177,10 +1184,6 @@ function AppShell() {
     }
   });
 
-  const activeConversation =
-    tabs.activeId !== null
-      ? conversations.find((c) => c.id === tabs.activeId)
-      : undefined;
   const splitConversation =
     tabs.splitId !== null
       ? conversations.find((c) => c.id === tabs.splitId)
