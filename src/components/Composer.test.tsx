@@ -58,7 +58,7 @@ import { type ComposerPromptDraft, useComposerContext } from "../lib/useComposer
 import { LOCALE_KEY, LocaleProvider } from "../lib/useLocale";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import ComposerAutonomyHint from "./ComposerAutonomyHint";
-import Composer, { type ComposerProps } from "./Composer";
+import Composer, { clampCaretPosition, type ComposerProps } from "./Composer";
 
 const { tauriDragHandlers } = vi.hoisted(() => ({
   tauriDragHandlers: new Set<(event: { payload: unknown }) => void>(),
@@ -1690,6 +1690,7 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
       "--radius-4xl",
       "--radix-popover-trigger-width",
       "--nex-sys-motion-duration-fast",
+      "--nex-sys-motion-duration-hover",
       "--nex-sys-motion-easing-standard",
     ]);
     const missing = [...code.matchAll(/var\(\s*(--[a-z0-9-]+)/g)]
@@ -2734,5 +2735,166 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     expect(primarySetSheet).toHaveBeenCalledWith({ kind: "skills" });
     expect(secondaryRefresh).not.toHaveBeenCalled();
     expect(secondarySetSheet).not.toHaveBeenCalled();
+  });
+});
+
+describe("composer — Stage 14 PR 5 (#37a compact + menu, #45 quiet Plan/tokens, #44 caret hardening)", () => {
+  it("clamps caret positions across boundary and non-finite inputs (#44)", () => {
+    expect(clampCaretPosition(0, 0)).toBe(0);
+    expect(clampCaretPosition(5, 0)).toBe(0);
+    expect(clampCaretPosition(-3, 10)).toBe(0);
+    expect(clampCaretPosition(15, 10)).toBe(10);
+    expect(clampCaretPosition(4, 10)).toBe(4);
+    expect(clampCaretPosition(4.9, 10)).toBe(4);
+    expect(clampCaretPosition(Number.NaN, 10)).toBe(0);
+    expect(clampCaretPosition(Number.POSITIVE_INFINITY, 10)).toBe(0);
+    expect(clampCaretPosition(3, -5)).toBe(0);
+  });
+
+  it("focuses the + menu container with aria-activedescendant roving keyboard and Escape focus restore (#37a)", () => {
+    const onPlanModeChange = vi.fn();
+    renderComposer({
+      agentMode: true,
+      planMode: false,
+      attachmentsBusy: true,
+      onPlanModeChange,
+    });
+
+    const addTrigger = screen.getByRole("button", { name: "Add" });
+    fireEvent.click(addTrigger);
+
+    const menu = screen.getByRole("menu", {
+      name: "Attach files, commands, or context",
+    });
+    expect(menu).toHaveAttribute("tabindex", "-1");
+    expect(menu).toHaveFocus();
+    expect(within(menu).getByRole("separator")).toBeInTheDocument();
+
+    const attachItem = within(menu).getByRole("menuitem", {
+      name: "Attach files",
+    });
+    const commandsItem = within(menu).getByRole("menuitem", {
+      name: /Commands/,
+    });
+    const mentionsItem = within(menu).getByRole("menuitem", {
+      name: /Mentions/,
+    });
+    const planItem = within(menu).getByRole("menuitemcheckbox", {
+      name: /Plan mode/,
+    });
+
+    // Attach is disabled -> initial active item skips it to Commands, never focusing the button itself.
+    expect(attachItem).toBeDisabled();
+    expect(attachItem).not.toHaveFocus();
+    expect(commandsItem).not.toHaveFocus();
+    expect(menu).toHaveAttribute("aria-activedescendant", commandsItem.id);
+    expect(commandsItem).toHaveClass("is-highlighted");
+
+    // ArrowDown -> Mentions -> Plan mode -> wraps to Commands (skipping disabled Attach).
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(menu).toHaveAttribute("aria-activedescendant", mentionsItem.id);
+    expect(mentionsItem).toHaveClass("is-highlighted");
+
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(menu).toHaveAttribute("aria-activedescendant", planItem.id);
+    expect(planItem).toHaveClass("is-highlighted");
+
+    fireEvent.keyDown(menu, { key: "Home" });
+    expect(menu).toHaveAttribute("aria-activedescendant", commandsItem.id);
+
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(menu).toHaveAttribute("aria-activedescendant", planItem.id);
+
+    // Space activates Plan mode.
+    fireEvent.keyDown(menu, { key: " " });
+    expect(onPlanModeChange).toHaveBeenCalledWith(true);
+
+    // Reopen and press Escape -> closes menu and restores focus to + trigger.
+    fireEvent.click(addTrigger);
+    const reopened = screen.getByRole("menu", {
+      name: "Attach files, commands, or context",
+    });
+    fireEvent.keyDown(reopened, { key: "Escape" });
+    expect(
+      screen.queryByRole("menu", {
+        name: "Attach files, commands, or context",
+      })
+    ).toBeNull();
+    expect(addTrigger).toHaveFocus();
+  });
+
+  it("preserves + -> Commands keyboard Enter handoff to textarea (#37a)", () => {
+    render(<StatefulComposer />);
+    const field = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const menu = screen.getByRole("menu", {
+      name: "Attach files, commands, or context",
+    });
+    // Attach is index 0; ArrowDown moves to Commands.
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    fireEvent.keyDown(menu, { key: "Enter" });
+    expect(field).toHaveValue("/");
+    expect(field).toHaveFocus();
+    expect(
+      screen.getByRole("listbox", { name: "Available slash commands" })
+    ).toBeInTheDocument();
+  });
+
+  it("renders quiet borderless Plan mode indicator and quiet compact token CSS rules (#45, #37a)", () => {
+    renderComposer({ agentMode: true, planMode: true });
+    const planStatus = screen.getByRole("status");
+    expect(planStatus).toHaveClass("nex-composer-plan-chip");
+    expect(planStatus).toHaveTextContent("Plan mode");
+
+    const css = readRepoFile("src/styles/composer.css").replace(
+      /\/\*[\s\S]*?\*\//g,
+      ""
+    );
+    const plusBlock = /\.nex-composer-plus-menu\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(plusBlock).toContain("width: 260px");
+    expect(plusBlock).toContain("max-width: calc(100vw - 20px)");
+
+    expect(css).toMatch(
+      /\.nex-composer-plus-menu \.nex-composer-trigger-option:focus-visible,[\s\S]*?outline:\s*none;[\s\S]*?background:\s*var\(--bg-surface-2\)/
+    );
+
+    const planBlock = /\.nex-composer-plan-chip\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(planBlock).toContain("height: 24px");
+    expect(planBlock).toContain("border: 0");
+    expect(planBlock).toContain("background: transparent");
+
+    const compactBlock =
+      /\.nex-composer-attachments \.nex-chip\.nex-composer-compact-chip\s*\{([\s\S]*?)\n\}/.exec(
+        css
+      )?.[1] ?? "";
+    expect(compactBlock).toContain("height: 24px");
+    expect(compactBlock).toContain("border: 0");
+    expect(compactBlock).toContain("border-radius: 0");
+    expect(compactBlock).toContain("background: transparent");
+    expect(css).toContain('content: "·"');
+  });
+
+  it("forces selection (0, 0) on focus/click of an empty field and guards IME composition (#44)", () => {
+    renderComposer({ draft: "" });
+    const field = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    const setRange = vi.spyOn(field, "setSelectionRange");
+
+    fireEvent.focus(field);
+    expect(setRange).toHaveBeenLastCalledWith(0, 0);
+
+    setRange.mockClear();
+    fireEvent.click(field);
+    expect(setRange).toHaveBeenLastCalledWith(0, 0);
+
+    // Mid-composition: focus/click must not clobber IME selection.
+    setRange.mockClear();
+    fireEvent.compositionStart(field);
+    fireEvent.focus(field);
+    fireEvent.click(field);
+    expect(setRange).not.toHaveBeenCalled();
+
+    fireEvent.compositionEnd(field);
+    fireEvent.click(field);
+    expect(setRange).toHaveBeenLastCalledWith(0, 0);
   });
 });
