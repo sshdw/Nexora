@@ -18,6 +18,7 @@ import {
   listConversations,
   renameConversation,
   restoreConversation,
+  setConversationWorkspace,
 } from "./tauri";
 import { getLocale, tr } from "./strings";
 
@@ -38,7 +39,9 @@ export interface ConversationsStore {
   /** Whether a rename/archive/restore/delete operation is in flight. */
   working: boolean;
   reload: () => Promise<void>;
-  create: () => Promise<number | null>;
+  create: (workspaceRoot?: string | null) => Promise<number | null>;
+  /** Bind or unbind a conversation's workspace project tag (Stage 14 `#35`). */
+  setWorkspace: (id: number, workspaceRoot: string | null) => Promise<boolean>;
   /** Rename a conversation (FR-002, FR-006). Resolves false when the
    * backend call failed (failure also lands in `error`). */
   rename: (id: number, title: string) => Promise<boolean>;
@@ -77,20 +80,26 @@ export function useConversations(): ConversationsStore {
     }
   }, []);
 
-  const create = useCallback(async (): Promise<number | null> => {
-    setCreating(true);
-    setError(null);
-    try {
-      const id = await createConversation(defaultNewConversationTitle());
-      await reload();
-      return id;
-    } catch (e) {
-      setError(toCommandError(e));
-      return null;
-    } finally {
-      setCreating(false);
-    }
-  }, [reload]);
+  const create = useCallback(
+    async (workspaceRoot?: string | null): Promise<number | null> => {
+      setCreating(true);
+      setError(null);
+      try {
+        const id = await createConversation(
+          defaultNewConversationTitle(),
+          workspaceRoot
+        );
+        await reload();
+        return id;
+      } catch (e) {
+        setError(toCommandError(e));
+        return null;
+      } finally {
+        setCreating(false);
+      }
+    },
+    [reload]
+  );
 
   // Shared runner for the per-conversation management operations: run the
   // backend command, then refresh the list from the backend so the sidebar
@@ -130,6 +139,13 @@ export function useConversations(): ConversationsStore {
   );
   const remove = useCallback(
     (id: number) => run(() => deleteConversationPermanently(id)),
+    [run]
+  );
+  const setWorkspace = useCallback(
+    (id: number, workspaceRoot: string | null) =>
+      run(async () => {
+        await setConversationWorkspace(id, workspaceRoot);
+      }),
     [run]
   );
 
@@ -179,6 +195,7 @@ export function useConversations(): ConversationsStore {
       working,
       reload,
       create,
+      setWorkspace,
       rename,
       archive,
       restore,
@@ -192,6 +209,7 @@ export function useConversations(): ConversationsStore {
       working,
       reload,
       create,
+      setWorkspace,
       rename,
       archive,
       restore,

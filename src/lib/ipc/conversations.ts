@@ -27,9 +27,28 @@ export function listConversations(): Promise<Conversation[]> {
 }
 
 /** Create a conversation via the `create_conversation` command.
- * The backend requires a non-empty title (<=500 chars per the schema CHECK). */
-export function createConversation(title: string): Promise<number> {
-  return invoke<number>("create_conversation", { title });
+ * The backend requires a non-empty title (<=500 chars per the schema CHECK).
+ * When `workspaceRoot` is omitted, the backend stamps the active global
+ * `agent.workspace_root` automatically (Stage 14 `#35`). */
+export function createConversation(
+  title: string,
+  workspaceRoot?: string | null
+): Promise<number> {
+  const args: Record<string, unknown> = { title };
+  if (workspaceRoot !== undefined) args.workspaceRoot = workspaceRoot;
+  return invoke<number>("create_conversation", args);
+}
+
+/** Bind or unbind a conversation's `workspace_root` project tag via
+ * `set_conversation_workspace` (Stage 14 `#35`). */
+export function setConversationWorkspace(
+  conversationId: number,
+  workspaceRoot: string | null
+): Promise<string | null> {
+  return invoke<string | null>("set_conversation_workspace", {
+    conversationId,
+    workspaceRoot,
+  });
 }
 
 /** One persisted `messages` row (DATABASE.md §7.2). */

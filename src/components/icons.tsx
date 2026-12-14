@@ -41,6 +41,7 @@ import {
   CircleNotch,
   Code,
   Copy,
+  DotsThree,
   Eye,
   FileText,
   FlagPennant,
@@ -183,6 +184,7 @@ export const GaugeIcon = uiIcon(Gauge, "GaugeIcon");
 export const RefreshIcon = uiIcon(ArrowsClockwise, "RefreshIcon");
 export const InspectorIcon = uiIcon(SquareHalf, "InspectorIcon");
 export const InfoIcon = uiIcon(Info, "InfoIcon");
+export const MoreHorizontalIcon = uiIcon(DotsThree, "MoreHorizontalIcon");
 
 /* ================================================================== */
 /* custom, not from the library                                       */

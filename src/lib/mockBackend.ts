@@ -886,15 +886,33 @@ async function invoke(
       return [...conversations].sort((a, b) => b.updated_at - a.updated_at);
     case "create_conversation": {
       const id = nextConversationId++;
+      const explicitRoot =
+        args.workspaceRoot !== undefined
+          ? typeof args.workspaceRoot === "string"
+            ? args.workspaceRoot
+            : null
+          : mockWorkspaceRoot;
       conversations.push({
         id,
         title: typeof args.title === "string" ? args.title : "New Conversation",
         status: "active",
         created_at: now(),
         updated_at: now(),
-        workspace_root: mockWorkspaceRoot,
+        workspace_root: explicitRoot,
       });
       return id;
+    }
+    case "set_conversation_workspace": {
+      const id = Number(args.conversationId ?? args.conversation_id);
+      const row = conversations.find((c) => c.id === id);
+      if (!row) fail("Conversation not found.");
+      const next =
+        typeof args.workspaceRoot === "string" &&
+        args.workspaceRoot.trim() !== ""
+          ? args.workspaceRoot.trim()
+          : null;
+      row.workspace_root = next;
+      return next;
     }
     case "conversation_history": {
       const id = Number(args.conversationId ?? args.conversation_id);

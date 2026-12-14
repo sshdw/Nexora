@@ -19,9 +19,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Conversation } from "../lib/tauri";
 import { LocaleProvider } from "../lib/useLocale";
 import { readRepoFile } from "../test/readRepoFile";
-import SessionsPanel, { type SessionsPanelProps } from "./SessionsPanel";
+import SessionsPanel, {
+  PROJECTS_COLLAPSED_STORAGE_KEY,
+  type SessionsPanelProps,
+} from "./SessionsPanel";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.localStorage.removeItem(PROJECTS_COLLAPSED_STORAGE_KEY);
+});
 
 function conversation(overrides: Partial<Conversation> = {}): Conversation {
   return {
@@ -86,13 +92,13 @@ describe("sessions panel — list", () => {
     ).toBeInTheDocument();
   });
 
-  it("groups active and archived without re-sorting when Archived is expanded", () => {
+  it("groups active projects, unbound conversations, and archived without re-sorting when Archived is expanded", () => {
     const { container } = renderPanel();
     fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
     const groups = [...container.querySelectorAll(".nex-dock-panel-group")].map(
       (node) => node.textContent
     );
-    expect(groups).toEqual(["Active"]);
+    expect(groups).toEqual(["Projects"]);
     // The store is already `updated_at DESC`; the partition keeps that order.
     const rows = [...container.querySelectorAll(".nex-sessions-row-title")].map(
       (node) => node.textContent
@@ -749,5 +755,207 @@ describe("sessions panel — Stage 14 compact one-line rows & live indicators (#
     expect(tickBody).toMatch(/inset-inline-start:\s*var\(--space-xxs\)/);
     expect(tickBody).toMatch(/width:\s*var\(--space-xxxs\)/);
     expect(tickBody).toMatch(/height:\s*var\(--space-md\)/);
+  });
+});
+
+describe("sessions panel — Stage 14 PR 3 Projects grouping (#35)", () => {
+  it("groups registered roots plus orphan active roots under Projects, unbound rows under Conversations, and archived under Archived (N)", () => {
+    const onAddProject = vi.fn();
+    const { container } = renderPanel({
+      workspaceRoots: ["D:\\projects\\nx", "D:\\projects\\empty-repo"],
+      activeWorkspaceRoot: "D:\\projects\\nx",
+      onAddProject,
+      conversations: [
+        conversation({
+          id: 1,
+          title: "Bound to nx",
+          workspace_root: "D:\\projects\\nx",
+          updated_at: 2000,
+        }),
+        conversation({
+          id: 2,
+          title: "Orphan project chat",
+          workspace_root: "D:\\archive\\orphan",
+          updated_at: 3000,
+        }),
+        conversation({
+          id: 3,
+          title: "Legacy unbound chat",
+          workspace_root: null,
+          updated_at: 1500,
+        }),
+        conversation({
+          id: 4,
+          title: "Archived nx chat",
+          status: "archived",
+          workspace_root: "D:\\projects\\nx",
+          updated_at: 500,
+        }),
+      ],
+    });
+
+    const sectionLabels = [
+      ...container.querySelectorAll(".nex-dock-panel-group"),
+    ].map((node) => node.textContent);
+    expect(sectionLabels).toEqual(["Projects", "Conversations"]);
+
+    // Order: active project first (nx), then most recent updated_at desc (orphan),
+    // then remaining registered root in registry order (empty-repo).
+    const projectOrder = [
+      ...container.querySelectorAll("[data-project-path]"),
+    ].map((node) => node.getAttribute("data-project-path"));
+    expect(projectOrder).toEqual([
+      "D:\\projects\\nx",
+      "D:\\archive\\orphan",
+      "D:\\projects\\empty-repo",
+    ]);
+
+    // Unbound row appears under Conversations.
+    expect(
+      screen.getByRole("button", { name: /Legacy unbound chat/ })
+    ).toBeInTheDocument();
+
+    // Archived stays global below Conversations.
+    expect(
+      screen.getByRole("button", { name: "Archived (1)" })
+    ).toHaveAttribute("aria-expanded", "false");
+
+    // Add project button invokes folder picker handler.
+    fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+    expect(onAddProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("disambiguates duplicate basenames as `name · parent` and exposes full path in tooltip", () => {
+    const { container } = renderPanel({
+      workspaceRoots: ["D:\\projects\\nx", "C:\\work\\nx", "D:\\projects\\ah"],
+      conversations: [
+        conversation({
+          id: 1,
+          title: "First nx chat",
+          workspace_root: "D:\\projects\\nx",
+        }),
+        conversation({
+          id: 2,
+          title: "Second nx chat",
+          workspace_root: "C:\\work\\nx",
+        }),
+      ],
+    });
+
+    const names = [...container.querySelectorAll(".nex-project-name")].map(
+      (node) => node.textContent
+    );
+    expect(names).toEqual(["nx · projects", "nx · work", "ah"]);
+
+    const bubbles = [
+      ...document.body.querySelectorAll('[data-slot="tooltip-bubble"]'),
+    ].map((node) => node.textContent);
+    expect(bubbles).toContain("D:\\projects\\nx");
+    expect(bubbles).toContain("C:\\work\\nx");
+    expect(bubbles).toContain("D:\\projects\\ah");
+  });
+
+  it("persists collapsed project state in localStorage and auto-expands matching collapsed projects on filter", () => {
+    const { unmount } = renderPanel({
+      workspaceRoots: ["D:\\projects\\nx", "D:\\projects\\ah"],
+      activeWorkspaceRoot: "D:\\projects\\nx",
+      conversations: [
+        conversation({
+          id: 1,
+          title: "Stage 14 research",
+          workspace_root: "D:\\projects\\nx",
+        }),
+        conversation({
+          id: 2,
+          title: "Alpha helper",
+          workspace_root: "D:\\projects\\ah",
+        }),
+      ],
+    });
+
+    const nxHeader = screen.getByRole("button", { name: /nx\s*1/ });
+    expect(nxHeader).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(nxHeader);
+    expect(nxHeader).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: /Stage 14 research/ })).toBeNull();
+    expect(
+      JSON.parse(
+        window.localStorage.getItem(PROJECTS_COLLAPSED_STORAGE_KEY) ?? "[]"
+      )
+    ).toEqual(["D:\\projects\\nx"]);
+
+    // Remounting restores collapsed state from localStorage.
+    unmount();
+    renderPanel({
+      workspaceRoots: ["D:\\projects\\nx", "D:\\projects\\ah"],
+      activeWorkspaceRoot: "D:\\projects\\nx",
+      conversations: [
+        conversation({
+          id: 1,
+          title: "Stage 14 research",
+          workspace_root: "D:\\projects\\nx",
+        }),
+        conversation({
+          id: 2,
+          title: "Alpha helper",
+          workspace_root: "D:\\projects\\ah",
+        }),
+      ],
+    });
+    expect(screen.queryByRole("button", { name: /Stage 14 research/ })).toBeNull();
+
+    // Filtering auto-expands matching collapsed group and hides non-matching groups.
+    fireEvent.change(filter(), { target: { value: "Stage 14" } });
+    expect(
+      screen.getByRole("button", { name: /Stage 14 research/ })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /ah/ })).toBeNull();
+  });
+
+  it("truncates project groups after 5 rows behind `Show N more` and wires hover `+` and `⋯` actions", () => {
+    const onNewInProject = vi.fn();
+    const onSelectProject = vi.fn();
+    const onRemoveProject = vi.fn();
+    const items = Array.from({ length: 7 }, (_, i) =>
+      conversation({
+        id: i + 1,
+        title: `Thread ${i + 1}`,
+        workspace_root: "D:\\projects\\nx",
+        updated_at: 2000 - i,
+      })
+    );
+
+    renderPanel({
+      workspaceRoots: ["D:\\projects\\nx", "D:\\projects\\ah"],
+      activeWorkspaceRoot: "D:\\projects\\ah",
+      conversations: items,
+      onNewInProject,
+      onSelectProject,
+      onRemoveProject,
+    });
+
+    // Only first 5 visible initially; Show 2 more expands all 7.
+    expect(screen.getByRole("button", { name: /Thread 5/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Thread 6/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
+    expect(screen.getByRole("button", { name: /Thread 6/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Thread 7/ })).toBeInTheDocument();
+
+    // Hover `+` creates a new conversation in that project.
+    fireEvent.click(
+      screen.getByRole("button", { name: "New conversation in nx" })
+    );
+    expect(onNewInProject).toHaveBeenCalledWith("D:\\projects\\nx");
+
+    // Hover `⋯` menu exposes Set as active workspace and Remove project.
+    fireEvent.click(screen.getByRole("button", { name: "Actions for nx" }));
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Set as active workspace" })
+    );
+    expect(onSelectProject).toHaveBeenCalledWith("D:\\projects\\nx");
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for nx" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove project" }));
+    expect(onRemoveProject).toHaveBeenCalledWith("D:\\projects\\nx");
   });
 });

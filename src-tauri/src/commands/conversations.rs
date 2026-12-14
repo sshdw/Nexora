@@ -23,13 +23,29 @@ use crate::infrastructure::repository::conversations::Conversation;
 use super::error::{CommandError, ErrorKind};
 
 /// Create a new conversation and return its schema-assigned `id`.
+///
+/// When `workspace_root` is omitted, the service automatically stamps the
+/// active global `agent.workspace_root` (Stage 14 `#35`).
 #[tauri::command]
 pub(crate) fn create_conversation(
     title: String,
+    workspace_root: Option<String>,
     db: State<'_, Database>,
 ) -> Result<i64, CommandError> {
     ConversationService::new(db.inner())
-        .create(&title)
+        .create_with_workspace(&title, workspace_root.as_deref())
+        .map_err(Into::into)
+}
+
+/// Bind or unbind a conversation's `workspace_root` project tag (Stage 14 `#35`).
+#[tauri::command]
+pub(crate) fn set_conversation_workspace(
+    conversation_id: i64,
+    workspace_root: Option<String>,
+    db: State<'_, Database>,
+) -> Result<Option<String>, CommandError> {
+    ConversationService::new(db.inner())
+        .set_conversation_workspace(conversation_id, workspace_root.as_deref())
         .map_err(Into::into)
 }
 

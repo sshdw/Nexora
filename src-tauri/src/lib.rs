@@ -40,6 +40,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::conversations::create_conversation,
+            commands::conversations::set_conversation_workspace,
             commands::conversations::list_conversations,
             commands::conversations::conversation_history,
             commands::conversations::rename_conversation,

@@ -73,10 +73,26 @@ impl ConversationRepository<'_> {
     /// Returns a [`DatabaseError`] if the insert fails, for example a `title`
     /// or `status` value rejected by the table CHECK constraints.
     pub(crate) fn create(&self, title: &str, status: &str) -> Result<i64> {
+        self.create_with_workspace(title, status, None)
+    }
+
+    /// Insert a new conversation with an optional canonical `workspace_root`
+    /// tag (v6 per-folder history / Stage 14 `#35` Projects grouping).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DatabaseError`] if the insert fails, for example a `title`,
+    /// `status`, or `workspace_root` value rejected by the table CHECK constraints.
+    pub(crate) fn create_with_workspace(
+        &self,
+        title: &str,
+        status: &str,
+        workspace_root: Option<&str>,
+    ) -> Result<i64> {
         let conn = self.conn()?;
         conn.execute(
-            "INSERT INTO conversations (title, status) VALUES (?1, ?2)",
-            params![title, status],
+            "INSERT INTO conversations (title, status, workspace_root) VALUES (?1, ?2, ?3)",
+            params![title, status, workspace_root],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -203,6 +219,29 @@ impl ConversationRepository<'_> {
             params![id, title, status],
         )?;
         Ok(())
+    }
+
+    /// Update the persisted `workspace_root` tag for an existing conversation.
+    ///
+    /// Passing `None` unbinds the conversation (returns it to the global
+    /// `Conversations` section). Returns `true` if a row was updated, `false`
+    /// if `id` does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DatabaseError`] if the update fails (for example a path
+    /// rejected by the `workspace_root` length CHECK constraint).
+    pub(crate) fn update_workspace_root(
+        &self,
+        id: i64,
+        workspace_root: Option<&str>,
+    ) -> Result<bool> {
+        let conn = self.conn()?;
+        let rows = conn.execute(
+            "UPDATE conversations SET workspace_root = ?2 WHERE id = ?1",
+            params![id, workspace_root],
+        )?;
+        Ok(rows > 0)
     }
 
     /// Atomically update `title` only when the current persisted title still

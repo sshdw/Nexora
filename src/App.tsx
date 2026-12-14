@@ -597,31 +597,44 @@ function AppShell() {
   // depends on this handler, so a fresh closure every render would rebuild
   // the registry on every keystroke render.
   const creatingInFlight = useRef(false);
-  const handleNewConversation = useCallback(async () => {
-    if (creatingInFlight.current) return;
-    creatingInFlight.current = true;
-    try {
-      const id = await create();
-      if (id !== null) {
-        tabs.open(id);
-        if (narrowViewport) setSidebarExpanded(false);
-        // Verbatim from the pre-router body: every overlay EXCEPT Settings
-        // closes (pre-existing asymmetry, preserved — new conversations stay
-        // behind an open Settings panel).
-        router.closeLibrary();
-        router.closeVcs();
-        router.closeActivity();
-        router.closeTasks();
-        router.closeAudit();
-        router.closeDebt();
-        router.closeDocs();
-        router.closeGh();
-        router.closeRelease();
+  const createAndOpenConversation = useCallback(
+    async (workspaceRoot?: string | null) => {
+      if (creatingInFlight.current) return;
+      creatingInFlight.current = true;
+      try {
+        const id = await create(workspaceRoot);
+        if (id !== null) {
+          tabs.open(id);
+          if (narrowViewport) setSidebarExpanded(false);
+          // Verbatim from the pre-router body: every overlay EXCEPT Settings
+          // closes (pre-existing asymmetry, preserved — new conversations stay
+          // behind an open Settings panel).
+          router.closeLibrary();
+          router.closeVcs();
+          router.closeActivity();
+          router.closeTasks();
+          router.closeAudit();
+          router.closeDebt();
+          router.closeDocs();
+          router.closeGh();
+          router.closeRelease();
+        }
+      } finally {
+        creatingInFlight.current = false;
       }
-    } finally {
-      creatingInFlight.current = false;
-    }
-  }, [create, tabs, router, narrowViewport]);
+    },
+    [create, tabs, router, narrowViewport]
+  );
+
+  const handleNewConversation = useCallback(
+    () => createAndOpenConversation(),
+    [createAndOpenConversation]
+  );
+
+  const handleNewConversationInProject = useCallback(
+    (workspaceRoot: string) => createAndOpenConversation(workspaceRoot),
+    [createAndOpenConversation]
+  );
 
   // Stabilized with useCallback (NEX-FE-002): consumed by the memoized
   // navigation context value.
@@ -1358,14 +1371,20 @@ function AppShell() {
                   conversations={conversations}
                   loading={loading}
                   activeId={tabs.activeId}
+                  workspaceRoots={workspace.roots}
+                  activeWorkspaceRoot={workspace.root}
                   liveStatuses={liveStatuses}
-                  busy={working}
+                  busy={working || workspace.saving}
                   onOpen={handleSelect}
                   onExport={setExportTargetId}
                   onRename={rename}
                   onArchive={archive}
                   onRestore={restore}
                   onDelete={remove}
+                  onAddProject={workspace.addRootFolder}
+                  onNewInProject={handleNewConversationInProject}
+                  onSelectProject={workspace.selectRecent}
+                  onRemoveProject={workspace.removeRoot}
                 />
               }
             />
