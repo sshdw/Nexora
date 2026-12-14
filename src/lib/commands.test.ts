@@ -40,7 +40,7 @@ function depsStub(overrides: Partial<PaletteDeps> = {}): PaletteDeps {
     showShortcuts: vi.fn(),
     toggleLanguage: vi.fn(),
     addWorkspaceRoot: vi.fn(),
-    replayOnboarding: vi.fn(),
+    openSetupWorkspace: vi.fn(),
     jumpToTab: vi.fn(),
     tabCount: () => 0,
     ...overrides,
@@ -269,5 +269,21 @@ describe("command palette nav trim (#219)", () => {
     expect(scoreCommand("setings", byId.get("go.settings")!)).not.toBeNull();
     expect(scoreCommand("tas", byId.get("go.tasks")!)).not.toBeNull();
     expect(scoreCommand("verson control", byId.get("go.vcs")!)).not.toBeNull();
+  });
+
+  it("exposes Setup your workspace (replacing Replay onboarding) and routes to openSetupWorkspace", () => {
+    const deps = depsStub();
+    const enCommands = buildCommands(deps, "en");
+    const ruCommands = buildCommands(deps, "ru");
+
+    expect(enCommands.some((c) => c.id === "help.replay-onboarding")).toBe(false);
+    const enSetup = enCommands.find((c) => c.id === "help.setup-workspace");
+    const ruSetup = ruCommands.find((c) => c.id === "help.setup-workspace");
+
+    expect(enSetup?.title).toBe("Setup your workspace");
+    expect(ruSetup?.title).toBe("Настроить рабочую область");
+
+    enSetup!.run();
+    expect(deps.openSetupWorkspace).toHaveBeenCalledTimes(1);
   });
 });

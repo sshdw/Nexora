@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readRepoFile } from "../test/readRepoFile";
-import Dock, { type DockProps } from "./Dock";
+import Dock, { type DockProps, type DockSetupProps } from "./Dock";
 
 afterEach(() => {
   cleanup();
@@ -185,5 +185,197 @@ describe("sidebar — reduced-motion gate", () => {
     expect(block).not.toBeNull();
     const declarations = block![1];
     expect(declarations).toMatch(/transition-duration:\s*0\.01ms\s*!important/);
+  });
+});
+
+function makeSetup(overrides: Partial<DockSetupProps> = {}): DockSetupProps {
+  return {
+    visible: true,
+    expanded: false,
+    allRequiredDone: false,
+    requiredDone: 1,
+    requiredTotal: 3,
+    requiredSteps: [
+      {
+        id: "provider",
+        label: "Connect a provider",
+        done: true,
+        actionLabel: "Open",
+        onAction: vi.fn(),
+      },
+      {
+        id: "workspace",
+        label: "Choose a workspace",
+        done: false,
+        actionLabel: "Pick",
+        onAction: vi.fn(),
+      },
+      {
+        id: "git",
+        label: "Git repository ready",
+        done: false,
+        actionLabel: "Pick",
+        onAction: vi.fn(),
+      },
+    ],
+    optionalSteps: [
+      {
+        id: "terminal",
+        label: "Open the terminal",
+        done: false,
+        actionLabel: "Open",
+        onAction: vi.fn(),
+      },
+      {
+        id: "skills",
+        label: "Browse skills",
+        done: false,
+        actionLabel: "Open",
+        onAction: vi.fn(),
+      },
+    ],
+    onToggleExpanded: vi.fn(),
+    onCloseExpanded: vi.fn(),
+    onDismiss: vi.fn(),
+    onOpenFromRail: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe("sidebar — Setup your workspace checklist (Stage 14 #39)", () => {
+  it("renders inset card above Settings with progress bar, clickable step rows, Optional micro-label, and closes on Escape", () => {
+    const onPickWorkspace = vi.fn();
+    const onCloseExpanded = vi.fn();
+    const onDismiss = vi.fn();
+    const setup = makeSetup({
+      expanded: true,
+      onCloseExpanded,
+      onDismiss,
+      requiredSteps: [
+        {
+          id: "provider",
+          label: "Connect a provider",
+          done: true,
+          actionLabel: "Open",
+          onAction: vi.fn(),
+        },
+        {
+          id: "workspace",
+          label: "Choose a workspace",
+          done: false,
+          actionLabel: "Pick",
+          onAction: onPickWorkspace,
+        },
+        {
+          id: "git",
+          label: "Git repository ready",
+          done: false,
+          actionLabel: "Pick",
+          onAction: vi.fn(),
+        },
+      ],
+    });
+
+    const { container } = renderDock({ expanded: true, setup });
+
+    expect(container.querySelector(".nex-setup-card")).not.toBeNull();
+    expect(screen.getByText("Setup your workspace")).toBeInTheDocument();
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+    const progressBar = screen.getByRole("progressbar", {
+      name: "Setup your workspace",
+    });
+    expect(progressBar).toHaveAttribute("aria-valuenow", "1");
+    expect(progressBar).toHaveAttribute("aria-valuemax", "3");
+    expect(screen.getByText("Connect a provider")).toBeInTheDocument();
+    expect(screen.getByText("Choose a workspace")).toBeInTheDocument();
+    expect(screen.getByText("Git repository ready")).toBeInTheDocument();
+    expect(screen.getByText("Optional")).toBeInTheDocument();
+    expect(screen.getByText("Open the terminal")).toBeInTheDocument();
+    expect(screen.getByText("Browse skills")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Choose a workspace/i })
+    );
+    expect(onPickWorkspace).toHaveBeenCalledTimes(1);
+
+    // Escape closes the expanded checklist panel.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCloseExpanded).toHaveBeenCalledTimes(1);
+
+    // Top-right × Dismiss button calls onDismiss.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("collapses to compact header + progress card when toggled collapsed", () => {
+    const { container } = renderDock({
+      expanded: true,
+      setup: makeSetup({ expanded: false, requiredDone: 2, requiredTotal: 3 }),
+    });
+
+    expect(container.querySelector(".nex-setup-card")).not.toBeNull();
+    expect(screen.getByText("Setup your workspace")).toBeInTheDocument();
+    expect(screen.getByText("2/3")).toBeInTheDocument();
+    expect(
+      screen.getByRole("progressbar", { name: "Setup your workspace" })
+    ).toHaveAttribute("aria-valuenow", "2");
+    expect(screen.queryByText("Choose a workspace")).toBeNull();
+  });
+
+  it("closes checklist on first Escape in overlay mode without collapsing the overlay drawer", () => {
+    const onCollapse = vi.fn();
+    const onCloseExpanded = vi.fn();
+    renderDock({
+      expanded: true,
+      overlay: true,
+      onCollapse,
+      setup: makeSetup({ expanded: true, onCloseExpanded }),
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCloseExpanded).toHaveBeenCalledTimes(1);
+    expect(onCollapse).not.toHaveBeenCalled();
+  });
+
+  it("collapses to Workspace ready when all 3 required steps are complete", () => {
+    renderDock({
+      expanded: true,
+      setup: makeSetup({
+        expanded: false,
+        allRequiredDone: true,
+        requiredDone: 3,
+      }),
+    });
+
+    expect(screen.getByText("Workspace ready")).toBeInTheDocument();
+    expect(screen.queryByText("Setup your workspace")).toBeNull();
+  });
+
+  it("shows a 36x36 rail icon with a 6px progress dot above Settings only while incomplete", () => {
+    const onOpenFromRail = vi.fn();
+    const { rerender } = renderDock({
+      expanded: false,
+      setup: makeSetup({ allRequiredDone: false, onOpenFromRail }),
+    });
+
+    const railBtn = screen.getByRole("button", { name: "Setup your workspace" });
+    expect(railBtn).toBeInTheDocument();
+    expect(railBtn.querySelector('span[class*="bg-[var(--text-3)]"]')).not.toBeNull();
+    fireEvent.click(railBtn);
+    expect(onOpenFromRail).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Dock
+        expanded={false}
+        onNew={vi.fn()}
+        onToggleExpanded={vi.fn()}
+        onCollapse={vi.fn()}
+        onOpenSettings={vi.fn()}
+        setup={makeSetup({ allRequiredDone: true, requiredDone: 3 })}
+      />
+    );
+    expect(
+      screen.queryByRole("button", { name: "Setup your workspace" })
+    ).toBeNull();
   });
 });

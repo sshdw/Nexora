@@ -958,4 +958,39 @@ describe("sessions panel — Stage 14 PR 3 Projects grouping (#35)", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Remove project" }));
     expect(onRemoveProject).toHaveBeenCalledWith("D:\\projects\\nx");
   });
+
+  it("aligns the Projects + button flush with the right sidebar gutter and reveals project count only on hover/focus", () => {
+    const sheet = readRepoFile("src/styles/dockPanels.css");
+
+    // 4px (.nex-sessions-scroll) + 4px (--space-xxs) = 8px (--space-xs) right gutter.
+    const sectionHeadStart = sheet.indexOf(".nex-projects-section-head {");
+    expect(sectionHeadStart).toBeGreaterThan(-1);
+    const sectionHeadBody = sheet.slice(
+      sectionHeadStart,
+      sheet.indexOf("}", sectionHeadStart)
+    );
+    expect(sectionHeadBody).toMatch(
+      /margin:\s*var\(--space-xs\)\s+var\(--space-xxs\)\s+var\(--space-xxs\)\s+var\(--space-xs\)/
+    );
+
+    // Project count hidden at rest (opacity: 0), fades in over --motion-duration-hover (120ms).
+    const countStart = sheet.indexOf(".nex-project-count {");
+    expect(countStart).toBeGreaterThan(-1);
+    const countBody = sheet.slice(countStart, sheet.indexOf("}", countStart));
+    expect(countBody).toMatch(/opacity:\s*0/);
+    expect(countBody).toMatch(
+      /transition:\s*opacity\s+var\(--motion-duration-hover\)/
+    );
+
+    // Revealed on focus-visible, focus-within, and hover without colliding with actions.
+    expect(sheet).toMatch(
+      /\.nex-project-head:focus-visible\s+\.nex-project-count,[\s\S]*?opacity:\s*1/
+    );
+    expect(sheet).toMatch(
+      /\.nex-project-head-wrap:hover\s+\.nex-project-count\s*\{[\s\S]*?opacity:\s*1/
+    );
+    expect(sheet).toMatch(
+      /\.nex-project-head-wrap\.has-actions-2:hover\s+\.nex-project-head\s*\{[\s\S]*?padding-inline-end:\s*62px/
+    );
+  });
 });

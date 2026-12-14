@@ -2688,4 +2688,51 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     });
     expect(onDropPaths).toHaveBeenCalledWith(["D:/tmp/inside.png"]);
   });
+
+  it("opens the skills sheet only on the active pane when nexora:open-skills fires", () => {
+    const primaryRefresh = vi.fn().mockResolvedValue(undefined);
+    const primarySetSheet = vi.fn();
+    const secondaryRefresh = vi.fn().mockResolvedValue(undefined);
+    const secondarySetSheet = vi.fn();
+
+    const makePromptContext = (
+      refresh: ReturnType<typeof vi.fn>,
+      setSheet: ReturnType<typeof vi.fn>
+    ) =>
+      ({
+        active: false,
+        sheet: null,
+        skills: [],
+        skillsLoading: false,
+        refresh,
+        setSheet,
+      }) as unknown as ComposerProps["promptContext"];
+
+    const primaryProps = composerProps({
+      conversationId: 1,
+      isActive: true,
+      promptContext: makePromptContext(primaryRefresh, primarySetSheet),
+    });
+    const secondaryProps = composerProps({
+      conversationId: 2,
+      isActive: false,
+      promptContext: makePromptContext(secondaryRefresh, secondarySetSheet),
+    });
+
+    render(
+      <LocaleProvider>
+        <Composer {...primaryProps} />
+        <Composer {...secondaryProps} />
+      </LocaleProvider>
+    );
+
+    act(() => {
+      window.dispatchEvent(new Event("nexora:open-skills"));
+    });
+
+    expect(primaryRefresh).toHaveBeenCalledTimes(1);
+    expect(primarySetSheet).toHaveBeenCalledWith({ kind: "skills" });
+    expect(secondaryRefresh).not.toHaveBeenCalled();
+    expect(secondarySetSheet).not.toHaveBeenCalled();
+  });
 });

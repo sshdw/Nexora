@@ -920,8 +920,6 @@ export const en = {
     "Stored agent preset override. Unset means the built-in default applies.",
   "settings.presetLabel": "Preset (agent.preset)",
   "settings.presetUnset": "Not set — the built-in default applies.",
-  "settings.replayLabel": "Replay onboarding walkthrough",
-  "settings.replayText": "Replay onboarding",
   "settings.compatHeading": "OpenAI-compatible endpoint",
   "settings.compatBaseUrl": "Endpoint URL",
   "settings.compatBaseUrlPh": "https://api.example.com/v1/chat/completions",
@@ -981,6 +979,19 @@ export const en = {
     "Security policy blocked {n} project override(s) in .nexora/:",
   "settings.capabilitiesScopeMissingWorkspace":
     "Open a project workspace folder to save model capability overrides to Project (.nexora).",
+
+  // ---- setup checklist ------------------------------------------------------------------------
+  "setup.title": "Setup your workspace",
+  "setup.ready": "Workspace ready",
+  "setup.optional": "Optional",
+  "setup.dismiss": "Dismiss",
+  "setup.stepProvider": "Connect a provider",
+  "setup.stepWorkspace": "Choose a workspace",
+  "setup.stepGit": "Git repository ready",
+  "setup.stepTerminal": "Open the terminal",
+  "setup.stepSkills": "Browse skills",
+  "setup.actionOpen": "Open",
+  "setup.actionPick": "Pick",
 
   // ---- onboarding -----------------------------------------------------------------------
   "onboarding.title": "Welcome to Nexora",
@@ -1076,7 +1087,7 @@ export const en = {
   "palette.cmd.tabs_close-active": "Close active tab",
   "palette.cmd.tabs_split": "Toggle split pane",
   "palette.cmd.help_show-shortcuts": "Show keyboard shortcuts",
-  "palette.cmd.help_replay-onboarding": "Replay onboarding walkthrough",
+  "palette.cmd.help_setup-workspace": "Setup your workspace",
   "palette.cmd.vcs_refresh": "Version Control: refresh status",
   "palette.cmd.vcs_commit-focus": "Version Control: write commit message",
   "palette.cmd.tabJump": "Go to tab {n}",

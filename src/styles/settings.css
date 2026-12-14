@@ -140,12 +140,6 @@
   gap: var(--space-xxxs);
 }
 
-.nex-settings-replay {
-  margin-top: auto;
-  padding-top: var(--space-xs);
-  border-top: 1px solid var(--hairline-soft);
-}
-
 /* ---- Right content pane (--bg-modal + pinned top-right X) ---- */
 .nex-settings-pane {
   position: relative;

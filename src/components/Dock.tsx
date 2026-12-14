@@ -24,9 +24,40 @@ import ErrorBoundary from "./ErrorBoundary";
 import IconButton from "./IconButton";
 import NexoraMark from "./NexoraMark";
 import Tooltip from "./Tooltip";
-import { PlusIcon, SidebarLeftIcon, SlidersIcon, StackIcon } from "./icons";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  PlusIcon,
+  SidebarLeftIcon,
+  SlidersIcon,
+  StackIcon,
+  TaskIcon,
+} from "./icons";
 
 export type DockPanel = "sessions" | "settings";
+
+export interface DockSetupStep {
+  id: "provider" | "workspace" | "git" | "terminal" | "skills";
+  label: string;
+  done: boolean;
+  actionLabel?: string;
+  onAction: () => void;
+}
+
+export interface DockSetupProps {
+  visible: boolean;
+  expanded: boolean;
+  allRequiredDone: boolean;
+  requiredDone: number;
+  requiredTotal: number;
+  requiredSteps: readonly DockSetupStep[];
+  optionalSteps: readonly DockSetupStep[];
+  onToggleExpanded: () => void;
+  onCloseExpanded: () => void;
+  onDismiss: () => void;
+  onOpenFromRail: () => void;
+}
 
 export interface DockProps {
   /** Whether the unified sidebar is expanded (`256px`) or collapsed (`52px` rail). */
@@ -53,6 +84,8 @@ export interface DockProps {
   onPanelToggle?: (panel: DockPanel) => void;
   /** Scrollable Sessions list rendered inside the expanded sidebar body. */
   sessions?: ReactNode;
+  /** Inline "Setup your workspace" checklist above Settings (Stage 14 #39). */
+  setup?: DockSetupProps;
 }
 
 interface RailButtonProps {
@@ -63,6 +96,7 @@ interface RailButtonProps {
   isActive?: boolean;
   isExpandedTrigger?: boolean;
   hasAttention?: boolean;
+  hasProgressDot?: boolean;
   dataSidebarToggle?: "expand" | "collapse";
   dataDockTrigger?: DockPanel;
   onClick?: () => void;
@@ -76,6 +110,7 @@ function RailButton({
   isActive = false,
   isExpandedTrigger = false,
   hasAttention = false,
+  hasProgressDot = false,
   dataSidebarToggle,
   dataDockTrigger,
   onClick,
@@ -118,6 +153,12 @@ function RailButton({
           aria-hidden="true"
         />
       )}
+      {hasProgressDot && !hasAttention && (
+        <span
+          className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-[var(--text-3)]"
+          aria-hidden="true"
+        />
+      )}
     </button>
   );
 
@@ -141,6 +182,7 @@ export function LeftSidebar({
   onOpenSettings,
   onPanelToggle,
   sessions,
+  setup,
 }: DockProps) {
   const { t } = useStrings();
   const asideRef = useRef<HTMLElement>(null);
@@ -181,23 +223,30 @@ export function LeftSidebar({
     }
   };
 
-  // Overlay mode (< 1180px): Escape or outside pointerdown collapses the drawer,
-  // unless a modal dialog on top owns interaction.
+  // Escape closes the expanded setup checklist panel first (in both docked and
+  // overlay modes). In overlay mode (< 1180px), a subsequent Escape or outside
+  // pointerdown collapses the drawer, unless a modal dialog owns interaction.
   useEffect(() => {
-    if (!expanded || !overlay) return;
+    const setupPanelOpen = Boolean(expanded && setup?.visible && setup.expanded);
+    if (!expanded || (!overlay && !setupPanelOpen)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (!canDismissOverlay) return;
       if (
         document.querySelector('[role="dialog"][aria-modal="true"]') !== null
       ) {
         return;
       }
+      if (setupPanelOpen && setup) {
+        event.preventDefault();
+        setup.onCloseExpanded();
+        return;
+      }
+      if (!overlay || !canDismissOverlay) return;
       event.preventDefault();
       handleCollapse();
     };
     const onPointerDown = (event: PointerEvent) => {
-      if (!canDismissOverlay) return;
+      if (!overlay || !canDismissOverlay) return;
       if (
         document.querySelector('[role="dialog"][aria-modal="true"]') !== null
       ) {
@@ -209,10 +258,14 @@ export function LeftSidebar({
       handleCollapse();
     };
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("pointerdown", onPointerDown);
+    if (overlay) {
+      window.addEventListener("pointerdown", onPointerDown);
+    }
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("pointerdown", onPointerDown);
+      if (overlay) {
+        window.removeEventListener("pointerdown", onPointerDown);
+      }
     };
   });
 
@@ -267,6 +320,15 @@ export function LeftSidebar({
         </div>
 
         <div className="flex flex-col items-center gap-[var(--space-1-5)] mt-auto">
+          {setup && setup.visible && !setup.allRequiredDone && (
+            <RailButton
+              label={t("setup.title")}
+              tooltip={`${t("setup.title")} (${setup.requiredDone}/${setup.requiredTotal})`}
+              icon={<TaskIcon size={20} />}
+              hasProgressDot
+              onClick={setup.onOpenFromRail}
+            />
+          )}
           <RailButton
             label={t("dock.settings")}
             tooltip={t("dock.settings")}
@@ -328,6 +390,172 @@ export function LeftSidebar({
       <div className="nex-sidebar-body">
         <ErrorBoundary>{sessions}</ErrorBoundary>
       </div>
+
+      {setup && setup.visible && (
+        <section className="nex-setup" aria-label={t("setup.title")}>
+          <div className="nex-setup-card">
+            <div className="nex-setup-header">
+              <button
+                type="button"
+                className="nex-setup-toggle"
+                aria-expanded={setup.expanded}
+                onClick={setup.onToggleExpanded}
+              >
+                {setup.allRequiredDone && !setup.expanded ? (
+                  <>
+                    <CheckIcon size={16} className="nex-setup-ready-icon" />
+                    <span className="nex-setup-label">{t("setup.ready")}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="nex-setup-label">{t("setup.title")}</span>
+                    <span className="nex-setup-progress">
+                      {setup.requiredDone}/{setup.requiredTotal}
+                    </span>
+                  </>
+                )}
+                <ChevronDownIcon
+                  size={16}
+                  className={cn(
+                    "nex-setup-chevron",
+                    setup.expanded && "is-open"
+                  )}
+                />
+              </button>
+              <button
+                type="button"
+                className="nex-setup-dismiss-icon"
+                aria-label={t("setup.dismiss")}
+                onClick={setup.onDismiss}
+              >
+                <CloseIcon size={16} />
+              </button>
+            </div>
+
+            <div
+              className="nex-setup-progress-track"
+              role="progressbar"
+              aria-label={t("setup.title")}
+              aria-valuemin={0}
+              aria-valuemax={setup.requiredTotal}
+              aria-valuenow={setup.requiredDone}
+            >
+              <div
+                className="nex-setup-progress-fill"
+                style={{
+                  transform: `scaleX(${
+                    setup.requiredTotal > 0
+                      ? Math.min(
+                          1,
+                          Math.max(0, setup.requiredDone / setup.requiredTotal)
+                        )
+                      : 0
+                  })`,
+                }}
+              />
+            </div>
+
+            {setup.expanded && (
+              <div className="nex-setup-body">
+                <ul className="nex-setup-list">
+                  {setup.requiredSteps.map((step) => (
+                    <li
+                      key={step.id}
+                      className={cn("nex-setup-step", step.done && "is-done")}
+                    >
+                      {step.done ? (
+                        <div className="nex-setup-step-row">
+                          <span className="nex-setup-glyph" aria-hidden="true">
+                            <CheckIcon size={16} className="nex-setup-check" />
+                          </span>
+                          <span className="nex-setup-step-label">
+                            {step.label}
+                          </span>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="nex-setup-step-btn"
+                          onClick={step.onAction}
+                        >
+                          <span className="nex-setup-glyph" aria-hidden="true">
+                            <span className="nex-setup-dot" />
+                          </span>
+                          <span className="nex-setup-step-label">
+                            {step.label}
+                          </span>
+                          {step.actionLabel && (
+                            <span className="nex-setup-step-action">
+                              {step.actionLabel}
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+
+                {setup.optionalSteps.length > 0 && (
+                  <>
+                    <div className="nex-setup-section-label">
+                      {t("setup.optional")}
+                    </div>
+                    <ul className="nex-setup-list">
+                      {setup.optionalSteps.map((step) => (
+                        <li
+                          key={step.id}
+                          className={cn(
+                            "nex-setup-step",
+                            step.done && "is-done"
+                          )}
+                        >
+                          {step.done ? (
+                            <div className="nex-setup-step-row">
+                              <span
+                                className="nex-setup-glyph"
+                                aria-hidden="true"
+                              >
+                                <CheckIcon
+                                  size={16}
+                                  className="nex-setup-check"
+                                />
+                              </span>
+                              <span className="nex-setup-step-label">
+                                {step.label}
+                              </span>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="nex-setup-step-btn"
+                              onClick={step.onAction}
+                            >
+                              <span
+                                className="nex-setup-glyph"
+                                aria-hidden="true"
+                              >
+                                <span className="nex-setup-dot" />
+                              </span>
+                              <span className="nex-setup-step-label">
+                                {step.label}
+                              </span>
+                              {step.actionLabel && (
+                                <span className="nex-setup-step-action">
+                                  {step.actionLabel}
+                                </span>
+                              )}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       <footer className="nex-sidebar-footer">
         <button

@@ -292,6 +292,12 @@ beforeEach(() => {
   state.onSaveClipboardImage = null;
   state.onAttachFile = null;
   window.localStorage.setItem("nexora.onboarding.completed", "1");
+  window.localStorage.removeItem("nexora.setup.dismissed");
+  window.localStorage.removeItem("nexora.setup.collapsed");
+  window.localStorage.removeItem("nexora.setup.workspaceChosen");
+  window.localStorage.removeItem("nexora.setup.terminalOpened");
+  window.localStorage.removeItem("nexora.setup.skillsViewed");
+  window.localStorage.removeItem("nexora.setup.readyShown");
   rememberSession(1);
   state.settings = new Map<string, string | null>([
     ["provider.selected", "openai"],
@@ -1199,5 +1205,70 @@ describe("App — Stage5 PR5A shell integration", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
+  });
+
+  it("renders Setup your workspace checklist above Settings, persists dismissal separately from onboarding, and reopens via palette", async () => {
+    const prevWidth = window.innerWidth;
+    try {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 1440,
+      });
+      render(<App />);
+      await screen.findByRole("textbox", { name: "Message" });
+
+      // Visible even though nexora.onboarding.completed === "1".
+      const setupToggle = await screen.findByRole("button", {
+        name: /Setup your workspace/i,
+      });
+      expect(setupToggle).toBeInTheDocument();
+      // Provider is available and git_info resolves, but workspace was not explicitly picked -> 2/3.
+      await waitFor(() => {
+        expect(within(setupToggle).getByText("2/3")).toBeInTheDocument();
+      });
+
+      // Default open when incomplete: checklist rows are immediately visible.
+      expect(screen.getByText("Connect a provider")).toBeInTheDocument();
+      expect(screen.getByText("Choose a workspace")).toBeInTheDocument();
+      expect(screen.getByText("Git repository ready")).toBeInTheDocument();
+      expect(screen.getByText("Optional")).toBeInTheDocument();
+      expect(screen.getByText("Open the terminal")).toBeInTheDocument();
+      expect(screen.getByText("Browse skills")).toBeInTheDocument();
+
+      // Toggling collapses the card body while keeping the header + progress bar.
+      fireEvent.click(setupToggle);
+      expect(screen.queryByText("Choose a workspace")).toBeNull();
+      expect(
+        screen.getByRole("progressbar", { name: "Setup your workspace" })
+      ).toBeInTheDocument();
+
+      // Dismissing writes nexora.setup.dismissed and hides the entry.
+      const dismissButtons = screen.getAllByRole("button", { name: "Dismiss" });
+      fireEvent.click(dismissButtons[dismissButtons.length - 1]);
+      expect(window.localStorage.getItem("nexora.setup.dismissed")).toBe("1");
+      expect(
+        screen.queryByRole("button", { name: /Setup your workspace/i })
+      ).toBeNull();
+
+      // Command palette "Setup your workspace" re-opens and expands the sidebar checklist.
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const paletteInput = await screen.findByPlaceholderText(
+        /Type a command/i
+      );
+      fireEvent.change(paletteInput, {
+        target: { value: "Setup your workspace" },
+      });
+      fireEvent.keyDown(paletteInput, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(screen.getByText("Choose a workspace")).toBeInTheDocument();
+      });
+      expect(window.localStorage.getItem("nexora.setup.dismissed")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: prevWidth,
+      });
+    }
   });
 });

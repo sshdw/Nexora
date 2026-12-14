@@ -20,7 +20,7 @@
 //!                             497-511 Send button; App.tsx:233-245 create
 //!   settings sections ...... SettingsView GROUP MAP comment (7 groups)
 //!   help ................... ShortcutsDialog.tsx (show-shortcuts command),
-//!                             OnboardingFlow.tsx (replay-onboarding command)
+//!                             Dock.tsx (setup-workspace checklist command)
 //!
 //! Nav trim (#219): the registry no longer holds a command for any hidden
 //! destination — `go.library`, `go.activity`/`go.health`/`go.diagnostics`/
@@ -111,8 +111,8 @@ export interface PaletteDeps {
   toggleLanguage: () => void;
   /** Register a workspace root via the native folder picker (roots switcher). */
   addWorkspaceRoot: () => void;
-  /** Reopen the first-run onboarding flow (Help re-entry point). */
-  replayOnboarding: () => void;
+  /** Open and expand the sidebar "Setup your workspace" checklist. */
+  openSetupWorkspace: () => void;
   jumpToTab: (index: number) => void;
   tabCount: () => number;
 }
@@ -377,20 +377,20 @@ export function buildCommands(
       run: deps.showShortcuts,
     },
     {
-      id: "help.replay-onboarding",
-      title: tr(locale, "palette.cmd.help_replay-onboarding"),
+      id: "help.setup-workspace",
+      title: tr(locale, "palette.cmd.help_setup-workspace"),
       section: help,
       keywords: [
-        "onboarding",
-        "walkthrough",
-        "tour",
-        "getting started",
         "setup",
-        "first run",
-        "replay",
+        "workspace",
+        "checklist",
+        "getting started",
+        "onboarding",
         "welcome",
+        "provider",
+        "git",
       ],
-      run: deps.replayOnboarding,
+      run: deps.openSetupWorkspace,
     },
     {
       id: "vcs.refresh",

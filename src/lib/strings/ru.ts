@@ -874,8 +874,6 @@ export const ru: Record<StringKey, string> = {
     "Сохранённое переопределение пресета агента. Не задан — действует встроенный по умолчанию.",
   "settings.presetLabel": "Пресет (agent.preset)",
   "settings.presetUnset": "Не задан — применяется встроенный по умолчанию.",
-  "settings.replayLabel": "Переиграть вводный тур",
-  "settings.replayText": "Переиграть вводный тур",
   "settings.compatHeading": "OpenAI-совместимая конечная точка",
   "settings.compatBaseUrl": "URL конечной точки",
   "settings.compatBaseUrlPh": "https://api.example.com/v1/chat/completions",
@@ -937,6 +935,18 @@ export const ru: Record<StringKey, string> = {
     "Политика безопасности отклонила переопределений в .nexora/: {n}",
   "settings.capabilitiesScopeMissingWorkspace":
     "Откройте папку проекта для сохранения возможностей модели в Проект (.nexora).",
+
+  "setup.title": "Настроить рабочую область",
+  "setup.ready": "Рабочая область готова",
+  "setup.optional": "Необязательно",
+  "setup.dismiss": "Скрыть",
+  "setup.stepProvider": "Подключить провайдера",
+  "setup.stepWorkspace": "Выбрать рабочую папку",
+  "setup.stepGit": "Git-репозиторий готов",
+  "setup.stepTerminal": "Открыть терминал",
+  "setup.stepSkills": "Открыть навыки",
+  "setup.actionOpen": "Открыть",
+  "setup.actionPick": "Выбрать",
 
   "onboarding.title": "Добро пожаловать в Nexora",
   "onboarding.progress": "Прогресс вводного тура",
@@ -1030,7 +1040,7 @@ export const ru: Record<StringKey, string> = {
   "palette.cmd.tabs_close-active": "Закрыть активную вкладку",
   "palette.cmd.tabs_split": "Переключить сплит-панель",
   "palette.cmd.help_show-shortcuts": "Показать горячие клавиши",
-  "palette.cmd.help_replay-onboarding": "Переиграть вводный тур",
+  "palette.cmd.help_setup-workspace": "Настроить рабочую область",
   "palette.cmd.vcs_refresh": "Версионный контроль: обновить статус",
   "palette.cmd.vcs_commit-focus":
     "Версионный контроль: написать коммит-сообщение",

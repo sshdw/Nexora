@@ -369,8 +369,6 @@ export interface SettingsViewProps {
   onOpenImport?: () => void;
   /** Export the active conversation (wired by App; hidden when absent). */
   onExportActive?: () => void;
-  /** Reopen the first-run onboarding flow (wired by App; hidden when absent). */
-  onReplayOnboarding?: () => void;
 }
 
 export default function SettingsView({
@@ -387,7 +385,6 @@ export default function SettingsView({
   initialSection = "appearance",
   onOpenImport,
   onExportActive,
-  onReplayOnboarding,
 }: SettingsViewProps) {
   const { t } = useStrings();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
@@ -1102,16 +1099,6 @@ export default function SettingsView({
               </RailItem>
             ))}
           </div>
-          {onReplayOnboarding && (
-            <div className="nex-settings-replay">
-              <RailItem
-                label={t("settings.replayLabel")}
-                onClick={onReplayOnboarding}
-              >
-                {t("settings.replayText")}
-              </RailItem>
-            </div>
-          )}
         </nav>
 
         <div className="nex-settings-pane">

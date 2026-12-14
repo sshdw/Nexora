@@ -17,7 +17,7 @@ import type { SubagentSelection } from "./components/inspector/SubagentsTab";
 import ActivityHealthPanel from "./components/ActivityHealthPanel";
 import AuditPanel from "./components/AuditPanel";
 import DebtPanel from "./components/DebtPanel";
-import Dock from "./components/Dock";
+import Dock, { type DockSetupProps } from "./components/Dock";
 import SessionsPanel from "./components/SessionsPanel";
 import DocsPanel from "./components/DocsPanel";
 import ReleasePanel from "./components/ReleasePanel";
@@ -65,6 +65,10 @@ import { useConversationTabs } from "./lib/useConversationTabs";
 import { useLiveSessionStatuses } from "./lib/useLiveSessionStatuses";
 import { useImportExport } from "./lib/useImportExport";
 import { useOnboarding } from "./lib/useOnboarding";
+import {
+  markSetupSkillsViewed,
+  useSetupChecklist,
+} from "./lib/useSetupChecklist";
 import { readLastSession, rememberSession } from "./lib/lastSession";
 import { useOverlayRouter } from "./lib/useOverlayRouter";
 import { attachFile, type ConnectionModelCapabilities } from "./lib/tauri";
@@ -945,16 +949,6 @@ function AppShell() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [router]);
 
-  // Onboarding re-entry (palette "Replay onboarding walkthrough" + Settings
-  // nav entry): overlays close first so the flow never stacks above another
-  // dialog (same overlay-exit contract as router.closeAll).
-  const replayOnboarding = useCallback(() => {
-    router.closeAll();
-    setPaletteOpen(false);
-    setShortcutsOpen(false);
-    replayOnboardingFlow();
-  }, [router, replayOnboardingFlow]);
-
   // Onboarding "Open Settings" exit: dismiss the flow, then deep-link the
   // credentials section (the most likely next setup action).
   const handleOnboardingOpenSettings = useCallback(() => {
@@ -967,6 +961,135 @@ function AppShell() {
   // open. Any dismissal marks completion (useOnboarding), so this never
   // re-fires; the app underneath stays usable with zero keys.
   const anyProviderAvailable = providers.providers.some((p) => p.available);
+  const setupChecklist = useSetupChecklist({
+    anyProviderAvailable,
+    workspaceRoot: workspace.root,
+    providersLoading: providers.loading,
+    workspaceLoading: workspace.loading,
+  });
+
+  const openSetupChecklist = useCallback(() => {
+    router.closeAll();
+    setPaletteOpen(false);
+    setShortcutsOpen(false);
+    setSidebarExpanded(true);
+    if (narrowViewport) {
+      setInspectorOpen(false);
+    } else {
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, "true");
+      } catch {
+        // Storage unavailable.
+      }
+    }
+    setupChecklist.openFromPalette();
+  }, [router, narrowViewport, setupChecklist]);
+
+  const handleOpenSetupFromRail = useCallback(() => {
+    setSidebarExpanded(true);
+    if (narrowViewport) {
+      setInspectorOpen(false);
+    } else {
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, "true");
+      } catch {
+        // Storage unavailable.
+      }
+    }
+    setupChecklist.openExpanded();
+  }, [narrowViewport, setupChecklist]);
+
+  const activeConversation =
+    tabs.activeId !== null
+      ? conversations.find((c) => c.id === tabs.activeId)
+      : undefined;
+
+  const handleSetupOpenSkills = useCallback(() => {
+    if (narrowViewport) setSidebarExpanded(false);
+    if (activeConversation !== undefined) {
+      router.closeAll();
+      window.dispatchEvent(new Event("nexora:open-skills"));
+    } else {
+      markSetupSkillsViewed();
+      router.openLibrary();
+    }
+  }, [activeConversation, narrowViewport, router]);
+
+  const dockSetup: DockSetupProps = useMemo(
+    () => ({
+      visible: setupChecklist.visible,
+      expanded: setupChecklist.expanded,
+      allRequiredDone: setupChecklist.allRequiredDone,
+      requiredDone: setupChecklist.requiredDone,
+      requiredTotal: setupChecklist.requiredTotal,
+      requiredSteps: [
+        {
+          id: "provider",
+          label: t("setup.stepProvider"),
+          done: setupChecklist.providerDone,
+          actionLabel: t("setup.actionOpen"),
+          onAction: () => {
+            if (narrowViewport) setSidebarExpanded(false);
+            router.openSettings("credentials");
+          },
+        },
+        {
+          id: "workspace",
+          label: t("setup.stepWorkspace"),
+          done: setupChecklist.workspaceDone,
+          actionLabel: t("setup.actionPick"),
+          onAction: () => {
+            if (narrowViewport) setSidebarExpanded(false);
+            void workspace.pickFolder();
+          },
+        },
+        {
+          id: "git",
+          label: t("setup.stepGit"),
+          done: setupChecklist.gitDone,
+          actionLabel: t("setup.actionPick"),
+          onAction: () => {
+            if (narrowViewport) setSidebarExpanded(false);
+            void workspace.pickFolder();
+          },
+        },
+      ],
+      optionalSteps: [
+        {
+          id: "terminal",
+          label: t("setup.stepTerminal"),
+          done: setupChecklist.terminalDone,
+          actionLabel: t("setup.actionOpen"),
+          onAction: () => {
+            if (narrowViewport) setSidebarExpanded(false);
+            router.closeAll();
+            setInspectorTab("terminal");
+            setInspectorOpen(true);
+          },
+        },
+        {
+          id: "skills",
+          label: t("setup.stepSkills"),
+          done: setupChecklist.skillsDone,
+          actionLabel: t("setup.actionOpen"),
+          onAction: handleSetupOpenSkills,
+        },
+      ],
+      onToggleExpanded: setupChecklist.toggleExpanded,
+      onCloseExpanded: setupChecklist.closeExpanded,
+      onDismiss: setupChecklist.dismiss,
+      onOpenFromRail: handleOpenSetupFromRail,
+    }),
+    [
+      setupChecklist,
+      t,
+      narrowViewport,
+      router,
+      workspace,
+      handleSetupOpenSkills,
+      handleOpenSetupFromRail,
+    ]
+  );
   useEffect(() => {
     if (onboarding.completed || onboarding.open) return;
     if (providers.loading || workspace.loading) return;
@@ -1020,7 +1143,7 @@ function AppShell() {
           showShortcuts: () => setShortcutsOpen(true),
           toggleLanguage,
           addWorkspaceRoot: () => void workspace.addRootFolder(),
-          replayOnboarding,
+          openSetupWorkspace: openSetupChecklist,
           jumpToTab: (index: number) => {
             router.closeAll();
             tabs.jumpTo(index);
@@ -1037,7 +1160,7 @@ function AppShell() {
       tabs,
       handleToggleSplit,
       toggleLanguage,
-      replayOnboarding,
+      openSetupChecklist,
       toggleTerminal,
       workspace,
       locale,
@@ -1061,10 +1184,6 @@ function AppShell() {
     }
   });
 
-  const activeConversation =
-    tabs.activeId !== null
-      ? conversations.find((c) => c.id === tabs.activeId)
-      : undefined;
   const splitConversation =
     tabs.splitId !== null
       ? conversations.find((c) => c.id === tabs.splitId)
@@ -1366,6 +1485,7 @@ function AppShell() {
               onToggleExpanded={toggleSidebar}
               onCollapse={collapseSidebar}
               onOpenSettings={openDefaultSettings}
+              setup={dockSetup}
               sessions={
                 <SessionsPanel
                   conversations={conversations}
@@ -1526,7 +1646,6 @@ function AppShell() {
               initialSection={router.settingsSection}
               onOpenImport={() => setImportOpen(true)}
               onExportActive={exportActiveConversation}
-              onReplayOnboarding={replayOnboarding}
             />
           </ModalShell>
         )}
