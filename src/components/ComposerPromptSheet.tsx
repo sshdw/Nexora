@@ -5,6 +5,7 @@ import type {
 } from "../lib/tauri";
 import type { ComposerContextState, PromptSheet } from "../lib/useComposerContext";
 import { useStrings } from "../lib/useLocale";
+import { markSetupSkillsViewed } from "../lib/useSetupChecklist";
 import Button from "./Button";
 import ModalShell from "./Modal";
 import { Checkbox } from "./ui/checkbox";
@@ -41,6 +42,12 @@ export default function ComposerPromptSheet({
   const selectorKind = sheet.kind === "context" ? sheet.selector : "diff";
   const contextMode = sheet.kind === "context" || review;
   const close = () => state.setSheet(null);
+
+  useEffect(() => {
+    if (sheet.kind === "skills" || sheet.kind === "skill") {
+      markSetupSkillsViewed();
+    }
+  }, [sheet.kind]);
 
   useEffect(() => {
     if (!skillRef && !review) return;

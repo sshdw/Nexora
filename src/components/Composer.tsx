@@ -905,6 +905,15 @@ export default function Composer({
     if (!runExactSlash()) onSubmit();
   };
   const fieldFocus = () => fieldRef.current?.focus();
+  useEffect(() => {
+    if (conversationId === null || !promptContext) return;
+    const onOpenSkills = () => {
+      void promptContext.refresh();
+      promptContext.setSheet({ kind: "skills" });
+    };
+    window.addEventListener("nexora:open-skills", onOpenSkills);
+    return () => window.removeEventListener("nexora:open-skills", onOpenSkills);
+  }, [conversationId, promptContext]);
   const finishContext = () => {
     const token = sheet?.kind === "context" ? sheet.token : undefined;
     if (!token || token.draft !== draft) return;

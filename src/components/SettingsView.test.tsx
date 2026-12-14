@@ -1244,5 +1244,11 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     fireEvent.keyDown(providerCombo, { key: "Escape" });
     expect(providerCombo).toHaveAttribute("aria-expanded", "false");
     expect(onClose).not.toHaveBeenCalled();
+
+    // Stage 14 PR 4 (#39): Replay onboarding rail item is removed from Settings.
+    expect(screen.queryByText("Replay onboarding")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Replay onboarding/i })
+    ).toBeNull();
   });
 });

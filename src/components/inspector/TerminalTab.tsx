@@ -2,6 +2,9 @@
 //! Hosts the full-height interactive ConPTY xterm.js terminal (`TerminalDrawer`
 //! in `embedded` mode) and keeps the shell session alive across tab switches.
 
+import { useEffect } from "react";
+
+import { markSetupTerminalOpened } from "../../lib/useSetupChecklist";
 import TerminalDrawer from "../TerminalDrawer";
 
 export interface TerminalTabProps {
@@ -21,6 +24,12 @@ export default function TerminalTab({
   selectedProvider,
   selectedModel,
 }: TerminalTabProps) {
+  useEffect(() => {
+    if (mounted) {
+      markSetupTerminalOpened();
+    }
+  }, [mounted]);
+
   return (
     <TerminalDrawer
       open={mounted}

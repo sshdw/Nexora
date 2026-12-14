@@ -39,7 +39,7 @@ const DEPS_STUB = {
   showShortcuts: () => {},
   toggleLanguage: () => {},
   addWorkspaceRoot: () => {},
-  replayOnboarding: () => {},
+  openSetupWorkspace: () => {},
   jumpToTab: () => {},
   tabCount: () => 0,
 } satisfies PaletteDeps;

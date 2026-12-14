@@ -949,3 +949,267 @@
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
+
+/* ============================================================
+   Sidebar Setup Checklist — Stage 14 PR 4 (`#39`)
+   ============================================================ */
+
+.nex-setup {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-xxs) var(--space-xs) 0;
+  border-top: 1px solid var(--hairline-soft);
+  background: var(--bg-surface-1);
+}
+
+.nex-setup-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xxxs);
+  height: var(--control-h-std);
+  border-radius: var(--radius-sm);
+}
+
+.nex-setup-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-h-std);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding-inline: var(--space-xs) var(--space-xxs);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-setup-toggle:hover {
+    background: var(--bg-surface-2);
+  }
+}
+
+.nex-setup-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.nex-setup-entry-icon {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  color: var(--text-3);
+}
+
+.nex-setup-ready-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--state-ok);
+}
+
+.nex-setup-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nex-setup-progress {
+  flex-shrink: 0;
+  font-size: var(--type-size-label-small);
+  font-weight: var(--type-weight-regular);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.nex-setup-chevron {
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  color: var(--text-3);
+  transition: transform var(--motion-duration-hover) var(--ease-out);
+}
+
+.nex-setup-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.nex-setup-dismiss-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  color: var(--text-3);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    color var(--motion-duration-hover) var(--ease-hover);
+}
+
+.nex-setup-dismiss-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-setup-dismiss-icon:hover {
+    background: var(--bg-surface-2);
+    color: var(--foreground);
+  }
+}
+
+.nex-setup-dismiss-icon:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.nex-setup-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxxs);
+  margin-top: var(--space-xxs);
+  padding-top: var(--space-xxs);
+  border-top: 1px solid var(--hairline-soft);
+  background: var(--bg-surface-1);
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.nex-setup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.nex-setup-step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--control-h-std);
+  padding-inline: var(--space-xs) var(--space-xxs);
+  border-radius: var(--radius-sm);
+  font-size: var(--type-size-body-small);
+  color: var(--foreground);
+}
+
+.nex-setup-step.is-done {
+  color: var(--muted-foreground);
+}
+
+.nex-setup-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.nex-setup-check {
+  width: 14px;
+  height: 14px;
+  color: var(--state-ok);
+}
+
+.nex-setup-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--text-3);
+}
+
+.nex-setup-step-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nex-setup-step-action {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-h-compact);
+  padding-inline: var(--space-xs);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-setup-step-action:hover {
+    background: var(--bg-surface-2);
+    color: var(--foreground);
+  }
+}
+
+.nex-setup-step-action:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.nex-setup-section-label {
+  padding: var(--space-xs) var(--space-xs) var(--space-xxxs);
+  font-size: var(--type-size-label-small);
+  font-weight: var(--type-weight-medium);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.nex-setup-panel-footer {
+  display: flex;
+  align-items: center;
+  margin-top: var(--space-xxs);
+  padding: var(--space-xxs) var(--space-xxs) var(--space-xxs);
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.nex-setup-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-h-compact);
+  padding-inline: var(--space-xs);
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-hover) var(--ease-hover),
+    color var(--motion-duration-hover) var(--ease-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-setup-dismiss-btn:hover {
+    background: var(--bg-surface-2);
+    color: var(--foreground);
+  }
+}
+
+.nex-setup-dismiss-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}

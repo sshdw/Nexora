@@ -24,6 +24,7 @@ import {
   setWorkspaceRoot,
 } from "./tauri";
 import { getLocale, tr } from "./strings";
+import { markSetupWorkspaceChosen } from "./useSetupChecklist";
 
 export interface WorkspaceStore {
   root: string | null;
@@ -113,6 +114,7 @@ export function useWorkspace(): WorkspaceStore {
       // `roots_add` backend-side (including the nesting refusal) and joins
       // the registry, so refresh the registry view alongside root+recent.
       const canonical = await setWorkspaceRoot(path);
+      markSetupWorkspaceChosen();
       const [recents, registry] = await Promise.all([
         listWorkspaceRecent(),
         rootsList(),
@@ -146,6 +148,7 @@ export function useWorkspace(): WorkspaceStore {
       setError(null);
       try {
         await rootsAdd(path);
+        markSetupWorkspaceChosen();
         return await applyRegistry();
       } catch (e) {
         setError(toCommandError(e));
