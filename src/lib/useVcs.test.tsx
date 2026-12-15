@@ -339,4 +339,138 @@ describe("useVcs", () => {
       window.removeEventListener("nexora:git-changed", onChanged);
     }
   });
+
+  it("ignores out-of-order loadInfo resolutions and keeps loading true until the latest finishes", async () => {
+    const { result } = renderHook(() => useVcs());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    type Deferred<T> = {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+    };
+    const defer = <T,>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const firstInfo = defer<{
+      branch: string;
+      files: never[];
+      files_overflow: number;
+      commits: never[];
+    }>();
+    const secondInfo = defer<{
+      branch: string;
+      files: never[];
+      files_overflow: number;
+      commits: never[];
+    }>();
+    const firstBranches = defer<
+      Array<{
+        name: string;
+        is_current: boolean;
+        upstream: string | null;
+        last_commit_hash: string;
+      }>
+    >();
+    const secondBranches = defer<
+      Array<{
+        name: string;
+        is_current: boolean;
+        upstream: string | null;
+        last_commit_hash: string;
+      }>
+    >();
+
+    let infoCall = 0;
+    let branchesCall = 0;
+    const baseImpl = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(
+      async (command: string, args?: Record<string, unknown>) => {
+        if (command === "git_info") {
+          infoCall += 1;
+          if (infoCall === 1) return firstInfo.promise;
+          if (infoCall === 2) return secondInfo.promise;
+        }
+        if (command === "git_branches") {
+          branchesCall += 1;
+          if (branchesCall === 1) return firstBranches.promise;
+          if (branchesCall === 2) return secondBranches.promise;
+        }
+        return baseImpl ? baseImpl(command, args) : null;
+      }
+    );
+
+    try {
+      // First external change starts request #1 (slow).
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("nexora:git-changed", { detail: { root: "C:\\src" } })
+        );
+      });
+      // Allow request #1's git_info to resolve so it is parked on git_branches.
+      await act(async () => {
+        firstInfo.resolve({
+          branch: "stale/branch",
+          files: [],
+          files_overflow: 0,
+          commits: [],
+        });
+        await Promise.resolve();
+      });
+
+      // Second external change starts request #2 before #1's branches settle.
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("nexora:git-changed", { detail: { root: "C:\\src" } })
+        );
+      });
+      expect(result.current.loading).toBe(true);
+
+      // Request #1 finishes its branches while #2 is still in flight:
+      // must not overwrite branches or clear loading early.
+      await act(async () => {
+        firstBranches.resolve([
+          {
+            name: "stale/branch",
+            is_current: true,
+            upstream: null,
+            last_commit_hash: "111",
+          },
+        ]);
+        await Promise.resolve();
+      });
+      expect(result.current.loading).toBe(true);
+      expect(result.current.branches.map((b) => b.name)).not.toContain(
+        "stale/branch"
+      );
+
+      // Request #2 completes with fresher info and branches.
+      await act(async () => {
+        secondInfo.resolve({
+          branch: "feat/fresh",
+          files: [],
+          files_overflow: 0,
+          commits: [],
+        });
+        secondBranches.resolve([
+          {
+            name: "feat/fresh",
+            is_current: true,
+            upstream: null,
+            last_commit_hash: "222",
+          },
+        ]);
+      });
+
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.info?.branch).toBe("feat/fresh");
+      expect(result.current.branches.map((b) => b.name)).toEqual(["feat/fresh"]);
+    } finally {
+      if (baseImpl) mockInvoke.mockImplementation(baseImpl);
+    }
+  });
 });

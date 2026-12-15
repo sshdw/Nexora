@@ -283,6 +283,7 @@ export default function WorkspaceContextRow({
       setBranchOpen(nextOpen);
       if (!nextOpen) {
         branchRequestIdRef.current += 1;
+        setBranches([]);
         setBranchesLoading(false);
         setQuery("");
         setBranchError(null);
@@ -292,13 +293,17 @@ export default function WorkspaceContextRow({
       setBranchError(null);
       setQuery("");
       setHighlightedIndex(0);
+      setBranches([]);
       setBranchesLoading(true);
       const requestId = ++branchRequestIdRef.current;
+      const infoRequestId = ++gitInfoRequestIdRef.current;
       Promise.all([gitBranches(), gitInfo()])
         .then(([branchList, info]) => {
           if (branchRequestIdRef.current !== requestId) return;
           setBranches(branchList);
-          setGitState(info);
+          if (gitInfoRequestIdRef.current === infoRequestId) {
+            setGitState(info);
+          }
         })
         .catch((err) => {
           if (branchRequestIdRef.current !== requestId) return;
@@ -349,16 +354,23 @@ export default function WorkspaceContextRow({
 
   const handleSwitchBranch = useCallback(
     async (branch: GitBranch) => {
-      if (mergeInProgress || branchBusy) return;
+      if (branchesLoading || mergeInProgress || branchBusy) return;
       if (branch.is_current) {
+        branchRequestIdRef.current += 1;
         setBranchOpen(false);
+        setBranches([]);
+        setBranchesLoading(false);
         return;
       }
+      branchRequestIdRef.current += 1;
       setBranchBusy(true);
       setBranchError(null);
       try {
         await gitBranchSwitch(branch.name);
+        branchRequestIdRef.current += 1;
         setBranchOpen(false);
+        setBranches([]);
+        setBranchesLoading(false);
         setQuery("");
         setNewBranchName("");
         await refreshGitInfo();
@@ -371,6 +383,7 @@ export default function WorkspaceContextRow({
     },
     [
       branchBusy,
+      branchesLoading,
       broadcastGitChanged,
       formatSwitchError,
       mergeInProgress,
@@ -379,6 +392,7 @@ export default function WorkspaceContextRow({
   );
 
   const canCreateBranch =
+    !branchesLoading &&
     !branchBusy &&
     !mergeInProgress &&
     !isUnborn &&
@@ -389,11 +403,15 @@ export default function WorkspaceContextRow({
       e.preventDefault();
       if (!canCreateBranch) return;
       const trimmed = newBranchName.trim();
+      branchRequestIdRef.current += 1;
       setBranchBusy(true);
       setBranchError(null);
       try {
         await gitBranchCreate(trimmed, true);
+        branchRequestIdRef.current += 1;
         setBranchOpen(false);
+        setBranches([]);
+        setBranchesLoading(false);
         setQuery("");
         setNewBranchName("");
         await refreshGitInfo();
@@ -413,7 +431,7 @@ export default function WorkspaceContextRow({
   );
 
   const handleSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (filteredBranches.length === 0) return;
+    if (branchesLoading || filteredBranches.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setHighlightedIndex((prev) => (prev + 1) % filteredBranches.length);
@@ -425,7 +443,7 @@ export default function WorkspaceContextRow({
     } else if (e.key === "Enter") {
       e.preventDefault();
       const target = filteredBranches[highlightedIndex];
-      if (target && !mergeInProgress && !branchBusy) {
+      if (target && !branchesLoading && !mergeInProgress && !branchBusy) {
         void handleSwitchBranch(target);
       }
     }
@@ -768,7 +786,7 @@ export default function WorkspaceContextRow({
                     onChange={(e) => setNewBranchName(e.target.value)}
                     placeholder={t("workspace.branch.createPlaceholder")}
                     aria-label={t("workspace.branch.createAria")}
-                    disabled={branchBusy || mergeInProgress}
+                    disabled={branchesLoading || branchBusy || mergeInProgress}
                   />
                   <button
                     type="submit"

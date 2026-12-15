@@ -826,4 +826,89 @@ describe("git branch selector (#36)", () => {
       "develop"
     );
   });
+
+  it("does not let a stale popover open fetch overwrite fresher gitState from nexora:git-changed", async () => {
+    let resolveOpenBranches: ((v: GitBranch[]) => void) | undefined;
+    let resolveOpenInfo: ((v: GitInfo) => void) | undefined;
+
+    mockGitInfo
+      .mockResolvedValueOnce(git("main", { commits: [sampleCommit()] }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<GitInfo>((resolve) => {
+            resolveOpenInfo = resolve;
+          })
+      )
+      .mockResolvedValueOnce(git("feat/fresh", { commits: [sampleCommit()] }));
+    mockGitBranches.mockImplementationOnce(
+      () =>
+        new Promise<GitBranch[]>((resolve) => {
+          resolveOpenBranches = resolve;
+        })
+    );
+
+    renderRow({ root: "C:\\src\\app" });
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    fireEvent.click(pill);
+
+    // External git change resolves while popover open fetch is still in flight
+    window.dispatchEvent(
+      new CustomEvent(GIT_CHANGED_EVENT, { detail: { root: "C:\\src\\app" } })
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Git branch" })).toHaveTextContent(
+        "feat/fresh"
+      )
+    );
+
+    // Stale open fetch now settles — must not overwrite feat/fresh with main
+    resolveOpenBranches?.(sampleBranches());
+    resolveOpenInfo?.(git("main", { commits: [sampleCommit()] }));
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByRole("button", { name: "Git branch" })).toHaveTextContent(
+      "feat/fresh"
+    );
+  });
+
+  it("blocks Enter-to-switch and branch creation while branches are loading on reopen", async () => {
+    let resolveReopenBranches: ((v: GitBranch[]) => void) | undefined;
+
+    mockGitInfo.mockResolvedValue(git("main", { commits: [sampleCommit()] }));
+    mockGitBranches
+      .mockResolvedValueOnce(sampleBranches())
+      .mockImplementationOnce(
+        () =>
+          new Promise<GitBranch[]>((resolve) => {
+            resolveReopenBranches = resolve;
+          })
+      );
+
+    renderRow({ root: "C:\\src\\app" });
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+
+    // First open loads branches, then close
+    fireEvent.click(pill);
+    await screen.findByRole("button", { name: /fix\/релиз-unicode/ });
+    fireEvent.click(pill);
+
+    // Reopen while branches fetch is pending
+    fireEvent.click(pill);
+    await screen.findByRole("status", { name: "Loading branches" });
+
+    const search = screen.getByRole("searchbox", { name: "Filter branches" });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(mockGitBranchSwitch).not.toHaveBeenCalled();
+
+    const createInput = screen.getByRole("textbox", {
+      name: "New branch name",
+    });
+    const createBtn = screen.getByRole("button", { name: "Create & switch" });
+    expect(createInput).toBeDisabled();
+    expect(createBtn).toBeDisabled();
+
+    resolveReopenBranches?.(sampleBranches());
+    await waitFor(() => expect(createInput).not.toBeDisabled());
+  });
 });

@@ -193,6 +193,7 @@ export function useVcs(): VcsStore {
   const selectedConflictPathRef = useRef<string | null>(null);
   selectedConflictPathRef.current = selectedConflictPath;
   const selfDispatchingRef = useRef<boolean>(false);
+  const loadInfoRequestIdRef = useRef<number>(0);
 
   const broadcastGitChanged = useCallback(() => {
     selfDispatchingRef.current = true;
@@ -207,10 +208,12 @@ export function useVcs(): VcsStore {
 
   const loadInfo = useCallback(
     async (keepSelection: boolean): Promise<GitInfo | null> => {
+      const requestId = ++loadInfoRequestIdRef.current;
       setLoading(true);
       setError(null);
       try {
         const data = await gitInfo(COMMIT_PAGE);
+        if (loadInfoRequestIdRef.current !== requestId) return null;
         setInfo(data);
         // Secondary workflow metadata loads best-effort so partial mocks or
         // unborn repositories never block the main VCS status panel.
@@ -218,6 +221,7 @@ export function useVcs(): VcsStore {
           gitBranches().catch(() => [] as GitBranch[]),
           gitStashList().catch(() => [] as GitStashEntry[]),
         ]);
+        if (loadInfoRequestIdRef.current !== requestId) return null;
         setBranches(branchList);
         setStashes(stashList);
         if (!keepSelection) {
@@ -243,13 +247,16 @@ export function useVcs(): VcsStore {
         }
         return data;
       } catch (e) {
+        if (loadInfoRequestIdRef.current !== requestId) return null;
         setError(toMessage(e));
         setInfo(null);
         setBranches([]);
         setStashes([]);
         return null;
       } finally {
-        setLoading(false);
+        if (loadInfoRequestIdRef.current === requestId) {
+          setLoading(false);
+        }
       }
     },
     []
@@ -257,6 +264,9 @@ export function useVcs(): VcsStore {
 
   useEffect(() => {
     void loadInfo(false);
+    return () => {
+      loadInfoRequestIdRef.current += 1;
+    };
   }, [loadInfo]);
 
   useEffect(() => {
