@@ -45,6 +45,11 @@ export const enPlural = {
     few: "{n} recent commits",
     many: "{n} recent commits",
   },
+  uncommittedChanges: {
+    one: "{n} uncommitted change · safe checkout",
+    few: "{n} uncommitted changes · safe checkout",
+    many: "{n} uncommitted changes · safe checkout",
+  },
 } as const;
 
 export type PluralKey = keyof typeof enPlural;
@@ -78,5 +83,10 @@ export const ruPlural: PluralTable = {
     one: "{n} недавний коммит",
     few: "{n} недавних коммита",
     many: "{n} недавних коммитов",
+  },
+  uncommittedChanges: {
+    one: "{n} незакоммиченное изменение · безопасное переключение",
+    few: "{n} незакоммиченных изменения · безопасное переключение",
+    many: "{n} незакоммиченных изменений · безопасное переключение",
   },
 };

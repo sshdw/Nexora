@@ -192,13 +192,28 @@ export function useVcs(): VcsStore {
   const explainingRef = useRef<string | null>(null);
   const selectedConflictPathRef = useRef<string | null>(null);
   selectedConflictPathRef.current = selectedConflictPath;
+  const selfDispatchingRef = useRef<boolean>(false);
+  const loadInfoRequestIdRef = useRef<number>(0);
+
+  const broadcastGitChanged = useCallback(() => {
+    selfDispatchingRef.current = true;
+    try {
+      window.dispatchEvent(
+        new CustomEvent("nexora:git-changed", { detail: { root: null } })
+      );
+    } finally {
+      selfDispatchingRef.current = false;
+    }
+  }, []);
 
   const loadInfo = useCallback(
     async (keepSelection: boolean): Promise<GitInfo | null> => {
+      const requestId = ++loadInfoRequestIdRef.current;
       setLoading(true);
       setError(null);
       try {
         const data = await gitInfo(COMMIT_PAGE);
+        if (loadInfoRequestIdRef.current !== requestId) return null;
         setInfo(data);
         // Secondary workflow metadata loads best-effort so partial mocks or
         // unborn repositories never block the main VCS status panel.
@@ -206,6 +221,7 @@ export function useVcs(): VcsStore {
           gitBranches().catch(() => [] as GitBranch[]),
           gitStashList().catch(() => [] as GitStashEntry[]),
         ]);
+        if (loadInfoRequestIdRef.current !== requestId) return null;
         setBranches(branchList);
         setStashes(stashList);
         if (!keepSelection) {
@@ -231,13 +247,16 @@ export function useVcs(): VcsStore {
         }
         return data;
       } catch (e) {
+        if (loadInfoRequestIdRef.current !== requestId) return null;
         setError(toMessage(e));
         setInfo(null);
         setBranches([]);
         setStashes([]);
         return null;
       } finally {
-        setLoading(false);
+        if (loadInfoRequestIdRef.current === requestId) {
+          setLoading(false);
+        }
       }
     },
     []
@@ -245,6 +264,20 @@ export function useVcs(): VcsStore {
 
   useEffect(() => {
     void loadInfo(false);
+    return () => {
+      loadInfoRequestIdRef.current += 1;
+    };
+  }, [loadInfo]);
+
+  useEffect(() => {
+    const onGitChanged = () => {
+      if (selfDispatchingRef.current) return;
+      void loadInfo(false);
+    };
+    window.addEventListener("nexora:git-changed", onGitChanged);
+    return () => {
+      window.removeEventListener("nexora:git-changed", onGitChanged);
+    };
   }, [loadInfo]);
 
   const loadDiff = useCallback(async (path: string) => {
@@ -449,6 +482,7 @@ export function useVcs(): VcsStore {
       try {
         await gitBranchCreate(trimmed, switchTo);
         await loadInfo(true);
+        broadcastGitChanged();
         return true;
       } catch (e) {
         setActionError(toMessage(e));
@@ -457,7 +491,7 @@ export function useVcs(): VcsStore {
         setActing(null);
       }
     },
-    [loadInfo]
+    [broadcastGitChanged, loadInfo]
   );
 
   const switchBranch = useCallback(
@@ -469,13 +503,14 @@ export function useVcs(): VcsStore {
       try {
         await gitBranchSwitch(name);
         await loadInfo(false);
+        broadcastGitChanged();
       } catch (e) {
         setActionError(toMessage(e));
       } finally {
         setActing(null);
       }
     },
-    [loadInfo]
+    [broadcastGitChanged, loadInfo]
   );
 
   const deleteBranch = useCallback(
@@ -487,6 +522,7 @@ export function useVcs(): VcsStore {
         await gitBranchDelete(name, force);
         setForceDeleteBranch(null);
         await loadInfo(true);
+        broadcastGitChanged();
       } catch (e) {
         const msg = toMessage(e);
         if (!force && msg.toLowerCase().includes("unmerged")) {
@@ -498,7 +534,7 @@ export function useVcs(): VcsStore {
         setActing(null);
       }
     },
-    [loadInfo]
+    [broadcastGitChanged, loadInfo]
   );
 
   const cancelForceDelete = useCallback(() => {

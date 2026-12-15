@@ -7,8 +7,8 @@
 //! provider-settings gates on the two AI assists. The writes' mint calls
 //! (`request_confirmation` per SEC-03) are visible in the transcript.
 
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useVcs } from "./useVcs";
 
@@ -72,6 +72,28 @@ const { mockInvoke, settings, failNext } = vi.hoisted(() => {
           return "def000";
         case "git_push":
           return null;
+        case "git_branches":
+          return [
+            {
+              name: "main",
+              is_current: true,
+              upstream: "origin/main",
+              last_commit_hash: "abc1234567890",
+            },
+          ];
+        case "git_stash_list":
+          return [];
+        case "git_branch_switch":
+          return null;
+        case "git_branch_create":
+          return {
+            name: (args as { name: string }).name,
+            is_current: true,
+            upstream: null,
+            last_commit_hash: "abc1234567890",
+          };
+        case "git_branch_delete":
+          return null;
         case "git_generate_commit_message":
           return fixtures.generated;
         case "git_explain_commit":
@@ -89,6 +111,8 @@ const { mockInvoke, settings, failNext } = vi.hoisted(() => {
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
+
+afterEach(cleanup);
 
 beforeEach(() => {
   mockInvoke.mockClear();
@@ -276,5 +300,177 @@ describe("useVcs", () => {
     });
     expect(result.current.commitDiff?.files).toEqual(["src/lib/a.ts"]);
     expect(result.current.selectedCommit).toBe("abc1234567890");
+  });
+
+  it("dispatches nexora:git-changed on branch switch/create/delete and reloads on external event", async () => {
+    const onChanged = vi.fn();
+    window.addEventListener("nexora:git-changed", onChanged);
+    try {
+      const { result } = renderHook(() => useVcs());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      await act(async () => {
+        await result.current.switchBranch("feat/a");
+      });
+      await act(async () => {
+        await result.current.createBranch("feat/b", true);
+      });
+      await act(async () => {
+        await result.current.deleteBranch("feat/a", false);
+      });
+      expect(onChanged).toHaveBeenCalledTimes(3);
+
+      const gitInfoCallsBefore = mockInvoke.mock.calls.filter(
+        ([cmd]) => cmd === "git_info"
+      ).length;
+
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("nexora:git-changed", { detail: { root: "C:\\src" } })
+        );
+      });
+
+      await waitFor(() =>
+        expect(
+          mockInvoke.mock.calls.filter(([cmd]) => cmd === "git_info").length
+        ).toBe(gitInfoCallsBefore + 1)
+      );
+    } finally {
+      window.removeEventListener("nexora:git-changed", onChanged);
+    }
+  });
+
+  it("ignores out-of-order loadInfo resolutions and keeps loading true until the latest finishes", async () => {
+    const { result } = renderHook(() => useVcs());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    type Deferred<T> = {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+    };
+    const defer = <T,>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const firstInfo = defer<{
+      branch: string;
+      files: never[];
+      files_overflow: number;
+      commits: never[];
+    }>();
+    const secondInfo = defer<{
+      branch: string;
+      files: never[];
+      files_overflow: number;
+      commits: never[];
+    }>();
+    const firstBranches = defer<
+      Array<{
+        name: string;
+        is_current: boolean;
+        upstream: string | null;
+        last_commit_hash: string;
+      }>
+    >();
+    const secondBranches = defer<
+      Array<{
+        name: string;
+        is_current: boolean;
+        upstream: string | null;
+        last_commit_hash: string;
+      }>
+    >();
+
+    let infoCall = 0;
+    let branchesCall = 0;
+    const baseImpl = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(
+      async (command: string, args?: Record<string, unknown>) => {
+        if (command === "git_info") {
+          infoCall += 1;
+          if (infoCall === 1) return firstInfo.promise;
+          if (infoCall === 2) return secondInfo.promise;
+        }
+        if (command === "git_branches") {
+          branchesCall += 1;
+          if (branchesCall === 1) return firstBranches.promise;
+          if (branchesCall === 2) return secondBranches.promise;
+        }
+        return baseImpl ? baseImpl(command, args) : null;
+      }
+    );
+
+    try {
+      // First external change starts request #1 (slow).
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("nexora:git-changed", { detail: { root: "C:\\src" } })
+        );
+      });
+      // Allow request #1's git_info to resolve so it is parked on git_branches.
+      await act(async () => {
+        firstInfo.resolve({
+          branch: "stale/branch",
+          files: [],
+          files_overflow: 0,
+          commits: [],
+        });
+        await Promise.resolve();
+      });
+
+      // Second external change starts request #2 before #1's branches settle.
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("nexora:git-changed", { detail: { root: "C:\\src" } })
+        );
+      });
+      expect(result.current.loading).toBe(true);
+
+      // Request #1 finishes its branches while #2 is still in flight:
+      // must not overwrite branches or clear loading early.
+      await act(async () => {
+        firstBranches.resolve([
+          {
+            name: "stale/branch",
+            is_current: true,
+            upstream: null,
+            last_commit_hash: "111",
+          },
+        ]);
+        await Promise.resolve();
+      });
+      expect(result.current.loading).toBe(true);
+      expect(result.current.branches.map((b) => b.name)).not.toContain(
+        "stale/branch"
+      );
+
+      // Request #2 completes with fresher info and branches.
+      await act(async () => {
+        secondInfo.resolve({
+          branch: "feat/fresh",
+          files: [],
+          files_overflow: 0,
+          commits: [],
+        });
+        secondBranches.resolve([
+          {
+            name: "feat/fresh",
+            is_current: true,
+            upstream: null,
+            last_commit_hash: "222",
+          },
+        ]);
+      });
+
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.info?.branch).toBe("feat/fresh");
+      expect(result.current.branches.map((b) => b.name)).toEqual(["feat/fresh"]);
+    } finally {
+      if (baseImpl) mockInvoke.mockImplementation(baseImpl);
+    }
   });
 });
