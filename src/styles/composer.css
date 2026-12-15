@@ -87,7 +87,6 @@
      THEME §4's 12–16 container band, symmetric on the block axis. */
   padding: 12px 16px 12px;
   background: var(--background);
-  border-top: 1px solid var(--border);
   font-family: var(--font-sans);
 }
 
