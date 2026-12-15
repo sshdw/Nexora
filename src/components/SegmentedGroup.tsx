@@ -56,6 +56,8 @@ export interface SegmentOption<T extends string> {
   label: string;
   /** Per-option accessible name when the visible label is abbreviated. */
   ariaLabel?: string;
+  /** Optional native tooltip (e.g. explaining why a segment is disabled). */
+  title?: string;
   disabled?: boolean;
   /** Optional mark before the label (#220) — an icon or a tick.
    * Decorative by contract: callers pass `aria-hidden` marks, and
@@ -355,6 +357,7 @@ export default function SegmentedGroup<T extends string>({
             aria-selected={isTabs ? selected : undefined}
             aria-checked={!isTabs ? selected : undefined}
             aria-label={option.ariaLabel}
+            title={option.title}
             className={cn(
               "relative z-10 inline-flex min-w-0 items-center gap-1.5 text-sm whitespace-nowrap transition-[color,background-color,transform] duration-[var(--nex-sys-motion-duration-hover)] ease-[var(--nex-sys-motion-easing-standard)] outline-none active:scale-[var(--nex-sys-motion-scale-press)] motion-reduce:transition-none motion-reduce:active:scale-none",
               "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",

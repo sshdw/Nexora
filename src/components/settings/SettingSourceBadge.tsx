@@ -20,12 +20,17 @@ export interface SettingSourceBadgeProps {
 export default function SettingSourceBadge({ entry }: SettingSourceBadgeProps) {
   const { t } = useStrings();
   if (!entry) return null;
+  const showSource = entry.source === "project" || entry.source === "session";
+  const showBlocked = Boolean(entry.blocked_project_value);
+  if (!showSource && !showBlocked) return null;
   return (
     <span className="nex-setting-provenance">
-      <span className="nex-setting-source-badge" data-source={entry.source}>
-        {t(SOURCE_KEY[entry.source])}
-      </span>
-      {entry.blocked_project_value && (
+      {showSource && (
+        <span className="nex-setting-source-badge" data-source={entry.source}>
+          {t(SOURCE_KEY[entry.source])}
+        </span>
+      )}
+      {showBlocked && (
         <span
           className="nex-setting-source-badge nex-setting-source-blocked"
           title={entry.blocked_reason ?? t("settings.sourceBlocked")}

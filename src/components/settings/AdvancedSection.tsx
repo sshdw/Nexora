@@ -110,11 +110,6 @@ export default function AdvancedSection({
                   </p>
                 </div>
                 <div className="nex-settings-row-control">
-                  <span className="nex-flag-status">
-                    {flag.enforced
-                      ? t("settings.enforced")
-                      : t("settings.resolvedOnly")}
-                  </span>
                   <Switch
                     id={`flag-${flag.name}`}
                     checked={flagValues[flag.name] ?? true}
@@ -124,6 +119,11 @@ export default function AdvancedSection({
                     }
                     aria-describedby={`flag-${flag.name}-hint`}
                   />
+                  <span className="nex-flag-status">
+                    {flag.enforced
+                      ? t("settings.enforced")
+                      : t("settings.resolvedOnly")}
+                  </span>
                 </div>
               </div>
             );
@@ -136,81 +136,103 @@ export default function AdvancedSection({
         )}
       </div>
 
-      <details className="nex-settings-details">
-        <summary>{t("settings.routingTitle")}</summary>
-        <p className="nex-settings-hint">{t("settings.routingHint")}</p>
-        <div className="nex-settings-field">
-          <div className="nex-settings-label-row">
-            <span className="nex-settings-label">
-              {t("settings.chatProfile")}
-            </span>
-            <SettingSourceBadge entry={resolvedEntries?.[ROUTING_CHAT_KEY]} />
+      <div className="nex-settings-subsections">
+        <div className="nex-settings-subsection">
+          <div className="nex-settings-subsection-head">
+            <h4 className="nex-settings-subsection-title">
+              {t("settings.routingTitle")}
+            </h4>
+            <p className="nex-settings-subsection-hint">
+              {t("settings.routingHint")}
+            </p>
           </div>
-          <p className="nex-settings-value">
-            {advancedValues === null
-              ? t("common.loading")
-              : summarizeRoutingProfile(
-                  resolvePowerVal(ROUTING_CHAT_KEY),
-                  locale
-                )}
-          </p>
-        </div>
-        <div className="nex-settings-field">
-          <div className="nex-settings-label-row">
-            <span className="nex-settings-label">
-              {t("settings.agentProfile")}
-            </span>
-            <SettingSourceBadge entry={resolvedEntries?.[ROUTING_AGENT_KEY]} />
+          <div className="nex-settings-kv-row">
+            <div className="nex-settings-label-row">
+              <span className="nex-settings-label">
+                {t("settings.chatProfile")}
+              </span>
+              <SettingSourceBadge entry={resolvedEntries?.[ROUTING_CHAT_KEY]} />
+            </div>
+            <p className="nex-settings-value nex-settings-kv-value">
+              {advancedValues === null
+                ? t("common.loading")
+                : summarizeRoutingProfile(
+                    resolvePowerVal(ROUTING_CHAT_KEY),
+                    locale
+                  )}
+            </p>
           </div>
-          <p className="nex-settings-value">
-            {advancedValues === null
-              ? t("common.loading")
-              : summarizeRoutingProfile(
-                  resolvePowerVal(ROUTING_AGENT_KEY),
-                  locale
-                )}
-          </p>
+          <div className="nex-settings-kv-row">
+            <div className="nex-settings-label-row">
+              <span className="nex-settings-label">
+                {t("settings.agentProfile")}
+              </span>
+              <SettingSourceBadge
+                entry={resolvedEntries?.[ROUTING_AGENT_KEY]}
+              />
+            </div>
+            <p className="nex-settings-value nex-settings-kv-value">
+              {advancedValues === null
+                ? t("common.loading")
+                : summarizeRoutingProfile(
+                    resolvePowerVal(ROUTING_AGENT_KEY),
+                    locale
+                  )}
+            </p>
+          </div>
         </div>
-      </details>
 
-      <details className="nex-settings-details">
-        <summary>{t("settings.mcpTitle")}</summary>
-        <p className="nex-settings-hint">{t("settings.mcpHint")}</p>
-        <div className="nex-settings-field">
-          <div className="nex-settings-label-row">
-            <span className="nex-settings-label">
-              {t("settings.mcpServers")}
-            </span>
-            <SettingSourceBadge entry={resolvedEntries?.[MCP_SERVERS_KEY]} />
+        <div className="nex-settings-subsection">
+          <div className="nex-settings-subsection-head">
+            <h4 className="nex-settings-subsection-title">
+              {t("settings.mcpTitle")}
+            </h4>
+            <p className="nex-settings-subsection-hint">
+              {t("settings.mcpHint")}
+            </p>
           </div>
-          <p className="nex-settings-value">
-            {advancedValues === null
-              ? t("common.loading")
-              : summarizeMcpServers(
-                  resolvePowerVal(MCP_SERVERS_KEY),
-                  locale
-                )}
-          </p>
+          <div className="nex-settings-kv-row">
+            <div className="nex-settings-label-row">
+              <span className="nex-settings-label">
+                {t("settings.mcpServers")}
+              </span>
+              <SettingSourceBadge entry={resolvedEntries?.[MCP_SERVERS_KEY]} />
+            </div>
+            <p className="nex-settings-value nex-settings-kv-value">
+              {advancedValues === null
+                ? t("common.loading")
+                : summarizeMcpServers(
+                    resolvePowerVal(MCP_SERVERS_KEY),
+                    locale
+                  )}
+            </p>
+          </div>
         </div>
-      </details>
 
-      <details className="nex-settings-details">
-        <summary>{t("settings.presetTitle")}</summary>
-        <p className="nex-settings-hint">{t("settings.presetHint")}</p>
-        <div className="nex-settings-field">
-          <div className="nex-settings-label-row">
-            <span className="nex-settings-label">
-              {t("settings.presetLabel")}
-            </span>
-            <SettingSourceBadge entry={resolvedEntries?.[PRESET_KEY]} />
+        <div className="nex-settings-subsection">
+          <div className="nex-settings-subsection-head">
+            <h4 className="nex-settings-subsection-title">
+              {t("settings.presetTitle")}
+            </h4>
+            <p className="nex-settings-subsection-hint">
+              {t("settings.presetHint")}
+            </p>
           </div>
-          <p className="nex-settings-value">
-            {advancedValues === null
-              ? t("common.loading")
-              : (resolvePowerVal(PRESET_KEY) ?? t("settings.presetUnset"))}
-          </p>
+          <div className="nex-settings-kv-row">
+            <div className="nex-settings-label-row">
+              <span className="nex-settings-label">
+                {t("settings.presetLabel")}
+              </span>
+              <SettingSourceBadge entry={resolvedEntries?.[PRESET_KEY]} />
+            </div>
+            <p className="nex-settings-value nex-settings-kv-value">
+              {advancedValues === null
+                ? t("common.loading")
+                : (resolvePowerVal(PRESET_KEY) ?? t("settings.presetUnset"))}
+            </p>
+          </div>
         </div>
-      </details>
+      </div>
     </section>
   );
 }
