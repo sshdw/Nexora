@@ -232,8 +232,10 @@ describe("thread and composer share one stage box and reading measure", () => {
       ".nex-main-conversation.is-empty > .nex-composer"
     );
     expect(declaration(band, "background")).toBe("transparent");
-    expect(declaration(band, "border-top-color")).toBe("transparent");
     expect(declaration(band, "padding-bottom")).toBe("8vh");
+
+    const composer = ruleBody(composerSheet, ".nex-composer");
+    expect(declaration(composer, "border-top")).toBeUndefined();
 
     const anchor = ruleBody(
       stageSheet,

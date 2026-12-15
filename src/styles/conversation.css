@@ -224,6 +224,24 @@
   align-items: stretch;
   gap: var(--space-lg);
   padding: var(--space-lg) var(--space-xl) var(--space-xl) var(--space-md);
+  --thread-fade: var(--space-xl);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black calc(100% - var(--thread-fade)),
+    transparent 100%
+  ); /* design-lint-disable gradient-hero — mask erases, it never paints */
+  mask-image: linear-gradient(
+    to bottom,
+    black calc(100% - var(--thread-fade)),
+    transparent 100%
+  );
+  /* keep the 10px webkit scrollbar column fully opaque */
+  mask-size: calc(100% - 10px) 100%;
+  -webkit-mask-size: calc(100% - 10px) 100%;
+  mask-position: left top;
+  -webkit-mask-position: left top;
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
 }
 
 /* Floating scroll-to-bottom FAB: positioned absolutely inside `.nex-scroll-to-bottom-anchor`
@@ -877,50 +895,51 @@
   color: var(--muted-foreground);
 }
 
-/* Clickable workspace file chips (#27 — triggers onOpenFile) */
+/* Clickable workspace file references (#27, #42 — triggers onOpenFile) */
 .nex-md-file-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xxs);
-  height: 20px;
-  padding: 0 var(--space-1-5);
-  vertical-align: -2px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-surface-2);
-  border: 1px solid var(--border);
+  display: inline;
+  height: auto;
+  padding: 1px 2px;
+  margin: -1px -2px;
+  border: 0;
+  border-radius: initial;
+  background: transparent;
   font-family: var(--font-mono);
   font-size: var(--type-size-label-medium);
-  line-height: 1;
+  line-height: inherit;
   color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--text-3);
+  text-underline-offset: 3px;
   cursor: pointer;
-  transition:
-    background-color var(--motion-duration-hover) var(--ease-hover),
-    border-color var(--motion-duration-hover) var(--ease-hover);
+  overflow-wrap: anywhere;
+  transition: text-decoration-color var(--motion-duration-hover) var(--ease-hover);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .nex-md-file-chip:hover {
-    background: var(--bg-elevated);
-    border-color: var(--input);
+    background: transparent;
+    text-decoration-color: var(--foreground);
   }
 }
 
 .nex-md-file-chip:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
+  border-radius: var(--radius-xs);
 }
 
 .nex-md-file-chip-icon {
   width: 12px;
   height: 12px;
+  margin-right: 2px;
+  vertical-align: -1px;
   flex-shrink: 0;
   color: var(--text-3);
 }
 
 .nex-md-file-chip-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* Safe external URL links & inert non-http(s) fallbacks (M04-safe <button>) */
@@ -2240,6 +2259,8 @@
   margin-top: auto;
   overflow: visible;
   padding-block: 0;
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 .nex-main-conversation.is-empty > .nex-composer {
@@ -2248,14 +2269,11 @@
 
 .nex-main-conversation.is-empty > .nex-composer {
   background: transparent;
-  border-top-color: transparent;
   padding-bottom: 8vh;
 }
 
 .nex-main-conversation:not(.is-empty) > .nex-composer {
-  transition:
-    border-top-color var(--motion-duration-micro) var(--ease-out),
-    background-color var(--motion-duration-micro) var(--ease-out);
+  transition: background-color var(--motion-duration-micro) var(--ease-out);
 }
 
 /* ---- Disk-backed file checkpoints & 1-click undo ---- */
