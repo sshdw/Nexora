@@ -1113,41 +1113,45 @@ export default function SettingsView({
             <CloseIcon size={16} />
           </IconButton>
 
+          {showScopeSelector && (
+            <div className="nex-settings-pane-head">
+              <div className="nex-settings-scope-row">
+                <span className="nex-settings-scope-label" id="save-scope-label">
+                  {t("settings.saveScopeLabel")}
+                </span>
+                <SegmentedGroup
+                  className="nex-settings-scope-seg h-7 rounded-[var(--radius-sm)] p-[var(--space-xxxs)] [&>button]:h-6 [&>button]:min-w-[84px] [&>button]:px-2 [&>button]:text-xs [&>button:disabled]:pointer-events-auto [&>button:disabled]:cursor-not-allowed [&>button:disabled]:opacity-45 [&>button:disabled]:hover:bg-transparent [&>button:disabled]:hover:text-muted-foreground"
+                  labelledBy="save-scope-label"
+                  value={saveScope}
+                  onChange={handleScopeChange}
+                  options={[
+                    { value: "personal", label: t("settings.scopePersonal") },
+                    {
+                      value: "project",
+                      label: t("settings.scopeProject"),
+                      disabled: !hasProjectWorkspace,
+                      title: !hasProjectWorkspace
+                        ? t("settings.scopeWorkspaceRequired")
+                        : undefined,
+                    },
+                  ]}
+                />
+              </div>
+              {!hasProjectWorkspace && (
+                <p className="nex-settings-scope-note">
+                  {t("settings.scopeWorkspaceRequired")}
+                </p>
+              )}
+              {scopedSaveError && (
+                <p className="nex-settings-error nex-fade-in" role="alert">
+                  {scopedSaveError}
+                </p>
+              )}
+            </div>
+          )}
+
           <div ref={contentRef} className="nex-settings-body">
             <div className="nex-settings-inner">
-              {showScopeSelector && (
-                <div className="nex-settings-scope-inline">
-                  <div className="nex-settings-scope-row">
-                    <span className="nex-settings-scope-label" id="save-scope-label">
-                      {t("settings.saveScopeLabel")}
-                    </span>
-                    <SegmentedGroup
-                      labelledBy="save-scope-label"
-                      indicator={false}
-                      value={saveScope}
-                      onChange={handleScopeChange}
-                      options={[
-                        { value: "personal", label: t("settings.scopePersonal") },
-                        {
-                          value: "project",
-                          label: t("settings.scopeProject"),
-                          disabled: !hasProjectWorkspace,
-                        },
-                      ]}
-                    />
-                  </div>
-                  {!hasProjectWorkspace && (
-                    <p className="nex-settings-scope-note">
-                      {t("settings.scopeWorkspaceRequired")}
-                    </p>
-                  )}
-                  {scopedSaveError && (
-                    <p className="nex-settings-error nex-fade-in" role="alert">
-                      {scopedSaveError}
-                    </p>
-                  )}
-                </div>
-              )}
               {resolvedSettings &&
                 (resolvedSettings.blocked.length > 0 ||
                   resolvedSettings.config_notice) && (

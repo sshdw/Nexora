@@ -800,11 +800,12 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     ).toBeInTheDocument();
     expect(screen.getByText("agent.access_profile")).toBeInTheDocument();
 
-    // Theme came from Personal; check provenance badge in Appearance section.
+    // Theme came from Personal; quiet provenance (#48) omits Personal/Default badges.
     const appearanceSection = screen
       .getByRole("heading", { name: "Appearance" })
       .closest("section") as HTMLElement;
-    expect(within(appearanceSection).getByText("Personal")).toBeInTheDocument();
+    expect(within(appearanceSection).queryByText("Personal")).toBeNull();
+    expect(within(appearanceSection).queryByText("Default")).toBeNull();
 
     // Agent section shows Project for spend limit and Blocked for access profile.
     fireEvent.click(railButton("Agent & budgets"));
@@ -1250,5 +1251,40 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     expect(
       screen.queryByRole("button", { name: /Replay onboarding/i })
     ).toBeNull();
+  });
+
+  it("pins Save to scope in sticky pane header and flattens Advanced subsections", async () => {
+    renderSettings({ workspaceRoot: "/tmp/workspace" });
+
+    const scopeGroup = await screen.findByRole("radiogroup", {
+      name: "Save to",
+    });
+    expect(scopeGroup.closest(".nex-settings-pane-head")).not.toBeNull();
+    expect(scopeGroup.closest(".nex-settings-body")).toBeNull();
+
+    fireEvent.click(railButton("Advanced"));
+    const advHeading = await screen.findByRole("heading", { name: "Advanced" });
+    const advSection = advHeading.closest("section") as HTMLElement;
+    expect(advSection.querySelectorAll("details")).toHaveLength(0);
+    expect(
+      within(advSection).getByRole("heading", { name: "Routing profiles" })
+    ).toBeInTheDocument();
+    expect(
+      within(advSection).getByRole("heading", { name: "MCP servers" })
+    ).toBeInTheDocument();
+    expect(
+      within(advSection).getByRole("heading", { name: "Agent preset" })
+    ).toBeInTheDocument();
+
+    // Every feature flag row places its status label to the left of the switch
+    // so all switches align flush on the right vertical axis.
+    const flagControls = advSection.querySelectorAll(".nex-flag-control");
+    expect(flagControls).toHaveLength(FLAG_DEFS.length);
+    for (const control of flagControls) {
+      const children = Array.from(control.children);
+      expect(children).toHaveLength(2);
+      expect(children[0]).toHaveClass("nex-flag-status");
+      expect(children[1]).toHaveAttribute("role", "switch");
+    }
   });
 });

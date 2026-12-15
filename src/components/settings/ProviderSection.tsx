@@ -658,7 +658,7 @@ export default function ProviderSection({
 
       {localProviders.length > 0 && (
         <section
-          className="nex-optin-card nex-local-runtimes-card"
+          className="nex-local-runtimes-card"
           aria-labelledby="local-runtimes-heading"
         >
           <div className="nex-optin-header">
