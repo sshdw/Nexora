@@ -225,21 +225,33 @@
   gap: var(--space-lg);
   padding: var(--space-lg) var(--space-xl) var(--space-xl) var(--space-md);
   --thread-fade: var(--space-xl);
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    black calc(100% - var(--thread-fade)),
-    transparent 100%
-  ); /* design-lint-disable gradient-hero — mask erases, it never paints */
-  mask-image: linear-gradient(
-    to bottom,
-    black calc(100% - var(--thread-fade)),
-    transparent 100%
-  );
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      black calc(100% - var(--thread-fade)),
+      transparent 100%
+    ),
+    linear-gradient(black, black); /* design-lint-disable gradient-hero — mask erases, it never paints */
+  mask-image:
+    linear-gradient(
+      to bottom,
+      black calc(100% - var(--thread-fade)),
+      transparent 100%
+    ),
+    linear-gradient(black, black);
   /* keep the 10px webkit scrollbar column fully opaque */
-  mask-size: calc(100% - 10px) 100%;
-  -webkit-mask-size: calc(100% - 10px) 100%;
-  mask-position: left top;
-  -webkit-mask-position: left top;
+  mask-size:
+    calc(100% - 10px) 100%,
+    10px 100%;
+  -webkit-mask-size:
+    calc(100% - 10px) 100%,
+    10px 100%;
+  mask-position:
+    left top,
+    right top;
+  -webkit-mask-position:
+    left top,
+    right top;
   mask-repeat: no-repeat;
   -webkit-mask-repeat: no-repeat;
 }
@@ -913,7 +925,8 @@
   text-underline-offset: 3px;
   cursor: pointer;
   overflow-wrap: anywhere;
-  transition: text-decoration-color var(--motion-duration-hover) var(--ease-hover);
+  transition: text-decoration-color var(--motion-duration-hover)
+    var(--ease-hover);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -930,6 +943,7 @@
 }
 
 .nex-md-file-chip-icon {
+  display: inline-block;
   width: 12px;
   height: 12px;
   margin-right: 2px;
