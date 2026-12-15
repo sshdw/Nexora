@@ -109,7 +109,12 @@ export default function AdvancedSection({
                     {t(flag.descriptionKey)}
                   </p>
                 </div>
-                <div className="nex-settings-row-control">
+                <div className="nex-settings-row-control nex-flag-control">
+                  <span className="nex-flag-status">
+                    {flag.enforced
+                      ? t("settings.enforced")
+                      : t("settings.resolvedOnly")}
+                  </span>
                   <Switch
                     id={`flag-${flag.name}`}
                     checked={flagValues[flag.name] ?? true}
@@ -119,11 +124,6 @@ export default function AdvancedSection({
                     }
                     aria-describedby={`flag-${flag.name}-hint`}
                   />
-                  <span className="nex-flag-status">
-                    {flag.enforced
-                      ? t("settings.enforced")
-                      : t("settings.resolvedOnly")}
-                  </span>
                 </div>
               </div>
             );

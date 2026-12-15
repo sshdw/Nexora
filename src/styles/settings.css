@@ -421,10 +421,16 @@
   cursor: pointer;
 }
 
+.nex-flag-control {
+  justify-content: flex-end;
+  gap: var(--space-sm);
+}
+
 .nex-flag-status {
   font-size: 11px;
   color: var(--text-3);
   white-space: nowrap;
+  text-align: right;
 }
 
 .nex-settings-subsections {

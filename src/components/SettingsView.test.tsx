@@ -1275,5 +1275,16 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     expect(
       within(advSection).getByRole("heading", { name: "Agent preset" })
     ).toBeInTheDocument();
+
+    // Every feature flag row places its status label to the left of the switch
+    // so all switches align flush on the right vertical axis.
+    const flagControls = advSection.querySelectorAll(".nex-flag-control");
+    expect(flagControls).toHaveLength(FLAG_DEFS.length);
+    for (const control of flagControls) {
+      const children = Array.from(control.children);
+      expect(children).toHaveLength(2);
+      expect(children[0]).toHaveClass("nex-flag-status");
+      expect(children[1]).toHaveAttribute("role", "switch");
+    }
   });
 });
