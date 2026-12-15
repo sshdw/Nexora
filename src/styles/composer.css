@@ -117,31 +117,46 @@
    The long-name contract is still middle ellipsis: the head is the part
    CSS truncates, the tail stays fixed, so the end of a folder name is
    never what disappears. */
-.nex-composer-context {
+.nex-composer-context-row {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
-  /* R6-03 defect fix: the row is a flex CHILD of `.nex-composer-inner`,
-     whose default `align-items: stretch` made this button 760 px wide.
-     The chevron then sat at the card's trailing edge, reading as a
-     control for the whole card. Shrink to the label; the left padding
-     puts the folder glyph on the composer's text axis (`--space-sm` + 1px),
-     and the popover stays anchored to this row (`align="start"`). */
   align-self: flex-start;
   max-width: 100%;
   min-width: 0;
-  margin: 0;
   padding: 0 calc(var(--space-sm) + 1px);
+}
+
+.nex-composer-context {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  /* R6-03 defect fix: keep shrink-to-label invariants intact so the
+     chevron never drifts to the card's trailing edge. */
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  height: var(--space-xl);
+  margin: 0;
+  padding: 0 var(--space-1-5);
   border: none;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted-foreground);
   font-family: var(--font-sans);
   font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
   text-align: start;
   cursor: pointer;
+  transition:
+    background-color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard),
+    color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard);
 }
 
 .nex-composer-context:hover {
+  background: var(--bg-surface-2);
   color: var(--foreground);
 }
 
@@ -152,7 +167,350 @@
 }
 
 .nex-composer-context svg {
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.nex-composer-branch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  height: var(--space-xl);
+  margin: 0;
+  padding: 0 var(--space-1-5);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-medium);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard),
+    color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard);
+}
+
+.nex-composer-branch-pill:hover {
+  background: var(--bg-surface-2);
+  color: var(--foreground);
+}
+
+.nex-composer-branch-pill:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.nex-composer-branch-pill svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.nex-composer-branch-pill.is-detached {
+  color: var(--text-3);
+}
+
+/* ---- Git branch selector popover (Stage 14 #36) ----------------------- */
+.nex-branch-popover {
+  width: 280px;
+  max-width: min(280px, calc(100vw - 2 * var(--space-xl)));
+  padding: var(--space-xs);
+  gap: var(--space-1-5);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.nex-branch-header {
+  padding: 0 var(--space-xxs);
+}
+
+.nex-branch-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  color: var(--foreground);
+}
+
+.nex-branch-title svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.nex-branch-subtitle {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-small);
+  color: var(--text-3);
+}
+
+.nex-branch-search-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  transition:
+    border-color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard),
+    background-color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard);
+}
+
+.nex-branch-search-field:focus-within {
+  border-color: var(--ring);
+}
+
+:root[data-theme="light"] .nex-branch-search-field {
+  background: var(--bg-surface-1);
+}
+
+.nex-branch-search-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.nex-branch-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-medium);
+  outline: none;
+}
+
+.nex-branch-search-input::placeholder {
+  color: var(--text-3);
+}
+
+.nex-branch-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.nex-branch-merge-warn {
+  margin: 0;
+  padding: 0 var(--space-xxs);
+  font-size: var(--type-size-label-medium);
+  color: var(--state-warn);
+}
+
+.nex-branch-dirty-note {
+  margin: 0;
+  padding: 0 var(--space-xxs);
+  font-size: var(--type-size-label-small);
+  color: var(--text-3);
+}
+
+.nex-branch-error {
+  margin: 0;
+  padding: 0 var(--space-xxs);
+  font-size: var(--type-size-label-medium);
+  color: var(--state-err);
+}
+
+.nex-branch-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+}
+
+.nex-branch-skeleton-row {
+  height: var(--control-h-std);
+  margin-bottom: 0;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+}
+
+.nex-branch-empty {
+  margin: 0;
+  padding: var(--space-xs) var(--space-xxs);
+  font-size: var(--type-size-label-medium);
+  color: var(--text-3);
+}
+
+.nex-branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxxs);
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nex-branch-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  height: var(--control-h-std);
+  min-width: 0;
+  padding: var(--space-xxs) var(--space-xs);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-medium);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard),
+    color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard);
+}
+
+.nex-branch-row.is-current,
+.nex-branch-row.is-highlighted,
+.nex-branch-row:hover:not(:disabled) {
+  background: var(--bg-surface-2);
+  color: var(--foreground);
+}
+
+.nex-branch-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.nex-branch-row:disabled {
+  opacity: var(--state-disabled-opacity);
+  cursor: default;
+}
+
+.nex-branch-row-check {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--tick);
+}
+
+.nex-branch-row-check-spacer {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.nex-branch-row-name {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.nex-branch-row-upstream {
+  margin-inline-start: auto;
+  max-width: 11ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-small);
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.nex-branch-divider {
+  height: 1px;
+  background: var(--hairline-soft);
+}
+
+.nex-branch-unborn-hint {
+  margin: 0;
+  padding: var(--space-xxs);
+  font-size: var(--type-size-label-small);
+  color: var(--text-3);
+}
+
+.nex-branch-create {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.nex-branch-create-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-medium);
+  outline: none;
+  transition: border-color var(--nex-sys-motion-duration-hover)
+    var(--nex-sys-motion-easing-standard);
+}
+
+.nex-branch-create-input:focus-visible {
+  border-color: var(--ring);
+}
+
+.nex-branch-create-input::placeholder {
+  color: var(--text-3);
+}
+
+:root[data-theme="light"] .nex-branch-create-input {
+  background: var(--bg-surface-1);
+}
+
+.nex-branch-create-btn {
+  height: var(--control-h-std);
+  padding: 0 var(--space-xs);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color var(--nex-sys-motion-duration-hover)
+    var(--nex-sys-motion-easing-standard);
+}
+
+.nex-branch-create-btn:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.nex-branch-create-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.nex-branch-create-btn:disabled {
+  opacity: var(--state-disabled-opacity);
+  cursor: default;
 }
 
 .nex-composer-context-none {
@@ -441,6 +799,11 @@
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+}
+
+.nex-composer-context-row > .nex-composer-anchor-wrap {
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 /* Focus-within lifts the seam to the light hairline — a tone

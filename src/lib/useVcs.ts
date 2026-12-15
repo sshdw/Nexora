@@ -192,6 +192,18 @@ export function useVcs(): VcsStore {
   const explainingRef = useRef<string | null>(null);
   const selectedConflictPathRef = useRef<string | null>(null);
   selectedConflictPathRef.current = selectedConflictPath;
+  const selfDispatchingRef = useRef<boolean>(false);
+
+  const broadcastGitChanged = useCallback(() => {
+    selfDispatchingRef.current = true;
+    try {
+      window.dispatchEvent(
+        new CustomEvent("nexora:git-changed", { detail: { root: null } })
+      );
+    } finally {
+      selfDispatchingRef.current = false;
+    }
+  }, []);
 
   const loadInfo = useCallback(
     async (keepSelection: boolean): Promise<GitInfo | null> => {
@@ -245,6 +257,17 @@ export function useVcs(): VcsStore {
 
   useEffect(() => {
     void loadInfo(false);
+  }, [loadInfo]);
+
+  useEffect(() => {
+    const onGitChanged = () => {
+      if (selfDispatchingRef.current) return;
+      void loadInfo(false);
+    };
+    window.addEventListener("nexora:git-changed", onGitChanged);
+    return () => {
+      window.removeEventListener("nexora:git-changed", onGitChanged);
+    };
   }, [loadInfo]);
 
   const loadDiff = useCallback(async (path: string) => {
@@ -449,6 +472,7 @@ export function useVcs(): VcsStore {
       try {
         await gitBranchCreate(trimmed, switchTo);
         await loadInfo(true);
+        broadcastGitChanged();
         return true;
       } catch (e) {
         setActionError(toMessage(e));
@@ -457,7 +481,7 @@ export function useVcs(): VcsStore {
         setActing(null);
       }
     },
-    [loadInfo]
+    [broadcastGitChanged, loadInfo]
   );
 
   const switchBranch = useCallback(
@@ -469,13 +493,14 @@ export function useVcs(): VcsStore {
       try {
         await gitBranchSwitch(name);
         await loadInfo(false);
+        broadcastGitChanged();
       } catch (e) {
         setActionError(toMessage(e));
       } finally {
         setActing(null);
       }
     },
-    [loadInfo]
+    [broadcastGitChanged, loadInfo]
   );
 
   const deleteBranch = useCallback(
@@ -487,6 +512,7 @@ export function useVcs(): VcsStore {
         await gitBranchDelete(name, force);
         setForceDeleteBranch(null);
         await loadInfo(true);
+        broadcastGitChanged();
       } catch (e) {
         const msg = toMessage(e);
         if (!force && msg.toLowerCase().includes("unmerged")) {
@@ -498,7 +524,7 @@ export function useVcs(): VcsStore {
         setActing(null);
       }
     },
-    [loadInfo]
+    [broadcastGitChanged, loadInfo]
   );
 
   const cancelForceDelete = useCallback(() => {

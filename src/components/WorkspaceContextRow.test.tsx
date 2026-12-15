@@ -23,29 +23,102 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GitInfo } from "../lib/tauri";
+import type { GitBranch, GitInfo } from "../lib/tauri";
 import { LocaleProvider } from "../lib/useLocale";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import { readRepoFile } from "../test/readRepoFile";
 import WorkspaceContextRow, {
+  GIT_CHANGED_EVENT,
+  isValidBranchNameCandidate,
   recentWithoutRegistered,
   splitForMiddleEllipsis,
   workspaceFolderName,
 } from "./WorkspaceContextRow";
 
-const { mockGitInfo } = vi.hoisted(() => ({ mockGitInfo: vi.fn() }));
+const {
+  mockGitInfo,
+  mockGitBranches,
+  mockGitBranchSwitch,
+  mockGitBranchCreate,
+} = vi.hoisted(() => ({
+  mockGitInfo: vi.fn(),
+  mockGitBranches: vi.fn(),
+  mockGitBranchSwitch: vi.fn(),
+  mockGitBranchCreate: vi.fn(),
+}));
 
-vi.mock("../lib/tauri", () => ({ gitInfo: mockGitInfo }));
+vi.mock("../lib/tauri", () => ({
+  gitInfo: mockGitInfo,
+  gitBranches: mockGitBranches,
+  gitBranchSwitch: mockGitBranchSwitch,
+  gitBranchCreate: mockGitBranchCreate,
+}));
 
 afterEach(cleanup);
 
 beforeEach(() => {
   mockGitInfo.mockReset();
+  mockGitBranches.mockReset();
+  mockGitBranchSwitch.mockReset();
+  mockGitBranchCreate.mockReset();
   mockGitInfo.mockResolvedValue(git(null));
+  mockGitBranches.mockResolvedValue([]);
+  mockGitBranchSwitch.mockResolvedValue(undefined);
+  mockGitBranchCreate.mockResolvedValue({
+    name: "feat/new",
+    is_current: true,
+    upstream: null,
+    last_commit_hash: "abc1234",
+  });
 });
 
-function git(branch: string | null): GitInfo {
-  return { branch, files: [], files_overflow: 0, commits: [] };
+function git(
+  branch: string | null,
+  overrides: Partial<GitInfo> = {}
+): GitInfo {
+  return {
+    branch,
+    files: [],
+    files_overflow: 0,
+    commits: [],
+    ...overrides,
+  };
+}
+
+function sampleCommit() {
+  return {
+    hash: "abc1234567890",
+    message: "init",
+    author: "dev",
+    time: 1000,
+    files_changed: 1,
+    insertions: 1,
+    deletions: 0,
+    risk_signals: [],
+  };
+}
+
+function sampleBranches(): GitBranch[] {
+  return [
+    {
+      name: "main",
+      is_current: true,
+      upstream: "origin/main",
+      last_commit_hash: "aaa111",
+    },
+    {
+      name: "feat/stage14-branch-selector-with-long-name",
+      is_current: false,
+      upstream: "origin/feat",
+      last_commit_hash: "bbb222",
+    },
+    {
+      name: "fix/релиз-unicode",
+      is_current: false,
+      upstream: null,
+      last_commit_hash: "ccc333",
+    },
+  ];
 }
 
 function store(overrides: Partial<WorkspaceStore> = {}): WorkspaceStore {
@@ -409,5 +482,348 @@ describe("workspaceFolderName", () => {
   it("returns a separator-only root as written rather than an empty label", () => {
     expect(workspaceFolderName("/")).toBe("/");
     expect(workspaceFolderName("C:\\")).toBe("C:");
+  });
+});
+
+describe("git branch selector (#36)", () => {
+  it("shows detached pill with tooltip when HEAD is detached (branch null with commits)", async () => {
+    mockGitInfo.mockResolvedValue(git(null, { commits: [sampleCommit()] }));
+    renderRow({ root: "C:\\src\\app" });
+
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    expect(pill).toHaveTextContent("detached");
+    expect(pill).toHaveAttribute("title", "Not on a branch");
+    expect(mockGitBranches).not.toHaveBeenCalled();
+  });
+
+  it("lazily fetches branches on popover open and filters client-side without extra IPC", async () => {
+    mockGitInfo.mockResolvedValue(git("main", { commits: [sampleCommit()] }));
+    mockGitBranches.mockResolvedValue(sampleBranches());
+    renderRow({ root: "C:\\src\\app" });
+
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    expect(mockGitBranches).not.toHaveBeenCalled();
+
+    fireEvent.click(pill);
+    await waitFor(() => expect(mockGitBranches).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("app · C:\\src\\app")).toBeInTheDocument();
+    expect(screen.getByText("origin/main")).toBeInTheDocument();
+
+    const search = screen.getByRole("searchbox", { name: "Filter branches" });
+    fireEvent.change(search, { target: { value: "релиз" } });
+    expect(screen.getByText("fix/релиз-unicode")).toBeInTheDocument();
+    expect(screen.queryByText("origin/main")).toBeNull();
+    // Never calls gitBranches per keystroke
+    expect(mockGitBranches).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows loading skeleton rows while branches are loading", async () => {
+    mockGitInfo.mockResolvedValue(git("main", { commits: [sampleCommit()] }));
+    let resolveBranches: ((v: GitBranch[]) => void) | undefined;
+    mockGitBranches.mockImplementation(
+      () =>
+        new Promise<GitBranch[]>((resolve) => {
+          resolveBranches = resolve;
+        })
+    );
+
+    renderRow({ root: "C:\\src\\app" });
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    fireEvent.click(pill);
+
+    const status = await screen.findByRole("status", {
+      name: "Loading branches",
+    });
+    expect(status.querySelectorAll(".nex-branch-skeleton-row")).toHaveLength(2);
+
+    resolveBranches?.(sampleBranches());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("status", { name: "Loading branches" })
+      ).toBeNull()
+    );
+  });
+
+  it("warns on dirty tree and maps generic checkout conflict to a friendly message", async () => {
+    const dirtyInfo = git("main", {
+      commits: [sampleCommit()],
+      files: [
+        { path: "a.ts", status: "modified" },
+        { path: "b.ts", status: "modified" },
+      ],
+    });
+    mockGitInfo.mockResolvedValue(dirtyInfo);
+    mockGitBranches.mockResolvedValue(sampleBranches());
+    mockGitBranchSwitch.mockRejectedValue({
+      kind: "io",
+      message: "the git operation failed",
+    });
+
+    renderRow({ root: "C:\\src\\app" });
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    fireEvent.click(pill);
+
+    expect(
+      await screen.findByText("2 uncommitted changes · safe checkout")
+    ).toBeInTheDocument();
+
+    const targetRow = screen.getByRole("button", {
+      name: /fix\/релиз-unicode/,
+    });
+    fireEvent.click(targetRow);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Cannot switch: local changes would be overwritten. Commit or stash them first."
+    );
+  });
+
+  it("disables branch rows and shows warning when merge is in progress", async () => {
+    mockGitInfo.mockResolvedValue(
+      git("main", {
+        commits: [sampleCommit()],
+        merge_in_progress: true,
+      })
+    );
+    mockGitBranches.mockResolvedValue(sampleBranches());
+
+    renderRow({ root: "C:\\src\\app" });
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    fireEvent.click(pill);
+
+    expect(
+      await screen.findByText("Finish or abort the merge first")
+    ).toBeInTheDocument();
+    const targetRow = screen.getByRole("button", {
+      name: /fix\/релиз-unicode/,
+    });
+    expect(targetRow).toBeDisabled();
+  });
+
+  it("switches branch, closes popover, refetches gitInfo, and broadcasts nexora:git-changed", async () => {
+    mockGitInfo
+      .mockResolvedValueOnce(git("main", { commits: [sampleCommit()] }))
+      .mockResolvedValueOnce(git("main", { commits: [sampleCommit()] }))
+      .mockResolvedValueOnce(
+        git("fix/релиз-unicode", { commits: [sampleCommit()] })
+      );
+    mockGitBranches.mockResolvedValue(sampleBranches());
+
+    const events: CustomEvent[] = [];
+    const listener = (ev: Event) => events.push(ev as CustomEvent);
+    window.addEventListener(GIT_CHANGED_EVENT, listener);
+
+    try {
+      renderRow({ root: "C:\\src\\app" });
+      const pill = await screen.findByRole("button", { name: "Git branch" });
+      fireEvent.click(pill);
+
+      const targetRow = await screen.findByRole("button", {
+        name: /fix\/релиз-unicode/,
+      });
+      fireEvent.click(targetRow);
+
+      await waitFor(() =>
+        expect(mockGitBranchSwitch).toHaveBeenCalledWith("fix/релиз-unicode")
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Git branch" })).toHaveTextContent(
+          "fix/релиз-unicode"
+        )
+      );
+      expect(events).toHaveLength(1);
+      expect(events[0]?.detail).toEqual({ root: "C:\\src\\app" });
+    } finally {
+      window.removeEventListener(GIT_CHANGED_EVENT, listener);
+    }
+  });
+
+  it("creates and switches to a new branch, validating input and broadcasting nexora:git-changed", async () => {
+    mockGitInfo
+      .mockResolvedValueOnce(git("main", { commits: [sampleCommit()] }))
+      .mockResolvedValueOnce(git("main", { commits: [sampleCommit()] }))
+      .mockResolvedValueOnce(git("feat/new", { commits: [sampleCommit()] }));
+    mockGitBranches.mockResolvedValue(sampleBranches());
+
+    const onChanged = vi.fn();
+    window.addEventListener(GIT_CHANGED_EVENT, onChanged);
+
+    try {
+      renderRow({ root: "C:\\src\\app" });
+      const pill = await screen.findByRole("button", { name: "Git branch" });
+      fireEvent.click(pill);
+
+      const input = await screen.findByRole("textbox", {
+        name: "New branch name",
+      });
+      const createBtn = screen.getByRole("button", { name: "Create & switch" });
+      expect(createBtn).toBeDisabled();
+
+      fireEvent.change(input, { target: { value: "bad..name" } });
+      expect(createBtn).toBeDisabled();
+
+      fireEvent.change(input, { target: { value: "feat/new" } });
+      expect(createBtn).not.toBeDisabled();
+      fireEvent.click(createBtn);
+
+      await waitFor(() =>
+        expect(mockGitBranchCreate).toHaveBeenCalledWith("feat/new", true)
+      );
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Git branch" })).toHaveTextContent(
+          "feat/new"
+        )
+      );
+    } finally {
+      window.removeEventListener(GIT_CHANGED_EVENT, onChanged);
+    }
+  });
+
+  it("refreshes branch pill when external nexora:git-changed event fires", async () => {
+    mockGitInfo
+      .mockResolvedValueOnce(git("main", { commits: [sampleCommit()] }))
+      .mockResolvedValueOnce(git("feat/from-vcs", { commits: [sampleCommit()] }));
+
+    renderRow({ root: "C:\\src\\app" });
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    expect(pill).toHaveTextContent("main");
+
+    window.dispatchEvent(
+      new CustomEvent(GIT_CHANGED_EVENT, { detail: { root: "C:\\src\\app" } })
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Git branch" })).toHaveTextContent(
+        "feat/from-vcs"
+      )
+    );
+  });
+
+  it("validates branch name candidates including slashes and unicode", () => {
+    expect(isValidBranchNameCandidate("feat/new-branch")).toBe(true);
+    expect(isValidBranchNameCandidate("fix/релиз-1")).toBe(true);
+    expect(isValidBranchNameCandidate("")).toBe(false);
+    expect(isValidBranchNameCandidate("  ")).toBe(false);
+    expect(isValidBranchNameCandidate("bad..name")).toBe(false);
+    expect(isValidBranchNameCandidate("-leading-dash")).toBe(false);
+    expect(isValidBranchNameCandidate("has space")).toBe(false);
+    expect(isValidBranchNameCandidate("ends.lock")).toBe(false);
+  });
+
+  it("navigates branches with ArrowDown, ArrowUp, and Enter in the search input", async () => {
+    mockGitInfo
+      .mockResolvedValueOnce(git("main", { commits: [sampleCommit()] }))
+      .mockResolvedValueOnce(git("main", { commits: [sampleCommit()] }))
+      .mockResolvedValueOnce(
+        git("fix/релиз-unicode", { commits: [sampleCommit()] })
+      );
+    mockGitBranches.mockResolvedValue(sampleBranches());
+
+    renderRow({ root: "C:\\src\\app" });
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    fireEvent.click(pill);
+
+    const search = await screen.findByRole("searchbox", {
+      name: "Filter branches",
+    });
+    const rows = () =>
+      [...document.querySelectorAll<HTMLButtonElement>(".nex-branch-row")];
+
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(rows()[0]).toHaveClass("is-highlighted");
+
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(rows()[1]).toHaveClass("is-highlighted");
+    expect(rows()[0]).not.toHaveClass("is-highlighted");
+
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(rows()[2]).toHaveClass("is-highlighted");
+
+    // Wraps from last back to first, then ArrowUp wraps back to last
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(rows()[0]).toHaveClass("is-highlighted");
+
+    fireEvent.keyDown(search, { key: "ArrowUp" });
+    expect(rows()[2]).toHaveClass("is-highlighted");
+
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() =>
+      expect(mockGitBranchSwitch).toHaveBeenCalledWith("fix/релиз-unicode")
+    );
+  });
+
+  it("shows the raw error on branch create failure even when working tree is dirty", async () => {
+    const dirtyInfo = git("main", {
+      commits: [sampleCommit()],
+      files: [{ path: "a.ts", status: "modified" }],
+    });
+    mockGitInfo.mockResolvedValue(dirtyInfo);
+    mockGitBranches.mockResolvedValue(sampleBranches());
+    mockGitBranchCreate.mockRejectedValue({
+      kind: "io",
+      message: "branch 'feat/existing' already exists",
+    });
+
+    renderRow({ root: "C:\\src\\app" });
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    fireEvent.click(pill);
+
+    const input = await screen.findByRole("textbox", {
+      name: "New branch name",
+    });
+    fireEvent.change(input, { target: { value: "feat/existing" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create & switch" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("branch 'feat/existing' already exists");
+    expect(alert).not.toHaveTextContent("local changes would be overwritten");
+  });
+
+  it("ignores stale in-flight gitBranches/gitInfo responses after root switches", async () => {
+    let resolveStaleBranches: ((v: GitBranch[]) => void) | undefined;
+    let resolveStaleInfo: ((v: GitInfo) => void) | undefined;
+
+    mockGitInfo
+      .mockResolvedValueOnce(git("main", { commits: [sampleCommit()] }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<GitInfo>((resolve) => {
+            resolveStaleInfo = resolve;
+          })
+      )
+      .mockResolvedValueOnce(git("develop", { commits: [sampleCommit()] }));
+    mockGitBranches.mockImplementationOnce(
+      () =>
+        new Promise<GitBranch[]>((resolve) => {
+          resolveStaleBranches = resolve;
+        })
+    );
+
+    const { rerender } = renderRow({ root: "C:\\src\\app" });
+    const pill = await screen.findByRole("button", { name: "Git branch" });
+    fireEvent.click(pill);
+
+    // Switch workspace root while the previous popover's requests are in-flight
+    rerender(
+      <LocaleProvider>
+        <WorkspaceContextRow workspace={store({ root: "C:\\src\\other" })} />
+      </LocaleProvider>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Git branch" })).toHaveTextContent(
+        "develop"
+      )
+    );
+
+    // Resolving the stale requests from C:\src\app must not overwrite C:\src\other
+    resolveStaleBranches?.(sampleBranches());
+    resolveStaleInfo?.(git("stale-branch", { commits: [sampleCommit()] }));
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByRole("button", { name: "Git branch" })).toHaveTextContent(
+      "develop"
+    );
   });
 });

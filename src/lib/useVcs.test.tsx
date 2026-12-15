@@ -7,8 +7,8 @@
 //! provider-settings gates on the two AI assists. The writes' mint calls
 //! (`request_confirmation` per SEC-03) are visible in the transcript.
 
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useVcs } from "./useVcs";
 
@@ -72,6 +72,28 @@ const { mockInvoke, settings, failNext } = vi.hoisted(() => {
           return "def000";
         case "git_push":
           return null;
+        case "git_branches":
+          return [
+            {
+              name: "main",
+              is_current: true,
+              upstream: "origin/main",
+              last_commit_hash: "abc1234567890",
+            },
+          ];
+        case "git_stash_list":
+          return [];
+        case "git_branch_switch":
+          return null;
+        case "git_branch_create":
+          return {
+            name: (args as { name: string }).name,
+            is_current: true,
+            upstream: null,
+            last_commit_hash: "abc1234567890",
+          };
+        case "git_branch_delete":
+          return null;
         case "git_generate_commit_message":
           return fixtures.generated;
         case "git_explain_commit":
@@ -89,6 +111,8 @@ const { mockInvoke, settings, failNext } = vi.hoisted(() => {
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
+
+afterEach(cleanup);
 
 beforeEach(() => {
   mockInvoke.mockClear();
@@ -276,5 +300,43 @@ describe("useVcs", () => {
     });
     expect(result.current.commitDiff?.files).toEqual(["src/lib/a.ts"]);
     expect(result.current.selectedCommit).toBe("abc1234567890");
+  });
+
+  it("dispatches nexora:git-changed on branch switch/create/delete and reloads on external event", async () => {
+    const onChanged = vi.fn();
+    window.addEventListener("nexora:git-changed", onChanged);
+    try {
+      const { result } = renderHook(() => useVcs());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      await act(async () => {
+        await result.current.switchBranch("feat/a");
+      });
+      await act(async () => {
+        await result.current.createBranch("feat/b", true);
+      });
+      await act(async () => {
+        await result.current.deleteBranch("feat/a", false);
+      });
+      expect(onChanged).toHaveBeenCalledTimes(3);
+
+      const gitInfoCallsBefore = mockInvoke.mock.calls.filter(
+        ([cmd]) => cmd === "git_info"
+      ).length;
+
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("nexora:git-changed", { detail: { root: "C:\\src" } })
+        );
+      });
+
+      await waitFor(() =>
+        expect(
+          mockInvoke.mock.calls.filter(([cmd]) => cmd === "git_info").length
+        ).toBe(gitInfoCallsBefore + 1)
+      );
+    } finally {
+      window.removeEventListener("nexora:git-changed", onChanged);
+    }
   });
 });
