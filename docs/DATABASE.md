@@ -55,7 +55,7 @@ FTS5 virtual tables are used for full-text search.
 
 ## 4. Schema Versioning
 
-Schema changes are tracked in the `schema_version` table. Each migration inserts exactly one new row containing a monotonically increasing version number and an application timestamp. Version numbers are unique and strictly increasing. The current schema version is determined by the maximum version number present (`MAX(version)`), which therefore always represents the current schema version. The current implemented schema version is **v17**. The Nexora 2.0.0 release has not shipped.
+Schema changes are tracked in the `schema_version` table. Each migration inserts exactly one new row containing a monotonically increasing version number and an application timestamp. Version numbers are unique and strictly increasing. The current schema version is determined by the maximum version number present (`MAX(version)`), which therefore always represents the current schema version. The current implemented schema version is **v21**. The Nexora 2.0.0 release has not shipped.
 
 **Rationale:** This provides an unambiguous, ordered migration path and prevents the application from running against an unrecognized schema version.
 
@@ -90,6 +90,14 @@ v15 (Nexora 2.0 Phase 1) adds `agent_runs.interrupted INTEGER NOT NULL DEFAULT 0
 v16 adds durable_run_events and its indexes in a forward-only atomic migration. No existing run/step rows or migration SQL are rewritten and no legacy events are backfilled.
 
 v17 (Stage 2 PR 2B) adds `file_checkpoints` and its indexes in a forward-only atomic migration for disk-backed pre-mutation file snapshots and 1-click file/turn revert. No existing run/step rows or migration SQL are rewritten.
+
+v18 adds `run_questions` and `work_queue_items` (plus their indexes) for interactive agent clarifying questions and queued follow-up prompts.
+
+v19 adds `run_plans` and `run_continuations` (plus their indexes) for structured plan review and multi-run continuations.
+
+v20 rebuilds `durable_run_events` (using the v5/v7/v13 validated rebuild pattern with `PRAGMA foreign_keys=OFF/ON` outside the transaction) to support `context_compacted` journal events, and adds `conversation_compactions` for structured compaction checkpoints.
+
+v21 (Stage 14 PR 10, `#49`) adds `conversations.title_edited_by_user INTEGER NOT NULL DEFAULT 0` as a plain additive `ALTER TABLE ADD COLUMN` forward-only migration (no table rebuild, no FK toggle). Existing and newly created conversations default to `0`; manual renames set `1` so background auto-title generation never overwrites a user-chosen title, even when manually renamed to a default-looking title.
 
 ---
 
@@ -139,6 +147,7 @@ v17 (Stage 2 PR 2B) adds `file_checkpoints` and its indexes in a forward-only at
 | created_at | Creation timestamp | INTEGER | NO | Current Unix timestamp | `created_at > 0` | None | No | Implementation Decision. Preserves chronological ordering required by FR-005. |
 | updated_at | Last modification timestamp | INTEGER | NO | Current Unix timestamp | `updated_at >= created_at` | None | No | Implementation Decision. Tracks recency for FR-006 active conversation listing and sorting. |
 | workspace_root | Denormalised workspace scope marker | TEXT | YES | NULL | `workspace_root IS NULL OR length(workspace_root) <= 1024` | None | No | Migration v6 (per-folder history). The canonical root is owned by the `agent.workspace_root` setting, so this column is a scope marker, not a foreign key; `NULL` for pre-picker rows. |
+| title_edited_by_user | Durable manual-rename guard | INTEGER | NO | `0` | None | None | No | Migration v21 (`#49` auto-title). Set to `1` on manual rename; `rename_if_title_matches` requires `title_edited_by_user = 0` so background auto-title never overwrites user edits. |
 
 ---
 

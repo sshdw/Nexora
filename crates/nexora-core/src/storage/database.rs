@@ -1198,6 +1198,13 @@ CREATE TABLE conversation_compactions (
 CREATE INDEX idx_conversation_compactions_conv ON conversation_compactions(conversation_id,id DESC);
 ",
     ),
+    // v21 (Stage 14 PR 10, #49): durable manual-rename guard so background
+    // auto-title generation never overwrites a user-edited title, even if the
+    // user manually renames a conversation to a default-looking title.
+    (
+        21,
+        "ALTER TABLE conversations ADD COLUMN title_edited_by_user INTEGER NOT NULL DEFAULT 0;",
+    ),
 ];
 
 /// Open the `SQLite` database at `path`, apply connection pragmas, and run any
