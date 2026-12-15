@@ -621,7 +621,8 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
 
   it("renders Context tab with breakdown, budget slider, and Compact now action", async () => {
     renderPanel({ activeTab: "context" });
-    expect(await screen.findByText("44K / 128K (34%)")).toBeInTheDocument();
+    expect(await screen.findByText("44K / 128K used")).toBeInTheDocument();
+    expect(screen.getAllByText("34%").length).toBeGreaterThan(0);
     expect(screen.getByText("System/Skills")).toBeInTheDocument();
     expect(screen.getByRole("slider", { name: "Context budget" })).toBeInTheDocument();
 
@@ -740,7 +741,8 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     );
 
     const view = renderPanel({ activeTab: "context", conversationId: 1 });
-    expect(await screen.findByText("44K / 128K (34%)")).toBeInTheDocument();
+    expect(await screen.findByText("44K / 128K used")).toBeInTheDocument();
+    expect(screen.getAllByText("34%").length).toBeGreaterThan(0);
 
     // Start compaction on conversation 1, then switch to conversation 2 before it settles.
     fireEvent.click(screen.getByRole("button", { name: "Compact now" }));
@@ -752,7 +754,7 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
       </LocaleProvider>
     );
 
-    expect(await screen.findByText("12K / 128K (9%)")).toBeInTheDocument();
+    expect(await screen.findByText("12K / 128K used")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Compact now" })).toBeEnabled();
 
     // Settling conversation 1's compaction must NOT leak feedback or stats into conversation 2.
@@ -763,9 +765,9 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
         retained_messages: 2,
       });
     });
-    expect(screen.getByText("12K / 128K (9%)")).toBeInTheDocument();
+    expect(screen.getByText("12K / 128K used")).toBeInTheDocument();
     expect(screen.queryByText(/Summarized 5/i)).toBeNull();
-    expect(screen.queryByText("44K / 128K (34%)")).toBeNull();
+    expect(screen.queryByText("44K / 128K used")).toBeNull();
   });
 
   it("does not re-fire SubagentsTab onLoadRunSteps across parent rerenders while steps_loaded is false", () => {

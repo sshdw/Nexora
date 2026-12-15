@@ -16,6 +16,10 @@
 import { useCallback, useEffect, useState } from "react";
 
 import {
+  resolveContextWindow,
+  resolveUsagePercent,
+} from "../lib/contextUsage";
+import {
   conversationContextStats,
   type ConversationContextStats,
 } from "../lib/tauri";
@@ -93,21 +97,12 @@ export default function ContextRing({
     };
   }, [fetchStats, revision]);
 
-  const resolvedWindow =
-    stats === null
-      ? null
-      : stats.context_window !== undefined
-        ? stats.context_window !== null && stats.context_window > 0
-          ? stats.context_window
-          : null
-        : stats.context_limit > 0
-          ? stats.context_limit
-          : null;
+  const resolvedWindow = resolveContextWindow(stats);
   const windowUnknown = stats !== null && resolvedWindow === null;
   const known = stats !== null && stats.has_token_data && !windowUnknown;
-  const percent = known && stats !== null ? stats.usage_percent : null;
+  const percent = known ? resolveUsagePercent(stats, resolvedWindow) : null;
   const displayPercent =
-    known && stats !== null ? formatUsagePercent(stats.usage_percent) : null;
+    percent !== null ? formatUsagePercent(percent) : null;
 
   const tooltipLabel =
     known && stats !== null && resolvedWindow !== null && displayPercent !== null

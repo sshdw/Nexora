@@ -168,10 +168,32 @@ describe("context ring — value & Overview Context trigger", () => {
 });
 
 describe("context ring — unknown / zero window handling", () => {
-  it("renders honest Unknown tooltip when context_window is null or 0", async () => {
+  it("falls back to context_limit when context_window is null (never Unknown)", async () => {
     mockStats.mockResolvedValueOnce(
       stats({
         context_window: null,
+        context_limit: 131_072,
+        context_window_provenance: "unknown",
+        total_tokens: 286,
+        usage_percent: 0,
+        has_token_data: true,
+      })
+    );
+    const { container } = renderRing();
+    const trigger = await screen.findByRole("button", {
+      name: "Context window: 0.2% used",
+    });
+    expect(trigger).toHaveAttribute("data-context", "value");
+    expect(
+      container.querySelector('[data-slot="tooltip-bubble"]')
+    ).toHaveTextContent("Context · 286 / 131K (0.2%)");
+  });
+
+  it("renders honest Unknown tooltip only when both context_window and context_limit are absent/zero", async () => {
+    mockStats.mockResolvedValueOnce(
+      stats({
+        context_window: null,
+        context_limit: 0,
         context_window_provenance: "unknown",
         total_tokens: 12_000,
         usage_percent: 0,
