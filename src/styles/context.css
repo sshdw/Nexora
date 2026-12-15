@@ -1,155 +1,82 @@
 /* ============================================================
-   Context panel — read-only per-conversation stats + diff list.
-   Layout only; primitives (.nex-tag, .nex-agent-diff*) come from
-   components.css / conversation.css. All values via tokens.
-
-   R6-05: this body now lives INSIDE the context ring's popover in the
-   composer, not in a stage view. It therefore carries no full-bleed
-   scroll viewport of its own — the popover owns the scroll — and its
-   spacing is tuned for a 340 px column.
+   Context panel — Stage 14 PR 8 (`#38`)
+   Strict 16px section grid, single scroll container (owned by
+   `.nex-inspector-scroll`), monochrome surfaces, hairlines not
+   nested boxes. All values via tokens.
    ============================================================ */
 
 .nex-context {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  gap: var(--space-xxxs);
+  gap: var(--space-md);
   min-width: 0;
-  min-height: 0;
   padding: 0;
-  padding-block-end: var(--space-xxxs);
-  padding-inline-end: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: visible;
 }
 
-/* Compact 2-column grid for essential stats inside the 340 px popover
-   so all content (including Context budget) fits without an internal
-   scrollbar on an empty stage. */
-.nex-context-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-xxxs) var(--space-sm);
-  margin: 0;
-}
-
-.nex-context-cell {
+/* ---- Primary 6px usage meter + 4px estimated breakdown ---- */
+.nex-context-usage {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-xxs);
+  flex-direction: column;
+  gap: var(--space-xs);
   min-width: 0;
 }
 
-.nex-context-cell.is-full {
-  grid-column: 1 / -1;
-}
-
-.nex-context-label {
-  flex: 0 0 auto;
-  font-size: var(--type-size-label-medium);
-  color: var(--text-3);
-}
-
-.nex-context-value {
-  margin: 0;
-  min-width: 0;
-  font-size: var(--type-size-body-small);
-  font-weight: var(--type-weight-semibold);
-  color: var(--foreground);
-  text-align: end;
+.nex-context-usage-track {
+  position: relative;
+  height: var(--space-1-5);
+  width: 100%;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-2);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.nex-context-value.is-muted {
-  font-weight: var(--type-weight-regular, 400);
+.nex-context-usage-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--foreground);
+}
+
+.nex-context-usage-track.is-warn .nex-context-usage-fill {
+  background: var(--state-warn);
+}
+
+.nex-context-usage-track.is-empty .nex-context-usage-fill {
+  width: 0;
+}
+
+.nex-context-usage-caption {
+  margin: 0;
+  font-size: var(--type-size-label-medium);
   color: var(--text-3);
 }
 
-.nex-context-section-title {
-  margin: 0 0 var(--space-xxxs);
-  font-size: var(--type-size-label-medium);
+.nex-context-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+  padding-top: var(--space-xxs);
+}
+
+.nex-context-breakdown-label {
+  font-size: var(--type-size-label-small);
   font-weight: var(--type-weight-medium);
   color: var(--text-3);
 }
 
-/* Breakdown + files sections: semantic grouping wrappers. Children
-   stack as blocks; separation comes from the section-title margin,
-   so the sections themselves carry no spacing of their own. */
-.nex-context-breakdown,
-.nex-context-files {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
 .nex-context-bar {
   display: flex;
-  gap: 2px;
-  height: 6px;
+  gap: var(--space-xxxs);
+  height: var(--space-xxs);
   overflow: hidden;
   border-radius: var(--radius-full);
   background: var(--bg-surface-2);
 }
 
-/* ---- The breakdown legend is CATEGORICAL, not state. -------------------
-   THE DEFECT (verified #230 P3): these four segments were painted as if
-   they were state signals — user amber (`--nex-sys-color-primary`, which
-   tokens.css:504 resolves to #a9824a dark / #e3c07c light), assistant
-   green (`--nex-sys-color-success`), tools amber AGAIN
-   (`--nex-sys-color-tertiary`, tokens.css:517 — the same #a9824a), other
-   a faint grey. THEME §1 reserves green/red/yellow for genuine state
-   signals; a token-budget split of "who spent the tokens" is decoration
-   wearing a state's clothes. It is the same defect class P2 fixed in the
-   tab tick: an alias whose NAME reads like a role (`primary`) resolving
-   to a hue.
-
-   THE FIX, and why it is this one — two candidates were measured:
-
-     (a) FOUR ACHROMATIC TONE STEPS off the ink token. Rejected on
-         arithmetic, not taste: this panel's own track leaves about 13:1
-         of total luminance range, so four steps that each clear the 3:1
-         non-text floor against their NEIGHBOUR need roughly 27:1. They
-         cannot all fit. Measured on the real dark surface the best
-         spread available (alpha 1 / .72 / .48 / .26 over #27262e) gives
-         step-to-step 1.74 / 1.81 / 1.89 — visible, but a
-         high-contrast or grayscale reader cannot reliably say where
-         "assistant" ends and "tool calls" begins. A chart whose segments
-         you cannot find the edges of is worse than no chart.
-
-     (b) TONE FOR RANK + A STRUCTURAL EDGE BETWEEN SEGMENTS. Chosen.
-         The ink steps still separate the four shares by lightness — the
-         one channel a monochrome system allows — but adjacency is
-         settled by a 1px track-coloured gap, which is the same "borders
-         only where tone fails" rule THEME §2 already states for surfaces.
-         The edge is unambiguous at any contrast and in grayscale, so the
-         tone ladder becomes reinforcement rather than the load-bearer.
-
-   WHY NOT DROP THE ENCODING ENTIRELY? The bar is a proportion chart
-   with four segments of different widths. One tone for all four leaves a
-   reader unable to attribute any share to any category, which is the
-   chart's only job.
-
-   NOT COLOUR-ONLY (SYSTEM §8): colour is not what tells you what a
-   segment is. Each legend entry carries its text label AND its
-   percentage; the bar carries a full-sentence accessible name naming all
-   four shares; and the edge above is a line, not a hue. A reader in
-   grayscale, in high contrast, or with no colour vision at all reads
-   the same four numbers from the same text.
-
-   The ink ladder, measured against this panel's own
-   `surface-container-high` track (sRGB compositing, the method
-   scripts/check-contrast.py uses):
-     dark  #27262e → 13.0:1 · 7.5:1 · 4.1:1 · 2.2:1
-     light #ffffff → 14.0:1 · 5.7:1 · 2.8:1 · 1.7:1
-   The lower rungs sit under 3:1 on purpose and are NOT relied on: they
-   are the "smaller share" end of a rank order, and the edge — not the
-   tone — is what separates one bucket from the next. High contrast
-   below re-spreads the ladder so even the last rung is legible on its
-   own. */
+/* Four achromatic tone steps off the ink ladder (categorical, not state). */
 .nex-context-seg-user {
   background: var(--foreground);
 }
@@ -166,21 +93,11 @@
   background: color-mix(in oklch, var(--muted-foreground) 45%, transparent);
 }
 
-/* The structural edge: segments sit with a clean 2px track gap on the flex
-   bar and keep crisp full-height fills. */
 .nex-context-seg {
   height: 100%;
   border-radius: var(--radius-sm);
 }
 
-/* High contrast: re-spread the ladder rather than scaling the dark one —
-   HC's surfaces and its 3:1 floor are different arithmetic, and the dark
-   ladder's lower rungs were never meant to clear it. The ink itself steps
-   up (HC's on-surface is #faf7f1, not the dark #edeae7) and the track is
-   HC's own, so every rung is legible on its own here. Keyed off the theme
-   ATTRIBUTE — the mechanism tokens.css uses for HC — never a media query,
-   and never `!important`: these are the last declarations on the same
-   specificity, so they win the tie-break by order. */
 :root[data-theme="high-contrast"] .nex-context-seg-user,
 .nex-theme-high-contrast .nex-context-seg-user {
   background: var(--foreground);
@@ -201,8 +118,8 @@
 .nex-context-legend {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: var(--space-xs) 0 0;
+  gap: var(--space-xxs);
+  margin: var(--space-xxxs) 0 0;
   padding: 0;
   min-width: 0;
   list-style: none;
@@ -242,68 +159,65 @@
 
 .nex-context-dot {
   flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
+  width: var(--space-xs);
+  height: var(--space-xs);
   border-radius: var(--radius-xs);
 }
 
-.nex-context-files-empty {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-xs);
-}
-
-.nex-context-files-empty .nex-context-section-title,
-.nex-context-files-empty :is(.nex-agent-empty) {
+/* ---- 2-column stacked metrics grid ---- */
+.nex-context-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--space-md);
+  row-gap: var(--space-xs);
   margin: 0;
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--hairline-soft);
 }
 
-.nex-context-file-list {
+.nex-context-cell {
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-/* One changed file: header tag + diff block stacked; min-width: 0
-   lets the row shrink inside flex parents (diff-line containment
-   itself comes from DiffView pre-wrap in conversation.css). */
-.nex-context-file {
-  display: flex;
-  flex-direction: column;
+  gap: var(--space-xxs);
   min-width: 0;
 }
 
-.nex-context-file-header {
-  margin-bottom: var(--space-xs);
+.nex-context-cell.is-full {
+  grid-column: 1 / -1;
 }
 
-/* ---- Budget hairline (MAP row 20, progress.md) --------------------------
-   MAP row 20 lives in THIS sheet, not in conversation.css: the budget is
-   a Context-panel surface, and P3 is where the panel's structure is
-   decided. The block below is the hairline itself; the slider, the value
-   and the reading keep the shadcn-token rules they already had in
-   composer.css (untouched — P4 owns that sheet and those rules still
-   apply), and this rule only ADDS the proportion bar between the control
-   and its reading.
+.nex-context-label {
+  font-size: var(--type-size-label-small);
+  font-weight: var(--type-weight-medium);
+  color: var(--text-3);
+}
 
-   `progress.md`'s shape, minus its labels: a track, a fill, no text
-   inside. A hairline (2px, THEME §4) rather than the 8px categorical bar
-   above — this is ONE quantity against ONE budget, not four shares of a
-   total, so it must not borrow the four-tone language.
+.nex-context-value {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
 
-   NO MOTION, deliberately. A fill that grows on its own is fake progress
-   (SYSTEM §8): this width is a persisted number, so it changes exactly
-   when the number changes and never otherwise. The width transition below
-   is the ONLY animation in this block and it resolves to its end frame
-   under the global motion.css gate; it exists so a slider drag reads as
-   one continuous movement rather than a jump per frame. */
+.nex-context-value.is-muted {
+  font-weight: var(--type-weight-regular);
+  color: var(--text-3);
+}
+
+.nex-context-section-title {
+  margin: 0;
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  color: var(--foreground);
+}
+
+/* ---- Budget hairline (2px) ---- */
 .nex-context-meter {
   position: relative;
-  block-size: 2px;
+  block-size: var(--space-xxxs);
   inline-size: 100%;
   border-radius: var(--radius-full);
   background: var(--bg-surface-2);
@@ -319,41 +233,18 @@
     var(--nex-sys-motion-easing-standard);
 }
 
-/* Over budget: the ONE state tone in this sheet's budget block, matching
-   the `is-over` reading below it (composer.css) and the promise
-   `ctx.budgetHint` makes. `--destructive` is a state role — the mono
-   theme reserves hue for exactly this — and the text beside it says the
-   same thing in words, so the verdict is never colour-only. */
 .nex-context-meter.is-over .nex-context-meter-fill {
-  background: var(--destructive);
+  background: var(--state-err);
 }
 
-/* No persisted token usage: an empty track, not a zero-width fill that
-   reads as "measured, and the answer is nothing".
-   The fill stays MOUNTED at zero width rather than being removed — the
-   inline `width` the component computed remains the single source of the
-   fill's size, and the state is carried by the track's own class. */
 .nex-context-meter.is-empty .nex-context-meter-fill {
   inline-size: 0;
 }
 
-/* Reduced motion (SYSTEM §7: every animated thing needs a hand-written
-   branch collapsing to the static end state, plus a test). The global
-   motion.css gate would already collapse this duration — the end state is
-   the correct width, so the gate's answer is the right answer — but the
-   branch drops the declaration outright rather than leaving an
-   interpolation that gets scheduled and then cut to 0.01ms. One fewer
-   thing to run at all. */
-.nex-context-popover-header {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-xs);
-}
-
+/* ---- Compact button & inline feedback ---- */
 .nex-context-compact-btn {
   flex: 0 0 auto;
+  align-self: flex-start;
   transition:
     background-color var(--nex-sys-motion-duration-fast)
       var(--nex-sys-motion-easing-standard),
@@ -362,21 +253,145 @@
 }
 
 .nex-context-compact-feedback {
-  margin: 0 0 var(--space-xs);
-  padding: var(--space-xxs) var(--space-xs);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface-2);
-  color: var(--foreground);
+  margin: 0;
   font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  line-height: var(--type-line-height-normal);
+  color: var(--muted-foreground);
+}
+
+.nex-context-compact-feedback.is-ok {
+  color: var(--state-ok);
+}
+
+.nex-context-compact-feedback.is-error {
+  color: var(--state-err);
 }
 
 .nex-context-compaction {
   display: flex;
   flex-direction: column;
   gap: var(--space-xxs);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--hairline-soft);
+}
+
+/* ---- Changed files (`write_file` history) ---- */
+.nex-context-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.nex-context-files-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  padding-bottom: var(--space-xs);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.nex-context-diff-totals,
+.nex-context-file-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nex-context-diff-added {
+  color: var(--state-ok);
+}
+
+.nex-context-diff-removed {
+  color: var(--state-err);
+}
+
+.nex-context-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxxs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nex-context-file {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nex-context-file-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-xs);
+  width: 100%;
+  min-height: var(--control-h-std);
+  padding: var(--space-xxs) var(--space-1-5);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--nex-sys-motion-duration-fast)
+    var(--nex-sys-motion-easing-standard);
+}
+
+.nex-context-file-row:hover {
+  background: var(--bg-surface-2);
+}
+
+.nex-context-file-icon {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.nex-context-file-path {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--type-size-label-medium);
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nex-context-file-chevron {
+  color: var(--text-3);
+  flex-shrink: 0;
+  transition: transform var(--nex-sys-motion-duration-fast)
+    var(--nex-sys-motion-easing-standard);
+}
+
+.nex-context-file-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+/* Render expanded DiffView inline without a second framed card. */
+.nex-context-file-diff {
+  margin-top: var(--space-xxs);
   padding-top: var(--space-xxs);
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--hairline-soft);
+  min-width: 0;
+}
+
+.nex-context-file-diff .nex-agent-diff {
+  border: none;
+  border-radius: var(--shape-none);
+  background: transparent;
+}
+
+.nex-context-file-diff .nex-agent-diff-header-line {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -384,6 +399,12 @@
     transition: none;
   }
   .nex-context-compact-btn {
+    transition: none;
+  }
+  .nex-context-file-row {
+    transition: none;
+  }
+  .nex-context-file-chevron {
     transition: none;
   }
 }

@@ -10,7 +10,7 @@
 //! and src/components/ui/slider.tsx; the tokens those files use are asserted
 //! in src/components/Composer.test.tsx.
 
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import {
   afterAll,
   afterEach,
@@ -134,79 +134,56 @@ describe("context panel — budget slider", () => {
     expect(slider).toHaveAttribute("aria-valuemax", "128000");
     expect(slider).toHaveAttribute("aria-valuenow", "128000");
     // The rendered number and the control's own value are one number.
-    expect(slider.getAttribute("aria-valuenow")).toBe(
-      screen.getByText("128 000 tokens").textContent?.replace(/\D/g, "")
-    );
-    // Described by the hint: it is the control's DESCRIPTION (what
-    // the number is for), while the live reading is the value the
-    // control already announces through aria-valuenow. Both were
-    // declared in round 1 and the hint was the one never rendered.
+    expect(screen.getByTitle("128 000 tokens")).toHaveTextContent("128K");
+    // Described by the honest auto-compact hint.
     expect(slider).toHaveAccessibleDescription(
-      "Tokens this conversation is measured against. Above it the budget reads as over."
+      "Auto-compact runs at 80% of the usable window (limit − 20K reserve)"
     );
-    expect(
-      screen.getByText("32 000 of 128 000 tokens used")
-    ).toBeInTheDocument();
+    expect(screen.getByText("128K of 128K window")).toBeInTheDocument();
   });
 
   // #230 P3 (MAP row 20): the budget HAIRLINE + cost-on-hover.
   it("draws the budget as a hairline whose fill IS the reading, and never a guess", async () => {
     await renderPanel();
-    // `role="img"` with both numbers in its accessible name: the
-    // proportion is never visual-only, and the numbers are the SAME
-    // numbers the readout below prints.
     const meter = screen.getByRole("img", {
       name: "32 000 of 128 000 budgeted tokens used. Total cost 0.00 $",
     });
     const fill = meter.querySelector(".nex-context-meter-fill");
     expect(fill).not.toBeNull();
-    // 32 000 of 128 000 = 25%, computed from the persisted figures — no
-    // animation, no timer, no estimate.
     expect((fill as HTMLElement).style.width).toBe("25%");
   });
 
   it("pins the hairline at full and says over, rather than drawing past its track", async () => {
     window.localStorage.setItem(CONTEXT_BUDGET_KEY, "16000");
     await renderPanel();
-    // 32 000 used against a 16 000 budget is 200% — the fill clamps to
-    // the track, and the READING is what carries the over-budget verdict.
     const meter = screen.getByRole("img", { name: /budgeted tokens used/ });
     const fill = meter.querySelector(".nex-context-meter-fill") as HTMLElement;
     expect(fill.style.width).toBe("100%");
     expect(meter.className).toContain("is-over");
-    expect(
-      screen.getByText("Over budget — past 16 000 tokens.")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Over budget — past 16K tokens.")).toBeInTheDocument();
   });
 
-  it("leaves the hairline empty when there is no usage to measure", async () => {
+  it("leaves the hairline and usage meter empty when there is no usage to measure", async () => {
     await renderPanel({ has_token_data: false, total_tokens: 0 });
-    // An empty track, not a zero-width fill: the two say different
-    // things ("nothing measured" vs "measured, and it is nothing"). The
-    // fill stays mounted at zero width — the component's computed width is
-    // the single source of its size, and the state is on the track.
-    // The name still carries the cost sentence — the detail does not
-    // disappear just because there is nothing to draw.
-    const meter = screen.getByRole("img", { name: /No persisted token usage/ });
+    const meter = screen.getByRole("img", {
+      name: /No token data yet\. Total cost/,
+    });
     expect(meter.className).toContain("is-empty");
     const fill = meter.querySelector(".nex-context-meter-fill") as HTMLElement;
     expect(fill).not.toBeNull();
     expect(fill.style.width).toBe("0%");
+    expect(screen.getByText("No token data yet")).toBeInTheDocument();
   });
 
   it("puts cost on the reading and in the meter, never hover-only", async () => {
     await renderPanel({ total_cost_micro_usd: 1_234_567 });
-    // The mouse affordance…
-    expect(screen.getByText("32 000 of 128 000 tokens used")).toHaveAttribute(
+    expect(screen.getByText("128K of 128K window")).toHaveAttribute(
       "title",
       "Total cost 1.23 $"
     );
-    // …and the same sentence where a keyboard or screen-reader user gets
-    // it, so the detail is never hover-ONLY (SYSTEM §8).
     expect(
       screen.getByRole("img", { name: /Total cost 1\.23 \$/ })
     ).toBeInTheDocument();
-    // And it is NOT a sixteenth permanent row among the stats.
     expect(screen.queryByText("Total cost")).toBeNull();
   });
 
@@ -217,12 +194,8 @@ describe("context panel — budget slider", () => {
       name: "Context budget",
     });
     expect(slider).toHaveAttribute("aria-valuenow", "64000");
-    expect(screen.getByText("64 000 tokens")).toBeInTheDocument();
-    // …and the reading is recomputed against it, not against the
-    // model's own context limit.
-    expect(
-      screen.getByText("32 000 of 64 000 tokens used")
-    ).toBeInTheDocument();
+    expect(screen.getByTitle("64 000 tokens")).toHaveTextContent("64K");
+    expect(screen.getByText("64K of 128K window")).toBeInTheDocument();
   });
 
   it("changes the panel's own reading when the value changes", async () => {
@@ -231,17 +204,13 @@ describe("context panel — budget slider", () => {
     const slider = await screen.findByRole("slider", {
       name: "Context budget",
     });
-    expect(
-      screen.getByText("32 000 of 40 000 tokens used")
-    ).toBeInTheDocument();
+    expect(screen.getByText("40K of 128K window")).toBeInTheDocument();
 
-    // ArrowRight is a real Slider key: one step up, and the reading
-    // follows it. No timing assertion (repo policy).
     slider.focus();
     slider.dispatchEvent(
       new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })
     );
-    await screen.findByText("32 000 of 48 000 tokens used");
+    await screen.findByText("48K of 128K window");
     expect(
       screen.getByRole("slider", { name: "Context budget" })
     ).toHaveAttribute("aria-valuenow", "48000");
@@ -253,39 +222,23 @@ describe("context panel — budget slider", () => {
       name: "Context budget",
     });
     expect(window.localStorage.getItem(CONTEXT_BUDGET_KEY)).toBeNull();
-    // Rendering the control must not write; only a committed change does.
     expect(slider).toBeInTheDocument();
   });
 
   it("says the budget is exceeded, and says it as a status", async () => {
-    // `ctx.budgetHint` promises the reader that going over is
-    // visible. That promise is now kept: the reading swaps to the
-    // exceeded copy, takes the destructive tone, and is announced.
     window.localStorage.setItem(CONTEXT_BUDGET_KEY, "16000");
     await renderPanel();
 
-    const reading = screen.getByText("Over budget — past 16 000 tokens.");
+    const reading = screen.getByText("Over budget — past 16K tokens.");
     expect(reading).toBeInTheDocument();
     expect(reading).toHaveAttribute("role", "status");
-    // #230 P3: the ONE line this phase rewrites. `is-over` is the
-    // destructive tone both the reading and the new hairline take, and
-    // both are asserted here — the reading by class, the hairline by the
-    // same token below. The promise `ctx.budgetHint` makes ("Above it the
-    // budget reads as over") now has two surfaces keeping it, not one.
     expect(reading).toHaveClass("is-over");
-    // The ordinary reading is gone, not appended to.
-    expect(screen.queryByText(/of 16 000 tokens used/)).not.toBeInTheDocument();
   });
 
   it("treats landing exactly on the budget as using it all, not over", async () => {
-    // `>`, not `>=`: 32 000 used against a 32 000 budget is exactly
-    // on the line, and calling that "over" would make the warning
-    // fire a whole step early.
     window.localStorage.setItem(CONTEXT_BUDGET_KEY, "32000");
     await renderPanel();
-    expect(
-      screen.getByText("32 000 of 32 000 tokens used")
-    ).toBeInTheDocument();
+    expect(screen.getByText("32K of 128K window")).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
@@ -293,9 +246,8 @@ describe("context panel — budget slider", () => {
     window.localStorage.setItem(CONTEXT_BUDGET_KEY, "8000");
     await renderPanel({ has_token_data: false, total_tokens: 0 });
     expect(
-      screen.getByRole("img", { name: /No persisted token usage/ })
+      screen.getByRole("img", { name: /No token data yet\. Total cost/ })
     ).toBeInTheDocument();
-    expect(screen.queryByText("No persisted token usage")).toBeNull();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
@@ -305,39 +257,53 @@ describe("context panel — budget slider", () => {
       name: "Context budget",
     });
     expect(slider).toHaveAttribute("aria-valuenow", "128000");
-    expect(
-      screen.getByRole("img", { name: /No persisted token usage/ })
-    ).toBeInTheDocument();
+    expect(screen.getByText("No token data yet")).toBeInTheDocument();
   });
 
   it("never prints 0% when the backend has no token data", async () => {
-    // Real capture: the ring said n/a, but this body printed Usage 0% and
-    // four 0.0% breakdown rows. R5-01: absent data is absent, not zero.
     await renderPanel({
       has_token_data: false,
       total_tokens: 0,
       usage_percent: 0,
     });
 
-    // Absent usage is omitted cleanly instead of printing "n/a" or "0%".
     expect(screen.queryByText("Usage")).toBeNull();
     expect(screen.queryByText("n/a")).toBeNull();
     expect(screen.queryByText("0%")).toBeNull();
     expect(screen.queryByText("0.0%")).toBeNull();
-    // The breakdown is hidden outright; a bar of four zeros is a fabricated
-    // measurement. The budget control and the changed-files list stay.
     expect(
-      screen.queryByRole("region", { name: "Context breakdown" })
+      screen.queryByRole("region", { name: "Estimated breakdown" })
     ).toBeNull();
     expect(
       screen.getByRole("slider", { name: "Context budget" })
     ).toBeInTheDocument();
     expect(
-      await screen.findByText("No file changes recorded.")
+      await screen.findByText("No changed files in this conversation")
     ).toBeInTheDocument();
   });
 
-  it("treats context_window === 0 as unknown and never renders 0 or 0% usage", async () => {
+  it("falls back to context_limit when context_window is null and shows Model default provenance", async () => {
+    await renderPanel({
+      context_window: null,
+      context_limit: 131_072,
+      has_token_data: true,
+      total_tokens: 286,
+      usage_percent: (286 / 131_072) * 100,
+    });
+
+    expect(screen.queryByText("Unknown")).toBeNull();
+    const limitVal = screen.getByTitle("131 072 (Model default)");
+    expect(limitVal).toHaveTextContent("131K");
+    const usageMeter = screen.getByRole("img", {
+      name: /286 of 131K tokens used \(0\.2%\)/,
+    });
+    const fill = usageMeter.querySelector(
+      ".nex-context-usage-fill"
+    ) as HTMLElement;
+    expect(Number.parseFloat(fill.style.width)).toBeLessThan(1);
+  });
+
+  it("treats context_window === 0 and context_limit === 0 as unknown and never renders 0 or 0% usage", async () => {
     await renderPanel({
       context_window: 0,
       context_limit: 0,
@@ -351,7 +317,7 @@ describe("context panel — budget slider", () => {
     expect(screen.queryByText("0%")).toBeNull();
   });
 
-  it("uses a compact 2-column grid for stats and aligned rows with square swatches for breakdown legend", () => {
+  it("uses a 2-column grid for stats, flat budget, and single-scroll overflow: visible", () => {
     const sheet = readRepoFile("src/styles/context.css");
     const gridStart = sheet.indexOf(".nex-context-grid {");
     expect(gridStart).toBeGreaterThan(-1);
@@ -373,15 +339,22 @@ describe("context panel — budget slider", () => {
     const valueStart = sheet.indexOf(".nex-context-value {");
     const value = sheet.slice(valueStart, sheet.indexOf("}", valueStart));
     expect(value).toMatch(/font-size:\s*var\(--type-size-body-small\)/);
-  });
 
-  it("keeps the popover body compact without excessive bottom padding", () => {
-    const sheet = readRepoFile("src/styles/context.css");
-    const start = sheet.indexOf(".nex-context {");
-    expect(start).toBeGreaterThan(-1);
-    const body = sheet.slice(start, sheet.indexOf("}", start));
-    expect(body).toMatch(/padding-block-end:\s*var\(--space-xxxs\)/);
-    expect(body).toMatch(/overflow-y:\s*auto/);
+    const bodyStart = sheet.indexOf(".nex-context {");
+    expect(bodyStart).toBeGreaterThan(-1);
+    const body = sheet.slice(bodyStart, sheet.indexOf("}", bodyStart));
+    expect(body).toMatch(/overflow:\s*visible/);
+    expect(body).not.toMatch(/overflow-y:\s*auto/);
+
+    const composerSheet = readRepoFile("src/styles/composer.css");
+    const budgetStart = composerSheet.indexOf(".nex-context-budget {");
+    expect(budgetStart).toBeGreaterThan(-1);
+    const budget = composerSheet.slice(
+      budgetStart,
+      composerSheet.indexOf("}", budgetStart)
+    );
+    expect(budget).not.toMatch(/background:/);
+    expect(budget).not.toMatch(/border-radius:/);
   });
 });
 
@@ -403,7 +376,7 @@ describe("context popover — the ring's stats, not a second fetch", () => {
   it("carries token and message readings without duplicating Session, Provider, or Model (#8 / #13)", async () => {
     await renderPanel();
     for (const value of [
-      "128 000",
+      "128K",
       "25%",
       "32 000",
       "20 000",
@@ -463,7 +436,7 @@ describe("context popover — changed files", () => {
     };
   }
 
-  it("lists the winning write per path with its diff", async () => {
+  it("lists the winning write per path collapsed by default and expands DiffView on click", async () => {
     listAgentRuns.mockResolvedValue([run(1)]);
     listAgentSteps.mockResolvedValue([
       step({ id: 1, seq: 1 }),
@@ -473,17 +446,23 @@ describe("context popover — changed files", () => {
     getAgentStepObservation.mockResolvedValue("@@ -1 +1 @@\n-old\n+newer");
 
     await renderPanel();
-    await screen.findByText("src/App.tsx");
-    expect(screen.getAllByText("src/App.tsx")).toHaveLength(1);
+    const rowBtn = await screen.findByRole("button", { name: /src\/App\.tsx/ });
+    expect(rowBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Changed files · 1")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "File diff" })).toBeNull();
     expect(getAgentStepObservation).toHaveBeenCalledWith(2);
     expect(getAgentStepObservation).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(rowBtn);
+    expect(rowBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("group", { name: "File diff" })).toBeInTheDocument();
   });
 
   it("says there are no recorded changes instead of drawing an empty list", async () => {
     listAgentRuns.mockResolvedValue([]);
     await renderPanel();
     expect(
-      await screen.findByText("No file changes recorded.")
+      await screen.findByText("No changed files in this conversation")
     ).toBeInTheDocument();
   });
 
@@ -506,8 +485,10 @@ describe("context popover — changed files", () => {
 });
 
 describe("context popover — M16 category breakdown & reduced motion", () => {
-  it("displays System/Skills, Messages, Attachments/@Context, and Tool Output breakdown", async () => {
+  it("displays System/Skills, Messages, Attachments/@Context, and Tool Output as shares of the resolved window", async () => {
     await renderPanel({
+      context_limit: 100_000,
+      context_window: 100_000,
       category_breakdown: {
         system_skills_tokens: 1_000,
         messages_tokens: 4_000,
@@ -519,18 +500,20 @@ describe("context popover — M16 category breakdown & reduced motion", () => {
       last_compacted_at: 1_700_003_600,
     });
 
-    const breakdown = screen.getByRole("region", { name: "Context breakdown" });
+    const breakdown = screen.getByRole("region", {
+      name: "Estimated breakdown",
+    });
     expect(breakdown).toBeInTheDocument();
     expect(within(breakdown).getByText("System/Skills")).toBeInTheDocument();
-    expect(within(breakdown).getByText("1 000 (10.0%)")).toBeInTheDocument();
+    expect(within(breakdown).getByText("1 000 (1.0%)")).toBeInTheDocument();
     expect(within(breakdown).getByText("Messages")).toBeInTheDocument();
-    expect(within(breakdown).getByText("4 000 (40.0%)")).toBeInTheDocument();
+    expect(within(breakdown).getByText("4 000 (4.0%)")).toBeInTheDocument();
     expect(
       within(breakdown).getByText("Attachments/@Context")
     ).toBeInTheDocument();
-    expect(within(breakdown).getByText("2 000 (20.0%)")).toBeInTheDocument();
+    expect(within(breakdown).getByText("2 000 (2.0%)")).toBeInTheDocument();
     expect(within(breakdown).getByText("Tool Output")).toBeInTheDocument();
-    expect(within(breakdown).getByText("3 000 (30.0%)")).toBeInTheDocument();
+    expect(within(breakdown).getByText("3 000 (3.0%)")).toBeInTheDocument();
     expect(screen.getByText("Compacted (1)")).toBeInTheDocument();
   });
 
@@ -540,8 +523,9 @@ describe("context popover — M16 category breakdown & reduced motion", () => {
     expect(sheet).toMatch(/\.nex-context-compact-btn\s*\{\s*transition:\s*none;/);
   });
 
-  it("scales the breakdown usage bar against the model Context limit rather than filling 100%", async () => {
+  it("scales the breakdown usage bar against the model Context limit even when context_window is null", async () => {
     await renderPanel({
+      context_window: null,
       context_limit: 131_072,
       total_tokens: 286,
       usage_percent: (286 / 131_072) * 100,
@@ -554,7 +538,7 @@ describe("context popover — M16 category breakdown & reduced motion", () => {
       },
     });
 
-    const bar = screen.getByRole("img", { name: /Messages 100\.0%/ });
+    const bar = screen.getByRole("img", { name: /Messages 0\.2%/ });
     const segments = bar.querySelectorAll<HTMLElement>(".nex-context-seg");
     expect(segments).toHaveLength(1);
     const widthPct = Number.parseFloat(segments[0]!.style.width);
@@ -575,10 +559,8 @@ describe("context popover — M16 category breakdown & reduced motion", () => {
     });
     expect(slider).toHaveAttribute("aria-valuemax", "64000");
     expect(slider).toHaveAttribute("aria-valuenow", "64000");
-    expect(screen.getByText("64 000 tokens")).toBeInTheDocument();
-    expect(
-      screen.getByText("8 000 of 64 000 tokens used")
-    ).toBeInTheDocument();
+    expect(screen.getByTitle("64 000 tokens")).toHaveTextContent("64K");
+    expect(screen.getByText("64K of 64K window")).toBeInTheDocument();
   });
 
   it("keeps sliderMin < sliderMax with zero NaN styles when context_limit <= 8000, and clamps low stored budgets on larger models", async () => {

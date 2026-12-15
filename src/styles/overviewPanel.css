@@ -903,32 +903,76 @@
   color: var(--state-err);
 }
 
-/* ---- Tab 6: Context (`#28`) ---- */
+/* ---- Tab 6: Context (`#28`, Stage 14 PR 8 `#38`) ---- */
 .nex-context-inspector-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: var(--space-xs);
-  padding-bottom: var(--space-xs);
+  padding-bottom: var(--space-sm);
   border-bottom: 1px solid var(--hairline-soft);
 }
 
-.nex-context-inspector-summary {
+.nex-context-inspector-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.nex-context-inspector-title-group {
   display: flex;
   flex-direction: column;
   gap: var(--space-xxxs);
   min-width: 0;
+  flex: 1 1 auto;
 }
 
-.nex-context-inspector-headline {
+.nex-context-inspector-title {
+  margin: 0;
   font-size: var(--type-size-body-medium);
   font-weight: var(--type-weight-semibold);
-  font-variant-numeric: tabular-nums;
+  line-height: var(--type-line-height-tight);
   color: var(--foreground);
 }
 
 .nex-context-inspector-sub {
   font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-regular);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nex-context-inspector-reading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.nex-context-inspector-headline {
+  font-size: var(--space-lg);
+  font-weight: var(--type-weight-semibold);
+  line-height: var(--type-line-height-tight);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.nex-context-inspector-headline.is-empty {
+  font-size: var(--type-size-body-medium);
+  font-weight: var(--type-weight-medium);
+  color: var(--text-3);
+}
+
+.nex-context-inspector-percent {
+  flex: 0 0 auto;
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
 }

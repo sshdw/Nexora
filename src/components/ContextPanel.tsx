@@ -36,8 +36,13 @@
 //!     high-contrast, and each legend entry keeps its text label and its
 //!     percentage — the meaning never rides on colour alone (SYSTEM §8).
 
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 
+import {
+  isFallbackContextWindow,
+  resolveContextWindow,
+  resolveUsagePercent,
+} from "../lib/contextUsage";
 import {
   formatIpcError,
   getAgentStepObservation,
@@ -47,14 +52,16 @@ import {
   type ConversationContextStats,
 } from "../lib/tauri";
 import { DiffView } from "./AgentRunSteps";
-import { formatUsagePercent } from "./ContextRing";
+import { formatCompactTokens, formatUsagePercent } from "./ContextRing";
+import { ChevronRightIcon, FileTextIcon } from "./icons";
 import LoadingIndicator from "./LoadingIndicator";
+import { diffCounts } from "./runSteps/labels";
 import {
   CONTEXT_BUDGET_MAX,
   contextBudgetBounds,
   useContextBudget,
 } from "../lib/useContextBudget";
-import { getLocale, tr, type Locale } from "../lib/strings";
+import { getLocale, tr } from "../lib/strings";
 import { useStrings } from "../lib/useLocale";
 import { Slider } from "./ui/slider";
 
@@ -86,15 +93,6 @@ function formatCount(value: number): string {
   return value.toLocaleString("en-US").replace(/,/g, " ");
 }
 
-function formatTokens(
-  value: number,
-  known: boolean,
-  locale: Locale = getLocale()
-): string {
-  if (!known) return tr(locale, "common.na");
-  return formatCount(value);
-}
-
 function formatCost(microUsd: number): string {
   const usd = microUsd / 1_000_000;
   return `${usd.toFixed(2)} $`;
@@ -119,20 +117,33 @@ export default function ContextPanel({
   const [files, setFiles] = useState<ChangedFile[]>([]);
   const [filesLoading, setFilesLoading] = useState<boolean>(true);
   const [filesError, setFilesError] = useState<string | null>(null);
+  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(
+    () => new Set()
+  );
   // #220: the budget slider's own state (persisted, clamped) — read
   // by the panel's usage reading below, so the control is wired to
   // something real rather than sitting there looking adjustable.
   const budgetStore = useContextBudget();
   const hintId = useId();
 
+  const toggleFile = useCallback((key: string) => {
+    setExpandedFiles((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
   // The heavy half: runs → write_file steps → full diffs. Mounted only
-  // while the ring popover is open (Radix unmounts closed content), so a
-  // reader who never opens the ring never pays for this read.
+  // while the panel is open, so a reader who never opens Context never
+  // pays for this read.
   useEffect(() => {
     let cancelled = false;
     setFilesLoading(true);
     setFilesError(null);
     setFiles([]);
+    setExpandedFiles(new Set());
 
     const load = async () => {
       try {
@@ -231,15 +242,19 @@ export default function ContextPanel({
     );
   }
 
-  const resolvedWindow =
-    stats.context_window !== undefined
-      ? stats.context_window !== null && stats.context_window > 0
-        ? stats.context_window
-        : null
-      : stats.context_limit > 0
-        ? stats.context_limit
-        : null;
+  const resolvedWindow = resolveContextWindow(stats);
+  const fallbackWindow = isFallbackContextWindow(stats);
   const windowUnknown = resolvedWindow === null;
+  const usagePercent = resolveUsagePercent(stats, resolvedWindow);
+
+  // Primary 6px usage meter: provider-reported total_tokens against the
+  // resolved window. Empty track + caption when has_token_data === false.
+  const usageFillPct =
+    stats.has_token_data && resolvedWindow !== null && resolvedWindow > 0
+      ? Math.min(100, (stats.total_tokens / resolvedWindow) * 100)
+      : 0;
+  const usageWarn =
+    stats.has_token_data && usagePercent !== null && usagePercent >= 80;
 
   const bd = stats.category_breakdown;
   const sysTokens = bd?.system_skills_tokens ?? 0;
@@ -247,13 +262,15 @@ export default function ContextPanel({
   const attTokens = bd?.attachments_tokens ?? 0;
   const toolTokens = bd?.tool_output_tokens ?? 0;
   const accountedTotal = sysTokens + msgTokens + attTokens + toolTokens;
-  const showBreakdown = accountedTotal > 0 || stats.has_token_data;
+  const showBreakdown = accountedTotal > 0;
+  // Legend percentages are shares of the RESOLVED WINDOW (not of the estimate).
+  const pctDenominator =
+    resolvedWindow !== null && resolvedWindow > 0
+      ? resolvedWindow
+      : accountedTotal;
   const pct = (v: number): number =>
-    accountedTotal === 0 ? 0 : (v / accountedTotal) * 100;
-  // Scale the visual usage bar against the model's actual Context limit
-  // (`resolvedWindow`) rather than filling 100% of the bar when only a small
-  // fraction of the context window is used. Fall back to `accountedTotal` when
-  // the model window is unknown.
+    pctDenominator === 0 ? 0 : (v / pctDenominator) * 100;
+  // Scale the 4-segment breakdown bar against the resolved window.
   const barDenominator =
     resolvedWindow !== null && resolvedWindow > 0
       ? Math.max(resolvedWindow, accountedTotal)
@@ -261,9 +278,9 @@ export default function ContextPanel({
   const barPct = (v: number): number =>
     barDenominator === 0 ? 0 : Math.min(100, (v / barDenominator) * 100);
 
-  // Budget reading (#220 / Stage 13 UI-PR 6): clamp the budget slider bounds
-  // (`sliderMin < sliderMax`) and displayed budget `[sliderMin, sliderMax]`
-  // to the model's actual Context limit when known.
+  // Budget reading (#220 / Stage 13 UI-PR 6 / Stage 14 PR 8): clamp the budget
+  // slider bounds (`sliderMin < sliderMax`) and displayed budget to the
+  // resolved model window.
   const {
     min: sliderMin,
     max: sliderMax,
@@ -274,51 +291,55 @@ export default function ContextPanel({
   // `>` and not `>=`: landing exactly ON the budget is using it all,
   // not exceeding it. No token data means no verdict either way.
   const overBudget = budgetUsed !== null && budgetUsed > budget;
-  // The hairline's fill share, clamped to the track: a bar never draws
-  // past its own end, and the moment there is no reading to show it stays
-  // EMPTY rather than animating or guessing a value (SYSTEM §8, no fake
-  // progress). Over budget it pins at 100% and the readout below — not the
-  // bar — carries the over-budget verdict.
   const budgetShare =
     budgetUsed === null || budget <= 0
       ? 0
       : Math.min(100, (budgetUsed / budget) * 100);
 
-  // A ROW IS A FACT, and a row of "n/a" is not one. The token counters only
-  // exist once a provider has reported usage (`has_token_data`); before that
-  // they used to occupy five cells saying nothing, which pushed the two rows
-  // that DO carry information off the fold. Absent data is now absent rows
-  // (D-02: "Не показывать cost/changes/test results, если данных нет"), and
-  // the budget readout below already explains the absence in words.
+  // Only render facts that actually exist: Messages and Context limit always;
+  // token counters and Usage only when provider usage data exists.
   const tokenRows: Array<{ label: string; value: string; title?: string }> =
     stats.has_token_data
       ? [
           {
             label: t("ctx.labelTotalTokens"),
-            value: formatTokens(stats.total_tokens, true),
+            value: formatCount(stats.total_tokens),
           },
+          ...(!windowUnknown && usagePercent !== null
+            ? [
+                {
+                  label: t("ctx.labelUsage"),
+                  value: `${formatUsagePercent(usagePercent)}%`,
+                },
+              ]
+            : []),
           {
             label: t("ctx.labelInputTokens"),
-            value: formatTokens(stats.input_tokens, true),
+            value: formatCount(stats.input_tokens),
           },
           {
             label: t("ctx.labelOutputTokens"),
-            value: formatTokens(stats.output_tokens, true),
+            value: formatCount(stats.output_tokens),
           },
-          {
-            label: t("ctx.labelReasoningTokens"),
-            value: formatTokens(stats.reasoning_tokens, true),
-          },
-          {
-            label: t("ctx.labelCacheTokens"),
-            value: `${formatCount(stats.cache_read_tokens)} / ${formatCount(stats.cache_write_tokens)}`,
-          },
+          ...(stats.reasoning_tokens > 0
+            ? [
+                {
+                  label: t("ctx.labelReasoningTokens"),
+                  value: formatCount(stats.reasoning_tokens),
+                },
+              ]
+            : []),
+          ...(stats.cache_read_tokens > 0 || stats.cache_write_tokens > 0
+            ? [
+                {
+                  label: t("ctx.labelCacheTokens"),
+                  value: `${formatCount(stats.cache_read_tokens)} / ${formatCount(stats.cache_write_tokens)}`,
+                },
+              ]
+            : []),
         ]
       : [];
 
-  // Session title, Provider, and Model are omitted here because they are
-  // already visible on the active tab and right beside the ContextRing
-  // trigger in the Composer toolbar (Stage 13 #8 / #13).
   const rows: Array<{
     label: string;
     value: string;
@@ -332,22 +353,17 @@ export default function ContextPanel({
       value:
         resolvedWindow === null
           ? t("ctx.windowUnknown")
-          : formatCount(resolvedWindow),
+          : formatCompactTokens(resolvedWindow),
+      title:
+        resolvedWindow === null
+          ? t("ctx.windowUnknown")
+          : fallbackWindow
+            ? `${formatCount(resolvedWindow)} (${t("ctx.windowModelDefault")})`
+            : formatCount(resolvedWindow),
       muted: resolvedWindow === null,
     },
-    ...(!windowUnknown && stats.has_token_data
-      ? [
-          {
-            label: t("ctx.labelUsage"),
-            value: `${formatUsagePercent(stats.usage_percent)}%`,
-          },
-        ]
-      : []),
     ...tokenRows,
   ];
-  // Cost rides on the budget readout and the hairline's accessible name,
-  // not on a sixteenth permanent row (SYSTEM §8: "Cost on hover … details
-  // without permanent clutter", and never hover-ONLY).
   const cost = formatCost(stats.total_cost_micro_usd);
 
   const breakdownItems = [
@@ -377,57 +393,103 @@ export default function ContextPanel({
     },
   ];
 
+  // Aggregate diff counts across changed files from the same observation text
+  // DiffView parses — never invented stored counts.
+  const fileEntries = files.map((file) => ({
+    file,
+    key: `${file.runId}-${file.seq}-${file.path}`,
+    counts: diffCounts(file.observation),
+  }));
+  const totalAdded = fileEntries.reduce(
+    (sum, entry) => sum + (entry.counts?.added ?? 0),
+    0
+  );
+  const totalRemoved = fileEntries.reduce(
+    (sum, entry) => sum + (entry.counts?.removed ?? 0),
+    0
+  );
+
   return (
     <div className="nex-context" role="group" aria-label={t("ctx.group")}>
-      {/* R5-01 stays binding in the popover: `has_token_data: false` is a
-          real state, not zero. Without a usage reading the four percentage
-          rows would all say 0% — a measurement the backend never made — so
-          the breakdown is absent rather than fabricated. The budget block
-          below still explains the absence in words, and the changed-files
-          list is independent of token accounting. */}
-      {showBreakdown && (
-        <section
-          className="nex-context-breakdown"
-          aria-label={t("ctx.breakdown")}
+      <section className="nex-context-usage" aria-label={t("conv.contextWindow")}>
+        <div
+          className={
+            "nex-context-usage-track" +
+            (usageWarn ? " is-warn" : "") +
+            (!stats.has_token_data ? " is-empty" : "")
+          }
+          role="img"
+          aria-label={
+            stats.has_token_data &&
+            resolvedWindow !== null &&
+            usagePercent !== null
+              ? t("ctx.usageMeterAria", {
+                  used: formatCompactTokens(stats.total_tokens),
+                  limit: formatCompactTokens(resolvedWindow),
+                  percent: formatUsagePercent(usagePercent),
+                })
+              : t("ctx.noTokenDataYet")
+          }
         >
+          <span
+            className="nex-context-usage-fill"
+            style={{ width: `${usageFillPct}%` }}
+          />
+        </div>
+        {!stats.has_token_data && (
+          <p className="nex-context-usage-caption">{t("ctx.noTokenDataYet")}</p>
+        )}
+
+        {showBreakdown && (
           <div
-            className="nex-context-bar"
-            role="img"
-            aria-label={t("ctx.categoryBreakdownAria", {
-              sys: pct(sysTokens).toFixed(1),
-              msg: pct(msgTokens).toFixed(1),
-              att: pct(attTokens).toFixed(1),
-              tool: pct(toolTokens).toFixed(1),
-            })}
+            className="nex-context-breakdown"
+            role="region"
+            aria-label={t("ctx.estimatedBreakdown")}
           >
-            {breakdownItems.map((item) =>
-              item.tokens > 0 ? (
-                <span
-                  key={item.key}
-                  className={`nex-context-seg ${item.segClass}`}
-                  style={{ width: `${barPct(item.tokens)}%` }}
-                />
-              ) : null
-            )}
-          </div>
-          <ul className="nex-context-legend">
-            {breakdownItems.map((item) => (
-              <li key={item.key} className="nex-context-legend-row">
-                <span className="nex-context-legend-left">
+            <span className="nex-context-breakdown-label">
+              {t("ctx.estimatedBreakdown")}
+            </span>
+            <div
+              className="nex-context-bar"
+              role="img"
+              aria-label={t("ctx.categoryBreakdownAria", {
+                sys: pct(sysTokens).toFixed(1),
+                msg: pct(msgTokens).toFixed(1),
+                att: pct(attTokens).toFixed(1),
+                tool: pct(toolTokens).toFixed(1),
+              })}
+            >
+              {breakdownItems.map((item) =>
+                item.tokens > 0 ? (
                   <span
-                    className={`nex-context-dot ${item.segClass}`}
-                    aria-hidden="true"
+                    key={item.key}
+                    className={`nex-context-seg ${item.segClass}`}
+                    style={{ width: `${barPct(item.tokens)}%` }}
                   />
-                  <span className="nex-context-legend-label">{item.label}</span>
-                </span>
-                <span className="nex-context-legend-value">
-                  {formatCount(item.tokens)} ({pct(item.tokens).toFixed(1)}%)
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+                ) : null
+              )}
+            </div>
+            <ul className="nex-context-legend">
+              {breakdownItems.map((item) => (
+                <li key={item.key} className="nex-context-legend-row">
+                  <span className="nex-context-legend-left">
+                    <span
+                      className={`nex-context-dot ${item.segClass}`}
+                      aria-hidden="true"
+                    />
+                    <span className="nex-context-legend-label">
+                      {item.label}
+                    </span>
+                  </span>
+                  <span className="nex-context-legend-value">
+                    {formatCount(item.tokens)} ({pct(item.tokens).toFixed(1)}%)
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
 
       <dl className="nex-context-grid">
         {rows.map((row) => (
@@ -447,7 +509,10 @@ export default function ContextPanel({
       </dl>
 
       {(stats.compaction_count ?? 0) > 0 && (
-        <section className="nex-context-compaction" aria-label={t("ctx.preservedLabel")}>
+        <section
+          className="nex-context-compaction"
+          aria-label={t("ctx.preservedLabel")}
+        >
           <div className="nex-context-cell">
             <span className="nex-context-label">
               {t("ctx.compactedAt", { count: stats.compaction_count ?? 0 })}
@@ -470,8 +535,11 @@ export default function ContextPanel({
           <h3 className="nex-context-section-title" id={`${hintId}-title`}>
             {t("ctx.budgetTitle")}
           </h3>
-          <span className="nex-context-budget-value">
-            {t("ctx.budgetTokens", { n: formatCount(budget) })}
+          <span
+            className="nex-context-budget-value"
+            title={t("ctx.budgetTokens", { n: formatCount(budget) })}
+          >
+            {formatCompactTokens(budget)}
           </span>
         </div>
         <div className="nex-context-budget-control">
@@ -480,25 +548,16 @@ export default function ContextPanel({
             min={sliderMin}
             max={sliderMax}
             step={sliderStep}
-            // On the THUMB, where `role="slider"` actually lives.
             thumbProps={{
               "aria-label": t("ctx.budgetLabel"),
               "aria-describedby": hintId,
             }}
-            // Live while dragging; persisted only on release, so a
-            // drag across the track is one write, not two hundred.
             onValueChange={(next) => budgetStore.setBudget(next[0], sliderMax)}
             onValueCommit={(next) =>
               budgetStore.commitBudget(next[0], sliderMax)
             }
           />
         </div>
-        {/* The budget HAIRLINE (MAP row 20, `progress.md`): the readout
-            above drawn as a proportion. One filled track, no labels
-            inside it, no self-animation — it is a static measurement of a
-            persisted number that only changes when the number changes.
-            The numbers live in the accessible name AND in the line below,
-            so the proportion is never visual-only. */}
         <div
           className={
             "nex-context-meter" +
@@ -506,13 +565,9 @@ export default function ContextPanel({
             (budgetUsed === null ? " is-empty" : "")
           }
           role="img"
-          /* Both numbers AND the cost, in the element's accessible name —
-             which is what keeps cost-on-hover from being hover-ONLY
-             (SYSTEM §8). The visible `title` on the reading below is the
-             mouse affordance for the same sentence. */
           aria-label={
             (budgetUsed === null
-              ? t("ctx.noTokenData")
+              ? t("ctx.noTokenDataYet")
               : t("ctx.budgetMeterAria", {
                   used: formatCount(budgetUsed),
                   budget: formatCount(budget),
@@ -526,27 +581,20 @@ export default function ContextPanel({
             style={{ width: `${budgetShare}%` }}
           />
         </div>
-        {/* The live reading. Over budget it is announced as a status
-            (the value changed under a control that was already there)
-            and it takes the destructive tone — which is what the hint
-            below promises, so the hint has to be true or be deleted.
-            Cost rides on this line's `title` (MAP row 20, "cost-on-hover")
-            and in the hairline's accessible name above, so the detail is
-            never hover-only. */}
-        {budgetUsed !== null && (
-          <p
-            className={
-              "nex-context-budget-reading" + (overBudget ? " is-over" : "")
-            }
-            role={overBudget ? "status" : undefined}
-            title={t("ctx.totalCostTitle", { cost })}
-          >
-            {overBudget
-              ? t("ctx.budgetExceeded", { budget: formatCount(budget) })
-              : t("ctx.budgetUsed", {
-                  used: formatCount(budgetUsed),
-                  budget: formatCount(budget),
-                })}
+        <p
+          className="nex-context-budget-reading"
+          title={t("ctx.totalCostTitle", { cost })}
+        >
+          {resolvedWindow !== null
+            ? t("ctx.budgetOfWindow", {
+                budget: formatCompactTokens(budget),
+                window: formatCompactTokens(resolvedWindow),
+              })
+            : t("ctx.budgetTokens", { n: formatCount(budget) })}
+        </p>
+        {overBudget && (
+          <p className="nex-context-budget-reading is-over" role="status">
+            {t("ctx.budgetExceeded", { budget: formatCompactTokens(budget) })}
           </p>
         )}
         <p className="nex-context-budget-hint" id={hintId}>
@@ -561,47 +609,71 @@ export default function ContextPanel({
 
       <section
         className="nex-context-files"
-        aria-label={t("vcs.changedTitle", { n: files.length })}
+        aria-label={t("ctx.changedFilesHeader", { n: files.length })}
       >
-        {!filesLoading && filesError === null && files.length === 0 ? (
-          <div className="nex-context-files-empty">
-            <h3 className="nex-context-section-title">
-              {t("vcs.changedTitle", { n: files.length })}
-            </h3>
-            <p className="nex-agent-empty">{t("ctx.noFiles")}</p>
-          </div>
+        <div className="nex-context-files-header">
+          <h3 className="nex-context-section-title">
+            {t("ctx.changedFilesHeader", { n: files.length })}
+          </h3>
+          {files.length > 0 && (totalAdded > 0 || totalRemoved > 0) && (
+            <span className="nex-context-diff-totals">
+              <span className="nex-context-diff-added">+{totalAdded}</span>
+              <span className="nex-context-diff-removed">−{totalRemoved}</span>
+            </span>
+          )}
+        </div>
+        {filesLoading ? (
+          <LoadingIndicator label={t("ctx.loadingFiles")} size="sm" />
+        ) : filesError !== null ? (
+          <p className="nex-composer-error" role="alert">
+            {filesError}
+          </p>
+        ) : files.length === 0 ? (
+          <p className="nex-agent-empty">{t("ctx.noFiles")}</p>
         ) : (
-          <>
-            <h3 className="nex-context-section-title">
-              {t("vcs.changedTitle", { n: files.length })}
-            </h3>
-            {filesLoading ? (
-              <LoadingIndicator label={t("ctx.loadingFiles")} size="sm" />
-            ) : filesError !== null ? (
-              <p className="nex-composer-error" role="alert">
-                {filesError}
-              </p>
-            ) : (
-              <ul className="nex-context-file-list">
-                {files.map((file) => (
-                  <li
-                    key={`${file.runId}-${file.seq}-${file.path}`}
-                    className="nex-context-file"
+          <ul className="nex-context-file-list">
+            {fileEntries.map(({ file, key, counts }) => {
+              const isOpen = expandedFiles.has(key);
+              return (
+                <li key={key} className="nex-context-file">
+                  <button
+                    type="button"
+                    className="nex-context-file-row"
+                    aria-expanded={isOpen}
+                    onClick={() => toggleFile(key)}
                   >
-                    <header className="nex-context-file-header">
-                      <span
-                        className="nex-tag nex-tag-mono"
-                        title={t("ctx.changedPath")}
-                      >
-                        {file.path}
-                      </span>
-                    </header>
-                    <DiffView observation={file.observation} />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
+                    <FileTextIcon size={16} className="nex-context-file-icon" />
+                    <span className="nex-context-file-path" title={file.path}>
+                      {file.path}
+                    </span>
+                    <span className="nex-context-file-counts">
+                      {counts && (
+                        <>
+                          <span className="nex-context-diff-added">
+                            +{counts.added}
+                          </span>
+                          <span className="nex-context-diff-removed">
+                            −{counts.removed}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                    <ChevronRightIcon
+                      size={16}
+                      className={
+                        "nex-context-file-chevron" + (isOpen ? " is-open" : "")
+                      }
+                    />
+                  </button>
+                  {isOpen && (
+                    <div className="nex-context-file-diff">
+                      <DiffView observation={file.observation} />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         )}
       </section>
     </div>

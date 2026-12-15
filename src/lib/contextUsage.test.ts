@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  isFallbackContextWindow,
+  resolveContextWindow,
+  resolveUsagePercent,
+} from "./contextUsage";
+import type { ConversationContextStats } from "./tauri";
+
+function makeStats(
+  overrides: Partial<ConversationContextStats> = {}
+): ConversationContextStats {
+  return {
+    conversation_id: 1,
+    title: "Test",
+    provider: "anthropic",
+    provider_display: "Anthropic",
+    model: "claude-sonnet-4",
+    context_limit: 131_072,
+    context_window: null,
+    total_tokens: 286,
+    input_tokens: 250,
+    output_tokens: 36,
+    reasoning_tokens: 0,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    has_token_data: true,
+    total_cost_micro_usd: 0,
+    usage_percent: (286 / 131_072) * 100,
+    message_count: 2,
+    user_message_count: 1,
+    assistant_message_count: 1,
+    tool_call_count: 0,
+    other_step_count: 0,
+    created_at: 1_700_000_000,
+    updated_at: 1_700_000_100,
+    ...overrides,
+  };
+}
+
+describe("contextUsage", () => {
+  it("prefers positive context_window over context_limit", () => {
+    const s = makeStats({ context_window: 200_000, context_limit: 128_000 });
+    expect(resolveContextWindow(s)).toBe(200_000);
+    expect(isFallbackContextWindow(s)).toBe(false);
+  });
+
+  it("falls back to context_limit when context_window is null or 0", () => {
+    const nullWin = makeStats({ context_window: null, context_limit: 131_072 });
+    expect(resolveContextWindow(nullWin)).toBe(131_072);
+    expect(isFallbackContextWindow(nullWin)).toBe(true);
+
+    const zeroWin = makeStats({ context_window: 0, context_limit: 131_072 });
+    expect(resolveContextWindow(zeroWin)).toBe(131_072);
+    expect(isFallbackContextWindow(zeroWin)).toBe(true);
+  });
+
+  it("returns null only when both context_window and context_limit are unavailable", () => {
+    expect(resolveContextWindow(null)).toBeNull();
+    expect(isFallbackContextWindow(null)).toBe(false);
+
+    const unknown = makeStats({ context_window: null, context_limit: 0 });
+    expect(resolveContextWindow(unknown)).toBeNull();
+    expect(isFallbackContextWindow(unknown)).toBe(false);
+  });
+
+  it("derives usage_percent when backend left it at 0 for non-zero tokens", () => {
+    const s = makeStats({
+      context_window: null,
+      context_limit: 131_072,
+      total_tokens: 286,
+      usage_percent: 0,
+      has_token_data: true,
+    });
+    expect(resolveUsagePercent(s)).toBeCloseTo((286 / 131_072) * 100, 4);
+    expect(resolveUsagePercent(makeStats({ has_token_data: false }))).toBeNull();
+  });
+});

@@ -6,6 +6,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  isFallbackContextWindow,
+  resolveContextWindow,
+  resolveUsagePercent,
+} from "../../lib/contextUsage";
+import {
   compactConversationContext,
   conversationContextStats,
   type CompactionResult,
@@ -175,52 +180,112 @@ export default function ContextTab({
     );
   }
 
-  const resolvedWindow =
-    stats === null
-      ? null
-      : stats.context_window !== undefined
-        ? stats.context_window !== null && stats.context_window > 0
-          ? stats.context_window
-          : null
-        : stats.context_limit > 0
-          ? stats.context_limit
-          : null;
-  const known =
-    stats !== null && stats.has_token_data && resolvedWindow !== null;
+  const resolvedWindow = resolveContextWindow(stats);
+  const fallbackWindow = isFallbackContextWindow(stats);
+  const usagePercent = resolveUsagePercent(stats, resolvedWindow);
+  const bd = stats?.category_breakdown;
+  const estimatedTotal = bd
+    ? bd.system_skills_tokens +
+      bd.messages_tokens +
+      bd.attachments_tokens +
+      bd.tool_output_tokens
+    : 0;
+  const modelName = selectedModel ?? stats?.model ?? null;
+  const windowLabel =
+    resolvedWindow !== null
+      ? t("ctx.windowLabel", { window: formatCompactTokens(resolvedWindow) })
+      : null;
+  const modelParts = [modelName, windowLabel].filter(
+    (part): part is string => Boolean(part)
+  );
+
+  let headlineText = t("ctx.noTokenDataYet");
+  let percentText: string | null = null;
+  if (stats !== null) {
+    if (stats.has_token_data && resolvedWindow !== null) {
+      headlineText = t("ctx.usedReading", {
+        used: formatCompactTokens(stats.total_tokens),
+        limit: formatCompactTokens(resolvedWindow),
+      });
+      if (usagePercent !== null) {
+        percentText = `${formatUsagePercent(usagePercent)}%`;
+      }
+    } else if (stats.has_token_data) {
+      headlineText = `${formatCompactTokens(stats.total_tokens)} / ${t("ctx.windowUnknown")}`;
+    } else if (estimatedTotal > 0) {
+      headlineText =
+        resolvedWindow !== null
+          ? t("ctx.estimatedReading", {
+              used: formatCompactTokens(estimatedTotal),
+              limit: formatCompactTokens(resolvedWindow),
+            })
+          : t("ctx.estimatedReadingOnly", {
+              used: formatCompactTokens(estimatedTotal),
+            });
+      if (resolvedWindow !== null) {
+        percentText = `~${formatUsagePercent((estimatedTotal / resolvedWindow) * 100)}%`;
+      }
+    }
+  }
 
   return (
     <div className="nex-inspector-scroll">
       <div className="nex-context-inspector-head">
-        <div className="nex-context-inspector-summary">
-          <span className="nex-context-inspector-headline">
-            {known && stats !== null && resolvedWindow !== null
-              ? `${formatCompactTokens(stats.total_tokens)} / ${formatCompactTokens(resolvedWindow)} (${formatUsagePercent(stats.usage_percent)}%)`
-              : stats?.has_token_data
-                ? `${formatCompactTokens(stats.total_tokens)} / ${t("ctx.windowUnknown")}`
-                : t("ctx.noTokenData")}
-          </span>
-          <span className="nex-context-inspector-sub">
-            {t("conv.contextWindow")}
-          </span>
+        <div className="nex-context-inspector-top">
+          <div className="nex-context-inspector-title-group">
+            <h2 className="nex-context-inspector-title">
+              {t("inspector.tabContext")}
+            </h2>
+            {modelParts.length > 0 && (
+              <span
+                className="nex-context-inspector-sub"
+                title={
+                  fallbackWindow ? t("ctx.windowModelDefault") : undefined
+                }
+              >
+                {modelParts.join(" · ")}
+              </span>
+            )}
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="nex-context-compact-btn"
+            disabled={compacting || stats === null}
+            onClick={() => void handleCompact()}
+          >
+            {compacting
+              ? t("ctx.compacting")
+              : t("inspector.contextCompactNow")}
+          </Button>
         </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={compacting || stats === null}
-          onClick={() => void handleCompact()}
-        >
-          {compacting
-            ? t("ctx.compacting")
-            : t("inspector.contextCompactNow")}
-        </Button>
+
+        {stats !== null && (
+          <div className="nex-context-inspector-reading">
+            <span
+              className={
+                "nex-context-inspector-headline" +
+                (!stats.has_token_data && estimatedTotal === 0
+                  ? " is-empty"
+                  : "")
+              }
+            >
+              {headlineText}
+            </span>
+            {percentText !== null && (
+              <span className="nex-context-inspector-percent">
+                {percentText}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {feedback && (
         <p
           className={
-            feedback.kind === "error"
-              ? "nex-composer-error"
-              : "nex-context-compact-feedback"
+            "nex-context-compact-feedback" +
+            (feedback.kind === "error" ? " is-error" : " is-ok")
           }
           role={feedback.kind === "error" ? "alert" : "status"}
         >

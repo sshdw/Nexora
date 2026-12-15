@@ -1465,20 +1465,16 @@
   color: var(--primary);
 }
 
-/* ---- Context panel: the budget slider (#220) --------------------------
-   The one control the composer's context view owns. Its own
-   small block, painted from the same shadcn tokens as the
-   composer, so a control that sits among M3E rows still reads
-   as part of the new stack rather than an imported widget. */
+/* ---- Context panel: the budget slider (#220, Stage 14 PR 8 `#38`) ----
+   Flat section separated by a top hairline — no card background, border,
+   or radius. */
 .nex-context-budget {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xxxs);
+  gap: var(--space-xs);
   margin-top: 0;
-  padding: var(--space-xxs) var(--space-xs);
-  border-radius: var(--radius-md);
-  background: var(--card);
-  border: 1px solid var(--border);
+  padding: var(--space-md) 0 0;
+  border-top: 1px solid var(--hairline-soft);
 }
 
 .nex-context-budget-header {
@@ -1491,7 +1487,7 @@
 .nex-context-budget .nex-context-section-title {
   margin: 0;
   font-size: var(--type-size-body-small);
-  font-weight: 400;
+  font-weight: var(--type-weight-medium);
   color: var(--foreground);
 }
 
@@ -1510,6 +1506,8 @@
   flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: var(--type-size-label-medium);
+  font-weight: var(--type-weight-medium);
+  font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
 }
 
@@ -1518,22 +1516,18 @@
 .nex-context-budget-error {
   margin: 0;
   font-size: var(--type-size-label-small);
-  line-height: 1.3;
-  color: var(--muted-foreground);
+  line-height: var(--type-line-height-normal);
+  color: var(--text-3);
 }
 
-/* Over budget. The one place in this block that spends a STATE
-   colour rather than a neutral: `ctx.budgetHint` tells the
-   reader this is what "over" looks like, so the promise and the
-   paint have to agree. `--destructive` is a state role, not
-   chrome — the mono theme reserves hue for exactly this. */
+/* Over budget: semantic error tone only when over budget. */
 .nex-context-budget-reading.is-over {
-  color: var(--destructive);
-  font-weight: 500;
+  color: var(--state-err);
+  font-weight: var(--type-weight-medium);
 }
 
 .nex-context-budget-error {
-  color: var(--destructive);
+  color: var(--state-err);
 }
 
 /* ---- The composer's OWN failure strip --------------------------------

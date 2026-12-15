@@ -622,14 +622,24 @@ export const en = {
   "ctx.legendAssistant": "Assistant",
   "ctx.legendTools": "Tool calls",
   "ctx.legendOther": "Other",
-  "ctx.noFiles": "No file changes recorded.",
+  "ctx.noFiles": "No changed files in this conversation",
+  "ctx.changedFilesHeader": "Changed files · {n}",
   "ctx.changedPath": "Changed file path",
-  // Context budget slider (#220): a real, persisted working budget the
-  // conversation is measured against, next to the model's own context limit.
+  "ctx.noTokenDataYet": "No token data yet",
+  "ctx.estimatedBreakdown": "Estimated breakdown",
+  "ctx.usedReading": "{used} / {limit} used",
+  "ctx.estimatedReading": "~{used} / {limit} est.",
+  "ctx.estimatedReadingOnly": "~{used} est.",
+  "ctx.windowLabel": "{window} window",
+  "ctx.windowModelDefault": "Model default",
+  "ctx.usageMeterAria": "{used} of {limit} tokens used ({percent}%)",
+  // Context budget slider (#220): a local display preference alongside the
+  // model's own context limit.
   "ctx.budgetTitle": "Context budget",
   "ctx.budgetLabel": "Context budget",
   "ctx.budgetHint":
-    "Tokens this conversation is measured against. Above it the budget reads as over.",
+    "Auto-compact runs at 80% of the usable window (limit − 20K reserve)",
+  "ctx.budgetOfWindow": "{budget} of {window} window",
   "ctx.budgetTokens": "{n} tokens",
   "ctx.budgetUsed": "{used} of {budget} tokens used",
   "ctx.budgetExceeded": "Over budget — past {budget} tokens.",
