@@ -791,11 +791,11 @@ impl<'a> ConversationService<'a> {
     /// `conversation_id` exists, or [`ConversationError::Database`] when the
     /// update fails.
     pub(crate) fn rename(&self, id: i64, title: &str) -> Result<()> {
-        let conversation = self
+        let _ = self
             .conversations
             .read(id)?
             .ok_or_else(|| ConversationError::NotFound { id })?;
-        self.conversations.update(id, title, &conversation.status)?;
+        self.conversations.rename(id, title)?;
         Ok(())
     }
 
@@ -858,22 +858,28 @@ const DEFAULT_CONVERSATION_TITLES: &[&str] = &[
     "Новый разговор",
 ];
 
-/// Hard wall-clock timeout for the background auto-title request.
+/// Per-attempt timeout for the background auto-title request.
 const AUTO_TITLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
+/// Hard overall wall-clock watchdog for background auto-title generation.
+const AUTO_TITLE_WATCHDOG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Maximum characters of the first prompt forwarded to the title generator.
 const AUTO_TITLE_PROMPT_EXCERPT_CHARS: usize = 500;
 
+/// Maximum words kept in a generated title.
+const AUTO_TITLE_MAX_WORDS: usize = 5;
+
 /// Maximum characters kept in a generated title.
-const AUTO_TITLE_MAX_CHARS: usize = 60;
+const AUTO_TITLE_MAX_CHARS: usize = 48;
 
 /// Maximum characters kept in a fallback title trimmed from the first prompt.
-const AUTO_TITLE_FALLBACK_MAX_CHARS: usize = 48;
+const AUTO_TITLE_FALLBACK_MAX_CHARS: usize = 40;
 
 /// Maximum words kept in a fallback title trimmed from the first prompt.
-const AUTO_TITLE_FALLBACK_MAX_WORDS: usize = 6;
+const AUTO_TITLE_FALLBACK_MAX_WORDS: usize = 5;
 
-const AUTO_TITLE_SYSTEM_PROMPT: &str = "Generate a concise 3-6 word title for this conversation in the same language as the user's message. Output ONLY the title text, with no quotes, no markdown, no prefix, and no trailing punctuation.";
+const AUTO_TITLE_SYSTEM_PROMPT: &str = "Generate a concise 3-5 word title for this conversation in the same language as the user's message. Output ONLY the title text: no quotes, no markdown, no prefix, no emoji, no trailing punctuation.";
 
 /// Return `true` if `title` is still one of the default new-conversation names.
 #[must_use]
@@ -885,16 +891,54 @@ pub(crate) fn is_default_conversation_title(title: &str) -> bool {
             .any(|default| default.eq_ignore_ascii_case(trimmed))
 }
 
+/// Remove fenced code blocks (`` ``` `` or `~~~`) before selecting a title line
+/// so prompts starting with code never yield a raw code fragment.
+fn strip_fenced_code_blocks(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Strip quotes and markdown formatting characters from a single-line title
+/// candidate while preserving apostrophes inside contractions.
+fn strip_title_noise(text: &str) -> String {
+    let mut words = Vec::new();
+    for raw_word in text.split_whitespace() {
+        let cleaned: String = raw_word
+            .chars()
+            .filter(|c| !matches!(c, '"' | '`' | '«' | '»' | '*'))
+            .collect();
+        let trimmed = cleaned.trim_matches(['\'', '_', '#']);
+        if !trimmed.is_empty() {
+            words.push(trimmed.to_string());
+        }
+    }
+    words.join(" ")
+}
+
 /// Build a clean fallback title from the first user prompt when LLM title
-/// generation fails or returns unusable output.
+/// generation fails, times out, or returns unusable output.
 #[must_use]
 pub(crate) fn fallback_title_from_prompt(prompt: &str) -> Option<String> {
-    let cleaned = prompt
+    let without_code = strip_fenced_code_blocks(prompt);
+    let first_line = without_code
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or("")
-        .trim_start_matches(['#', '>', '-', '*', '`', '"', '\'']);
+        .trim_start_matches(['#', '>', '-', '*', '`', '"', '\'', '«', '»', '_']);
+    let cleaned = strip_title_noise(first_line);
     let words: Vec<&str> = cleaned.split_whitespace().collect();
     if words.is_empty() {
         return None;
@@ -928,7 +972,7 @@ pub(crate) fn fallback_title_from_prompt(prompt: &str) -> Option<String> {
     let trimmed = out
         .trim()
         .trim_end_matches([',', ';', ':', '.', '-', '/', '!', '?']);
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || is_default_conversation_title(trimmed) {
         return None;
     }
     if truncated {
@@ -939,27 +983,63 @@ pub(crate) fn fallback_title_from_prompt(prompt: &str) -> Option<String> {
 }
 
 /// Sanitize a provider-generated title: single line, no surrounding quotes or
-/// markdown/prefix noise, bounded to [`AUTO_TITLE_MAX_CHARS`].
+/// markdown/prefix noise, capped to [`AUTO_TITLE_MAX_WORDS`] words and
+/// [`AUTO_TITLE_MAX_CHARS`] characters, and never equal to a default title.
 #[must_use]
 pub(crate) fn sanitize_generated_title(raw: &str) -> Option<String> {
-    let first_line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let without_code = strip_fenced_code_blocks(raw);
+    let first_line = without_code
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
     let mut candidate = first_line.trim_start_matches('#').trim();
-    for prefix in ["Title:", "title:", "TITLE:", "Название:", "Заголовок:"] {
-        if let Some(rest) = candidate.strip_prefix(prefix) {
-            candidate = rest.trim();
+    loop {
+        let before = candidate;
+        candidate = candidate
+            .trim_matches(['"', '\'', '`', '«', '»', '*', '_'])
+            .trim();
+        for prefix in [
+            "Title:",
+            "title:",
+            "TITLE:",
+            "Название:",
+            "название:",
+            "Заголовок:",
+            "заголовок:",
+        ] {
+            if let Some(rest) = candidate.strip_prefix(prefix) {
+                candidate = rest.trim();
+            }
+        }
+        if candidate == before {
+            break;
         }
     }
-    let stripped = candidate
-        .trim_matches(['"', '\'', '`', '«', '»', '*', '_'])
-        .trim();
-    let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim_end_matches(['.', ':', ';', ',']).trim();
-    if trimmed.is_empty() {
+    let cleaned = strip_title_noise(candidate);
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    if words.is_empty() {
         return None;
     }
-    let bounded: String = trimmed.chars().take(AUTO_TITLE_MAX_CHARS).collect();
-    let final_title = bounded.trim();
-    if final_title.is_empty() {
+
+    let mut bounded = String::new();
+    for word in words.into_iter().take(AUTO_TITLE_MAX_WORDS) {
+        let next_chars =
+            bounded.chars().count() + usize::from(!bounded.is_empty()) + word.chars().count();
+        if next_chars > AUTO_TITLE_MAX_CHARS {
+            if bounded.is_empty() {
+                let prefix: String = word.chars().take(AUTO_TITLE_MAX_CHARS).collect();
+                bounded.push_str(&prefix);
+            }
+            break;
+        }
+        if !bounded.is_empty() {
+            bounded.push(' ');
+        }
+        bounded.push_str(word);
+    }
+
+    let final_title = bounded.trim().trim_end_matches(['.', ':', ';', ',']).trim();
+    if final_title.is_empty() || is_default_conversation_title(final_title) {
         None
     } else {
         Some(final_title.to_string())
@@ -967,10 +1047,12 @@ pub(crate) fn sanitize_generated_title(raw: &str) -> Option<String> {
 }
 
 fn should_attempt_auto_title(db: &Database, conversation_id: i64) -> Option<String> {
-    let conv = ConversationRepository::new(db)
-        .read(conversation_id)
-        .ok()??;
+    let repo = ConversationRepository::new(db);
+    let conv = repo.read(conversation_id).ok()??;
     if !is_default_conversation_title(&conv.title) {
+        return None;
+    }
+    if repo.is_title_edited_by_user(conversation_id).ok()? {
         return None;
     }
     let user_count = MessageRepository::new(db)
@@ -982,11 +1064,29 @@ fn should_attempt_auto_title(db: &Database, conversation_id: i64) -> Option<Stri
     (user_count <= 1).then_some(conv.title)
 }
 
+fn apply_fallback_auto_title(
+    db: &Database,
+    conversation_id: i64,
+    first_prompt: &str,
+) -> Option<String> {
+    let expected_default = should_attempt_auto_title(db, conversation_id)?;
+    let fallback = fallback_title_from_prompt(first_prompt)?;
+    if is_default_conversation_title(&fallback) {
+        return None;
+    }
+    let updated = ConversationRepository::new(db)
+        .rename_if_title_matches(conversation_id, &expected_default, &fallback)
+        .ok()?;
+    updated.then_some(fallback)
+}
+
 /// Generate a concise title for `conversation_id` via `executor` (with silent
 /// fallback to a cleanly trimmed first prompt) and atomically persist it ONLY
-/// if the conversation still has its default title.
+/// if the conversation still has its default title and has not been manually
+/// renamed (`title_edited_by_user = 0`).
 ///
-/// Never returns an error: any failure degrades silently to fallback or `None`.
+/// Never returns an error and never logs prompt excerpts or generated titles:
+/// any failure degrades silently to fallback or `None`.
 pub(crate) fn generate_and_apply_auto_title(
     db: &Database,
     executor: &dyn AiRequestExecutor,
@@ -996,52 +1096,57 @@ pub(crate) fn generate_and_apply_auto_title(
     model: &str,
 ) -> Option<String> {
     let expected_default = should_attempt_auto_title(db, conversation_id)?;
-    let candidate = if provider == crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME {
-        fallback_title_from_prompt(first_prompt)?
+    let excerpt: String = first_prompt
+        .trim()
+        .chars()
+        .take(AUTO_TITLE_PROMPT_EXCERPT_CHARS)
+        .collect();
+    if excerpt.is_empty() {
+        return None;
+    }
+
+    // ChatGPT OAuth (Responses API) rejects explicit `temperature` and
+    // `max_tokens` overrides in `chatgpt_plan::request_body`.
+    let model_config = if provider == crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME
+    {
+        None
     } else {
-        let excerpt: String = first_prompt
-            .trim()
-            .chars()
-            .take(AUTO_TITLE_PROMPT_EXCERPT_CHARS)
-            .collect();
-        if excerpt.is_empty() {
-            return None;
-        }
-
-        let request = AiRequest {
-            provider: provider.to_string(),
-            model: model.to_string(),
-            messages: std::sync::Arc::new(vec![
-                AiMessage {
-                    role: AiRole::System,
-                    content: AUTO_TITLE_SYSTEM_PROMPT.to_string(),
-                    attachments: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_result: None,
-                },
-                AiMessage {
-                    role: AiRole::User,
-                    content: excerpt,
-                    attachments: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_result: None,
-                },
-            ]),
-            tools: std::sync::Arc::new(Vec::new()),
-            model_config: Some(
-                ModelConfig::new(model)
-                    .with_max_tokens(Some(32))
-                    .with_temperature(Some(0.3)),
-            ),
-            request_timeout: Some(AUTO_TITLE_TIMEOUT),
-        };
-
-        executor
-            .execute(&request)
-            .ok()
-            .and_then(|resp| sanitize_generated_title(&resp.content))
-            .or_else(|| fallback_title_from_prompt(first_prompt))?
+        Some(
+            ModelConfig::new(model)
+                .with_max_tokens(Some(32))
+                .with_temperature(Some(0.3)),
+        )
     };
+
+    let request = AiRequest {
+        provider: provider.to_string(),
+        model: model.to_string(),
+        messages: std::sync::Arc::new(vec![
+            AiMessage {
+                role: AiRole::System,
+                content: AUTO_TITLE_SYSTEM_PROMPT.to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            },
+            AiMessage {
+                role: AiRole::User,
+                content: excerpt,
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            },
+        ]),
+        tools: std::sync::Arc::new(Vec::new()),
+        model_config,
+        request_timeout: Some(AUTO_TITLE_TIMEOUT),
+    };
+
+    let candidate = executor
+        .execute(&request)
+        .ok()
+        .and_then(|resp| sanitize_generated_title(&resp.content))
+        .or_else(|| fallback_title_from_prompt(first_prompt))?;
 
     if is_default_conversation_title(&candidate) {
         return None;
@@ -1053,10 +1158,49 @@ pub(crate) fn generate_and_apply_auto_title(
     updated.then_some(candidate)
 }
 
+/// Run an auto-title work closure under a hard wall-clock watchdog. If the
+/// worker does not finish before `watchdog_timeout`, apply the local fallback
+/// title via CAS (`rename_if_title_matches`) and invoke `on_updated` if applied.
+fn run_auto_title_with_watchdog(
+    db: &Database,
+    conversation_id: i64,
+    first_prompt: &str,
+    watchdog_timeout: std::time::Duration,
+    worker: impl FnOnce() -> Option<String> + Send + 'static,
+    on_updated: impl FnOnce(i64, String),
+) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("nexora-auto-title-worker".into())
+        .spawn(move || {
+            let _ = tx.send(worker());
+        });
+    if spawned.is_err() {
+        if let Some(fallback) = apply_fallback_auto_title(db, conversation_id, first_prompt) {
+            on_updated(conversation_id, fallback);
+        }
+        return;
+    }
+
+    match rx.recv_timeout(watchdog_timeout) {
+        Ok(Some(title)) => on_updated(conversation_id, title),
+        Ok(None) => {}
+        Err(
+            std::sync::mpsc::RecvTimeoutError::Timeout
+            | std::sync::mpsc::RecvTimeoutError::Disconnected,
+        ) => {
+            if let Some(fallback) = apply_fallback_auto_title(db, conversation_id, first_prompt) {
+                on_updated(conversation_id, fallback);
+            }
+        }
+    }
+}
+
 /// Spawn detached background auto-title generation after the first user
 /// message. Returns immediately without blocking the caller; invokes
 /// `on_updated(conversation_id, new_title)` only when the DB title was
-/// atomically updated from its default value.
+/// atomically updated from its default value. Enforces a hard 15s wall-clock
+/// watchdog that falls back to a clean local title if the provider stalls.
 pub(crate) fn spawn_auto_title_generation(
     db: Database,
     conversation_id: i64,
@@ -1071,17 +1215,26 @@ pub(crate) fn spawn_auto_title_generation(
     let _ = std::thread::Builder::new()
         .name("nexora-auto-title".into())
         .spawn(move || {
-            let service = RequestExecutionService::new(&db);
-            if let Some(title) = generate_and_apply_auto_title(
+            let worker_db = db.clone();
+            let worker_prompt = first_prompt.clone();
+            run_auto_title_with_watchdog(
                 &db,
-                &service,
                 conversation_id,
                 &first_prompt,
-                &provider,
-                &model,
-            ) {
-                on_updated(conversation_id, title);
-            }
+                AUTO_TITLE_WATCHDOG_TIMEOUT,
+                move || {
+                    let service = RequestExecutionService::new(&worker_db);
+                    generate_and_apply_auto_title(
+                        &worker_db,
+                        &service,
+                        conversation_id,
+                        &worker_prompt,
+                        &provider,
+                        &model,
+                    )
+                },
+                on_updated,
+            );
         });
 }
 
@@ -1542,7 +1695,8 @@ mod tests {
                      CHECK(status IN ('active', 'archived')),
                  created_at INTEGER NOT NULL DEFAULT 1 CHECK(created_at > 0),
                  updated_at INTEGER NOT NULL DEFAULT 1 CHECK(updated_at >= created_at),
-                  workspace_root TEXT CHECK(workspace_root IS NULL OR length(workspace_root) <= 1024)
+                  workspace_root TEXT CHECK(workspace_root IS NULL OR length(workspace_root) <= 1024),
+                  title_edited_by_user INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE messages (
                  id INTEGER PRIMARY KEY,
@@ -3040,13 +3194,23 @@ mod tests {
     }
 
     #[test]
-    fn chatgpt_subscription_automatic_title_stays_local() {
+    fn chatgpt_subscription_automatic_title_uses_model_with_fallback() {
         let db = test_db();
         let service = ConversationService::new(&db);
         let id = service.create("New Conversation").unwrap();
-        let prompt = "Explain this example";
+        let prompt = "Explain Rust ownership and lifetimes";
         service.persist_user_message(id, prompt).unwrap();
-        let executor = title_stub_ok("Remote Response");
+
+        let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let executor = StubExecutor::succeeding(
+            AiResponse {
+                content: "Rust Ownership And Lifetimes".to_string(),
+                model: "fixture-model".to_string(),
+                tool_calls: Vec::new(),
+                usage: None,
+            },
+            std::rc::Rc::clone(&captured),
+        );
         let updated = generate_and_apply_auto_title(
             &db,
             &executor,
@@ -3055,7 +3219,168 @@ mod tests {
             crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME,
             "fixture-model",
         );
-        assert_eq!(updated, fallback_title_from_prompt(prompt));
+        assert_eq!(updated.as_deref(), Some("Rust Ownership And Lifetimes"));
+        let sent = captured.borrow();
+        let req = sent.as_ref().expect("OAuth request sent to executor");
+        assert!(
+            req.model_config.is_none(),
+            "ChatGPT OAuth title requests must omit temperature/max_tokens"
+        );
+
+        // On provider failure, ChatGPT OAuth degrades silently to local fallback.
+        let fallback_id = service.create("New Conversation").unwrap();
+        service.persist_user_message(fallback_id, prompt).unwrap();
+        let err_executor =
+            title_stub_err(crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME);
+        let fallback = generate_and_apply_auto_title(
+            &db,
+            &err_executor,
+            fallback_id,
+            prompt,
+            crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME,
+            "fixture-model",
+        );
+        assert_eq!(fallback, fallback_title_from_prompt(prompt));
+    }
+
+    #[test]
+    fn sanitize_generated_title_strips_noise_and_enforces_caps() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("\"Rust Borrow Checker\"", Some("Rust Borrow Checker")),
+            ("'Single Quoted Title'", Some("Single Quoted Title")),
+            ("`Backtick Title`", Some("Backtick Title")),
+            ("«Русский заголовок»", Some("Русский заголовок")),
+            ("**Bold Markdown Title**", Some("Bold Markdown Title")),
+            ("_Italic_ **Mixed** Title", Some("Italic Mixed Title")),
+            ("### Title: API Rate Limiting.", Some("API Rate Limiting")),
+            (
+                "Название: Настройка кэширования промптов:",
+                Some("Настройка кэширования промптов"),
+            ),
+            (
+                "First Line Title\nSecond line explanation ignored",
+                Some("First Line Title"),
+            ),
+            (
+                "```markdown\nignored code\n```\nClean After Fence",
+                Some("Clean After Fence"),
+            ),
+            (
+                "One Two Three Four Five Six Seven",
+                Some("One Two Three Four Five"),
+            ),
+            ("🚀 Launch Checklist", Some("🚀 Launch Checklist")),
+            ("New Conversation", None),
+            ("   \n\n  ", None),
+        ];
+
+        for (raw, expected) in cases {
+            let actual = sanitize_generated_title(raw);
+            assert_eq!(actual.as_deref(), *expected, "raw input: {raw:?}");
+            if let Some(title) = &actual {
+                assert!(title.chars().count() <= AUTO_TITLE_MAX_CHARS);
+                assert!(title.split_whitespace().count() <= AUTO_TITLE_MAX_WORDS);
+                assert!(!title.contains('\n'));
+            }
+        }
+    }
+
+    #[test]
+    fn fallback_title_from_prompt_strips_code_fences_and_caps_words_and_chars() {
+        let fenced_prompt = "```rust\nfn main() { println!(\"hi\"); }\n```\nExplain borrow checker lifetimes in Rust today";
+        let title = fallback_title_from_prompt(fenced_prompt).expect("meaningful line after fence");
+        assert_eq!(title, "Explain borrow checker lifetimes in…");
+        assert!(title.chars().count() <= AUTO_TITLE_FALLBACK_MAX_CHARS + 1);
+
+        let only_code = "```python\nprint('hello')\n```";
+        assert_eq!(fallback_title_from_prompt(only_code), None);
+
+        let cyrillic = "Помоги настроить кэширование промптов в Anthropic и OpenAI";
+        let ru = fallback_title_from_prompt(cyrillic).expect("cyrillic fallback");
+        assert_eq!(ru, "Помоги настроить кэширование промптов в…");
+
+        let quoted = "«**Debug** OAuth token refresh»";
+        assert_eq!(
+            fallback_title_from_prompt(quoted).as_deref(),
+            Some("Debug OAuth token refresh")
+        );
+    }
+
+    #[test]
+    fn v21_durable_rename_guard_blocks_overwrite_even_for_default_looking_title() {
+        let db = test_db();
+        let service = ConversationService::new(&db);
+        let id = service.create("New Conversation").unwrap();
+        let repo = ConversationRepository::new(&db);
+        assert!(!repo.is_title_edited_by_user(id).unwrap());
+
+        // User explicitly renames the conversation back to a default-looking title.
+        service.rename(id, "New Conversation").unwrap();
+        assert!(repo.is_title_edited_by_user(id).unwrap());
+
+        service
+            .persist_user_message(id, "Explain SQLite WAL checkpoints")
+            .unwrap();
+
+        let executor = title_stub_ok("SQLite WAL Checkpoints");
+        let updated = generate_and_apply_auto_title(
+            &db,
+            &executor,
+            id,
+            "Explain SQLite WAL checkpoints",
+            "openai",
+            "gpt-5.6-terra",
+        );
+        assert_eq!(updated, None);
+        assert!(
+            !repo
+                .rename_if_title_matches(id, "New Conversation", "Direct CAS Bypass")
+                .unwrap(),
+            "repository CAS must also enforce title_edited_by_user = 0"
+        );
+        assert_eq!(repo.read(id).unwrap().unwrap().title, "New Conversation");
+    }
+
+    #[test]
+    fn watchdog_timeout_applies_fallback_and_emits_without_blocking() {
+        let db = test_db();
+        let service = ConversationService::new(&db);
+        let id = service.create("New Conversation").unwrap();
+        let prompt = "Investigate slow SQLite checkpoint behavior in desktop app";
+        service.persist_user_message(id, prompt).unwrap();
+
+        let emitted = std::sync::Arc::new(std::sync::Mutex::new(None::<(i64, String)>));
+        let emitted_clone = std::sync::Arc::clone(&emitted);
+        let worker_db = db.clone();
+        run_auto_title_with_watchdog(
+            &db,
+            id,
+            prompt,
+            std::time::Duration::from_millis(40),
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                // Even if the slow worker eventually tries to write, CAS sees
+                // the fallback already landed and returns None.
+                let updated = ConversationRepository::new(&worker_db)
+                    .rename_if_title_matches(id, "New Conversation", "Late Worker Title")
+                    .ok()?;
+                updated.then(|| "Late Worker Title".to_string())
+            },
+            move |cid, title| {
+                *emitted_clone.lock().unwrap() = Some((cid, title));
+            },
+        );
+
+        let expected = fallback_title_from_prompt(prompt).unwrap();
+        assert_eq!(*emitted.lock().unwrap(), Some((id, expected.clone())));
+        assert_eq!(
+            ConversationRepository::new(&db)
+                .read(id)
+                .unwrap()
+                .unwrap()
+                .title,
+            expected
+        );
     }
 
     #[test]

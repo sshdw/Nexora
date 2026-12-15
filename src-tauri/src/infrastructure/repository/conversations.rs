@@ -244,11 +244,49 @@ impl ConversationRepository<'_> {
         Ok(rows > 0)
     }
 
+    /// Manually rename an existing conversation by `id` and mark
+    /// `title_edited_by_user = 1` (migration v21) so background auto-title
+    /// generation never overwrites a user-chosen title.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DatabaseError`] if the update fails (for example a `title`
+    /// rejected by the table CHECK constraints).
+    pub(crate) fn rename(&self, id: i64, title: &str) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE conversations SET title = ?2, title_edited_by_user = 1 WHERE id = ?1",
+            params![id, title],
+        )?;
+        Ok(())
+    }
+
+    /// Return whether `title_edited_by_user` is set for `id` (migration v21).
+    ///
+    /// Returns `false` when the conversation does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DatabaseError`] on a failed query or a poisoned connection.
+    pub(crate) fn is_title_edited_by_user(&self, id: i64) -> Result<bool> {
+        let conn = self.read_conn()?;
+        match conn.query_row(
+            "SELECT title_edited_by_user FROM conversations WHERE id = ?1",
+            [id],
+            |row| row.get::<_, i64>(0),
+        ) {
+            Ok(flag) => Ok(flag != 0),
+            Err(SqliteError::QueryReturnedNoRows) => Ok(false),
+            Err(err) => Err(DatabaseError::from(err)),
+        }
+    }
+
     /// Atomically update `title` only when the current persisted title still
-    /// matches `expected_title` (S11-06 default-title guard).
+    /// matches `expected_title` and the user has not manually edited the title
+    /// (S11-06 + migration v21 durable rename guard).
     ///
     /// Returns `true` if the row was updated, `false` if the conversation no
-    /// longer exists or was already renamed.
+    /// longer exists, was already renamed, or has `title_edited_by_user = 1`.
     pub(crate) fn rename_if_title_matches(
         &self,
         id: i64,
@@ -257,7 +295,7 @@ impl ConversationRepository<'_> {
     ) -> Result<bool> {
         let conn = self.conn()?;
         let rows = conn.execute(
-            "UPDATE conversations SET title = ?3 WHERE id = ?1 AND title = ?2",
+            "UPDATE conversations SET title = ?3 WHERE id = ?1 AND title = ?2 AND title_edited_by_user = 0",
             params![id, expected_title, new_title],
         )?;
         Ok(rows > 0)

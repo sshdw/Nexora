@@ -70,16 +70,26 @@ pub(crate) fn conversation_history(
         .map_err(Into::into)
 }
 
-/// Rename a conversation.
+/// Rename a conversation and emit `"conversation-title-updated"` for instant
+/// sidebar/tab symmetry.
 #[tauri::command]
 pub(crate) fn rename_conversation(
+    app: AppHandle,
     id: i64,
     title: String,
     db: State<'_, Database>,
 ) -> Result<(), CommandError> {
     ConversationService::new(db.inner())
         .rename(id, &title)
-        .map_err(Into::into)
+        .map_err(CommandError::from)?;
+    let _ = app.emit(
+        "conversation-title-updated",
+        ConversationTitleUpdatedPayload {
+            conversation_id: id,
+            title,
+        },
+    );
+    Ok(())
 }
 
 /// Archive a conversation.

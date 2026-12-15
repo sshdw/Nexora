@@ -10,13 +10,36 @@
 //! deletes nothing. Failures land in `error` and resolve `false`; the list
 //! load failure empties the list.
 
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import ConversationTabs from "../components/ConversationTabs";
+import SessionsPanel from "../components/SessionsPanel";
+import type { ConversationTitleUpdatedPayload } from "./tauri";
 import { useConversations } from "./useConversations";
 
-const { mockInvoke, failNext, state } = vi.hoisted(() => {
+const { mockInvoke, mockListen, eventListeners, failNext, state } = vi.hoisted(() => {
   const failNext = { command: "" };
+  const eventListeners = new Map<
+    string,
+    Array<(event: { payload: unknown }) => void>
+  >();
+  const mockListen = vi.fn(
+    async (
+      eventName: string,
+      handler: (event: { payload: unknown }) => void
+    ) => {
+      const list = eventListeners.get(eventName) ?? [];
+      list.push(handler);
+      eventListeners.set(eventName, list);
+      return () => {
+        const current = eventListeners.get(eventName);
+        if (!current) return;
+        const idx = current.indexOf(handler);
+        if (idx >= 0) current.splice(idx, 1);
+      };
+    }
+  );
   const state = {
     conversations: [
       {
@@ -70,13 +93,16 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
       }
     }
   );
-  return { mockInvoke, failNext, state };
+  return { mockInvoke, mockListen, eventListeners, failNext, state };
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mockListen }));
 
 beforeEach(() => {
   mockInvoke.mockClear();
+  mockListen.mockClear();
+  eventListeners.clear();
   failNext.command = "";
   state.conversations = state.conversations.slice(0, 2);
 });
@@ -227,5 +253,93 @@ describe("useConversations — permanent delete (native confirm gate)", () => {
       )
     ).toBe(false);
     expect(result.current.error?.kind).toBe("confirmationRequired");
+  });
+});
+
+describe("useConversations — live title updates", () => {
+  it("updates both SessionsPanel and ConversationTabs on conversation-title-updated without flicker", async () => {
+    if (typeof HTMLElement.prototype.scrollIntoView !== "function") {
+      HTMLElement.prototype.scrollIntoView = vi.fn();
+    }
+    function Harness() {
+      const store = useConversations();
+      const tabs = store.conversations
+        .filter((c) => c.status === "active")
+        .map((c) => ({
+          id: c.id,
+          title: c.title,
+          archived: c.status === "archived",
+        }));
+
+      return (
+        <div>
+          <div data-testid="tabs-shell">
+            <ConversationTabs
+              tabs={tabs}
+              activeId={2}
+              splitId={null}
+              onActivate={vi.fn()}
+              onClose={vi.fn()}
+              splitOpen={false}
+              onToggleSplit={vi.fn()}
+            />
+          </div>
+          <div data-testid="sidebar-shell">
+            <SessionsPanel
+              conversations={store.conversations}
+              loading={store.loading}
+              activeId={2}
+              onOpen={vi.fn()}
+              onExport={vi.fn()}
+              onRename={store.rename}
+              onArchive={store.archive}
+              onRestore={store.restore}
+              onDelete={store.remove}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    const { getByTestId } = render(<Harness />);
+    const tabsShell = getByTestId("tabs-shell");
+    const sidebarShell = getByTestId("sidebar-shell");
+
+    await waitFor(() => {
+      expect(within(tabsShell).getByText("second")).toBeTruthy();
+      expect(within(sidebarShell).getByText("second")).toBeTruthy();
+    });
+    await waitFor(() =>
+      expect(eventListeners.get("conversation-title-updated")?.length).toBe(1)
+    );
+
+    const listCallsBefore = mockInvoke.mock.calls.filter(
+      ([command]) => command === "list_conversations"
+    ).length;
+
+    const payload: ConversationTitleUpdatedPayload = {
+      conversation_id: 2,
+      title: "Rust Borrow Checker Lifetimes",
+    };
+    act(() => {
+      for (const listener of eventListeners.get("conversation-title-updated") ?? []) {
+        listener({ payload });
+      }
+    });
+
+    expect(
+      within(tabsShell).getByText("Rust Borrow Checker Lifetimes")
+    ).toBeTruthy();
+    expect(
+      within(sidebarShell).getByText("Rust Borrow Checker Lifetimes")
+    ).toBeTruthy();
+    expect(within(tabsShell).queryByText("second")).toBeNull();
+    expect(within(sidebarShell).queryByText("second")).toBeNull();
+
+    // Patched in place without re-fetching list_conversations (zero loading flicker).
+    const listCallsAfter = mockInvoke.mock.calls.filter(
+      ([command]) => command === "list_conversations"
+    ).length;
+    expect(listCallsAfter).toBe(listCallsBefore);
   });
 });
