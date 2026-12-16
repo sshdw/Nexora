@@ -745,6 +745,8 @@ export function ControlledSyncPlugin({
         el.focus();
       },
       getElement: () => rootElementRef.current,
+      getTextLength: () =>
+        editor.getEditorState().read(() => $getRoot().getTextContent().length),
       getCaretOffset: () => caretOffsetRef.current,
       setCaretOffset: (offset: number) => {
         if (composingRef.current) return;

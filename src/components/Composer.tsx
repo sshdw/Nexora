@@ -458,11 +458,15 @@ export default function Composer({
           : (caret ?? draft.length);
       const pos = Math.max(0, Math.min(rawPos, draft.length));
 
+      let expectedLength = draft.length;
+      let draftChanged = false;
       if (target === "slash") {
         if (draft.trim() === "") {
           onDraftChange("/");
           setCaret(1);
           includedCaret.current = 1;
+          expectedLength = 1;
+          draftChanged = draft !== "/";
         } else if (/^\/[^\s]*$/.test(draft)) {
           setCaret(draft.length);
           includedCaret.current = draft.length;
@@ -478,6 +482,8 @@ export default function Composer({
           onDraftChange(nextDraft);
           setCaret(nextCaret);
           includedCaret.current = nextCaret;
+          expectedLength = nextDraft.length;
+          draftChanged = true;
         } else {
           setCaret(pos);
           includedCaret.current = pos;
@@ -495,14 +501,21 @@ export default function Composer({
         handoffRafRef.current = null;
         handoffGuardRef.current = false;
         editorRef.current?.focus();
-        if (includedCaret.current !== null && !composingRef.current) {
-          const clamped = clampCaretPosition(
-            includedCaret.current,
-            draft.length
-          );
-          editorRef.current?.setCaretOffset(clamped);
+        if (includedCaret.current !== null) {
+          if (composingRef.current) {
+            includedCaret.current = null;
+          } else {
+            const liveLength = editorRef.current?.getTextLength() ?? 0;
+            if (!draftChanged || liveLength === expectedLength) {
+              const clamped = clampCaretPosition(
+                includedCaret.current,
+                liveLength
+              );
+              editorRef.current?.setCaretOffset(clamped);
+              includedCaret.current = null;
+            }
+          }
         }
-        includedCaret.current = null;
       });
     },
     [caret, draft, onDraftChange]
@@ -1515,10 +1528,11 @@ export default function Composer({
               }}
               onCompositionEnd={() => {
                 composingRef.current = false;
+                const liveLength = editorRef.current?.getTextLength() ?? 0;
                 setCaret(
                   clampCaretPosition(
-                    editorRef.current?.getCaretOffset() ?? draft.length,
-                    draft.length
+                    editorRef.current?.getCaretOffset() ?? liveLength,
+                    liveLength
                   )
                 );
               }}

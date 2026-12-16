@@ -2964,4 +2964,150 @@ describe("composer — Stage 14 PR 11 (#37b Lexical inline icon tokens)", () => 
       expect(field).toHaveValue("Inspect  ");
     });
   });
+
+  it("places the caret after + -> Commands and + -> Mentions whether rAF fires before or after draft updates", () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    const cancelRafSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+    const flushRaf = () => {
+      while (rafQueue.length > 0) {
+        const cb = rafQueue.shift()!;
+        act(() => {
+          cb(performance.now());
+        });
+      }
+    };
+
+    try {
+      // 1. rAF fires BEFORE parent commits `draft` for `+ -> Commands` ("" -> "/").
+      let pendingDraft = "";
+      const deferredSlashProps = composerProps({
+        draft: "",
+        onDraftChange: (next) => {
+          pendingDraft = next;
+        },
+      });
+      const slashView = render(
+        <LocaleProvider>
+          <Composer {...deferredSlashProps} />
+        </LocaleProvider>
+      );
+      const slashField = screen.getByRole("textbox", {
+        name: "Message",
+      }) as HTMLTextAreaElement;
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+      expect(pendingDraft).toBe("/");
+      flushRaf();
+      slashView.rerender(
+        <LocaleProvider>
+          <Composer {...deferredSlashProps} draft={pendingDraft} />
+        </LocaleProvider>
+      );
+      expect(slashField).toHaveValue("/");
+      expect(slashField.selectionStart).toBe(1);
+      slashView.unmount();
+
+      // 2. rAF fires BEFORE parent commits `draft` for `+ -> Mentions` ("hello" -> "hello @").
+      pendingDraft = "hello";
+      const deferredMentionProps = composerProps({
+        draft: "hello",
+        onDraftChange: (next) => {
+          pendingDraft = next;
+        },
+      });
+      const mentionView = render(
+        <LocaleProvider>
+          <Composer {...deferredMentionProps} />
+        </LocaleProvider>
+      );
+      const mentionField = screen.getByRole("textbox", {
+        name: "Message",
+      }) as HTMLTextAreaElement;
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Mentions/ }));
+      expect(pendingDraft).toBe("hello @");
+      flushRaf();
+      mentionView.rerender(
+        <LocaleProvider>
+          <Composer {...deferredMentionProps} draft={pendingDraft} />
+        </LocaleProvider>
+      );
+      expect(mentionField).toHaveValue("hello @");
+      expect(mentionField.selectionStart).toBe(7);
+      mentionView.unmount();
+
+      // 3. rAF fires AFTER parent commits `draft` for both `+ -> Commands` and `+ -> Mentions`.
+      const statefulSlash = render(<StatefulComposer overrides={{ draft: "" }} />);
+      const statefulSlashField = screen.getByRole("textbox", {
+        name: "Message",
+      }) as HTMLTextAreaElement;
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Commands/ }));
+      flushRaf();
+      expect(statefulSlashField).toHaveValue("/");
+      expect(statefulSlashField.selectionStart).toBe(1);
+      statefulSlash.unmount();
+
+      const statefulMention = render(
+        <StatefulComposer overrides={{ draft: "hello" }} />
+      );
+      const statefulMentionField = screen.getByRole("textbox", {
+        name: "Message",
+      }) as HTMLTextAreaElement;
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Mentions/ }));
+      flushRaf();
+      expect(statefulMentionField).toHaveValue("hello @");
+      expect(statefulMentionField.selectionStart).toBe(7);
+      statefulMention.unmount();
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
+  });
+
+  it("clamps caret against live Lexical text length on compositionEnd before parent draft re-renders", () => {
+    let pendingDraft = "";
+    const props = composerProps({
+      draft: "",
+      workspace: workspaceStub({ root: "/repos/nexora" }),
+      attachments: [attachmentStub({ file_name: "notes.md" })],
+      onDraftChange: (next) => {
+        pendingDraft = next;
+      },
+    });
+    const view = render(
+      <LocaleProvider>
+        <Composer {...props} />
+      </LocaleProvider>
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "hi @nex", selectionStart: 7 } });
+    expect(pendingDraft).toBe("hi @nex");
+
+    // compositionEnd fires while parent `draft` prop is still "" (stale length 0).
+    fireEvent.compositionEnd(field);
+
+    // Once parent commits `draft`, caret must still be at 7 so `@nex` filters to `@nexora`.
+    view.rerender(
+      <LocaleProvider>
+        <Composer {...props} draft={pendingDraft} />
+      </LocaleProvider>
+    );
+    const listbox = screen.getByRole("listbox", {
+      name: "Available context references",
+    });
+    expect(within(listbox).getByRole("option", { name: /@nexora/ })).toBeInTheDocument();
+    expect(within(listbox).queryByRole("option", { name: /@notes\.md/ })).toBeNull();
+  });
 });

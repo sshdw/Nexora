@@ -30,6 +30,7 @@ export interface TokenCatalog {
 export interface ComposerEditorHandle {
   focus: () => void;
   getElement: () => HTMLElement | null;
+  getTextLength: () => number;
   getCaretOffset: () => number;
   setCaretOffset: (offset: number) => void;
   insertToken: (

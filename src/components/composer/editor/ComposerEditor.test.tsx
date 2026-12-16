@@ -186,6 +186,7 @@ describe("ComposerEditor — Lexical inline icon tokens & editing contracts", ()
     act(() => {
       editorRef.current?.setCaretOffset(10);
     });
+    expect(editorRef.current?.getTextLength()).toBe(14);
     expect(editorRef.current?.getCaretOffset()).toBe(10);
 
     // ArrowLeft steps across the entire `/swarm` token as one atomic unit (10 -> 4).
@@ -202,6 +203,7 @@ describe("ComposerEditor — Lexical inline icon tokens & editing contracts", ()
       expect(container.querySelectorAll(".nex-composer-token")).toHaveLength(0);
       expect(field).toHaveValue("Run  now");
     });
+    expect(editorRef.current?.getTextLength()).toBe(8);
     expect(onDraftChange).toHaveBeenLastCalledWith("Run  now");
 
     // Re-insert a token via handle at offset 4 (before " now") and test forward Delete atomicity.
