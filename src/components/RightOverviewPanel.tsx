@@ -13,6 +13,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 
 import type { AgentRunView } from "../lib/useAgentRun";
 import { useStrings } from "../lib/useLocale";
+import { useReducedMotion } from "../lib/useReducedMotion";
 import IconButton from "./IconButton";
 import Tooltip from "./Tooltip";
 import {
@@ -44,6 +45,7 @@ export type InspectorTab =
 export const INSPECTOR_WIDTH_MIN = 320;
 export const INSPECTOR_WIDTH_DEFAULT = 400;
 export const INSPECTOR_WIDTH_MAX = 560;
+const PANEL_EXIT_MS = 140;
 
 export interface RightOverviewPanelProps {
   open: boolean;
@@ -115,6 +117,8 @@ export default function RightOverviewPanel({
   onOpenFullTasks,
 }: RightOverviewPanelProps) {
   const { t } = useStrings();
+  const reducedMotion = useReducedMotion();
+  const [rendered, setRendered] = useState(open);
   const [resizing, setResizing] = useState(false);
   const [terminalActivated, setTerminalActivated] = useState(false);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -123,6 +127,22 @@ export default function RightOverviewPanel({
     startX: number;
     startWidth: number;
   } | null>(null);
+
+  // Keep mounted through the 140ms exit transition (#69) unless reduced motion
+  // is active, in which case unmount immediately with zero lingering timers.
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      return;
+    }
+    if (!rendered) return;
+    if (reducedMotion) {
+      setRendered(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setRendered(false), PANEL_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered, reducedMotion]);
 
   // Activate the PTY terminal on first visit and keep it alive across tab
   // switches while the overview panel stays open; reset on panel close.
@@ -259,7 +279,7 @@ export default function RightOverviewPanel({
     }
   };
 
-  if (!open) return null;
+  if (!rendered || (!open && reducedMotion)) return null;
 
   const effectiveWidth = clampWidth(width, maxDockedWidth);
   const tabMeta: Record<
@@ -314,6 +334,7 @@ export default function RightOverviewPanel({
       style={overlay ? undefined : { width: `${effectiveWidth}px` }}
       aria-label={t("inspector.regionAria")}
       data-mode={overlay ? "overlay" : "docked"}
+      data-state={open ? "open" : "closed"}
     >
       {!overlay && (
         <button

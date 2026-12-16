@@ -55,6 +55,7 @@ import {
   Info,
   ListChecks,
   MagnifyingGlass,
+  Minus,
   Paperclip,
   PencilSimple,
   Plus,
@@ -129,6 +130,8 @@ export const ArrowUpIcon = uiIcon(ArrowUp, "ArrowUpIcon");
 export const ArrowDownIcon = uiIcon(ArrowDown, "ArrowDownIcon");
 export const PaperclipIcon = uiIcon(Paperclip, "PaperclipIcon");
 export const CloseIcon = uiIcon(X, "CloseIcon");
+export const MinusIcon = uiIcon(Minus, "MinusIcon");
+export const SquareIcon = uiIcon(Square, "SquareIcon");
 export const SettingsIcon = uiIcon(GearSix, "SettingsIcon");
 export const ActivityIcon = uiIcon(PhosphorActivity, "ActivityIcon");
 export const TerminalIcon = uiIcon(Terminal, "TerminalIcon");

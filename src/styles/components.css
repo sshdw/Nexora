@@ -478,7 +478,6 @@
   color: var(--color-on-surface);
   font-size: var(--type-size-body-medium);
   font-family: inherit;
-  outline: none;
   transition:
     border-color var(--nex-sys-motion-duration-fast)
       var(--nex-sys-motion-easing-standard),
@@ -486,9 +485,19 @@
       var(--nex-sys-motion-easing-standard);
 }
 
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  appearance: textfield;
+}
+
 .nex-textarea {
   min-height: 140px;
-  resize: vertical;
+  resize: none;
   line-height: var(--type-line-height-normal);
 }
 
@@ -501,9 +510,6 @@
 .nex-input:focus,
 .nex-select:focus,
 .nex-textarea:focus {
-  /* THEME §1 (mono, #235): the focus signal is the theme ring, not
-     the M3E amber field tint. */
-  border-color: var(--ring);
   background: var(--color-surface-container-high);
 }
 
@@ -537,7 +543,6 @@
 :root[data-theme="light"] .nex-select:focus,
 :root[data-theme="light"] .nex-textarea:focus {
   background: var(--bg-elevated);
-  border-color: var(--ring);
 }
 
 /* ---- Search field: the SHARED shell field — nested tier inside the
@@ -579,7 +584,6 @@
   border: 1px solid var(--color-outline-variant);
   color: var(--color-on-surface);
   font-size: var(--type-size-body-medium);
-  outline: none;
   transition:
     border-color var(--nex-sys-motion-duration-fast)
       var(--nex-sys-motion-easing-standard),
@@ -597,36 +601,7 @@
   border-color: var(--state-hover);
 }
 .nex-search-input:focus {
-  /* Focus deepens to the SAME step hover does, it does not snap the
-     fill back to the nested tier underneath the pointer (an earlier
-     build did, so moving the mouse onto a focused field visibly
-     reversed a full tier). The theme ring is the focus signal
-     (THEME §1, mono — #235 repoints the old amber border here;
-     the 2px ring itself lives on :focus-visible below). */
   background: var(--color-surface-container-high);
-  border-color: var(--ring);
-  outline: none;
-}
-
-/* ---- Text-field focus visibility (accessibility.md §2) ----
-   The global :focus-visible ring (theme.css) loses to the
-   outline:none resets above on specificity, leaving only a
-   sub-3:1 border shift (measured 2.98 dark / 1.65 light). These
-   :focus-visible rules restore the mono theme ring on top of the
-   border-moment (THEME §1: 2px solid white 80% + 2px offset,
-   #235). Tokens only, no new values.
-
-   `.nex-search-input` stays in the group for the same reason its
-   block above survives the sidebar migration: the sidebar's field is
-   `ui/input` now (own ring), the Prompt Library's is still this
-   class, and `outline: none` above means nothing else would show a
-   focus signal there. */
-.nex-input:focus-visible,
-.nex-select:focus-visible,
-.nex-textarea:focus-visible,
-.nex-search-input:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
 }
 
 /* ============================================================
@@ -1695,58 +1670,131 @@
    (pointer: fine) hover gating, and CFS-5 blurred modal scrim.
    ============================================================ */
 
-/* ---- Portal-anchored PopoverContent (ui/popover.tsx) ---- */
-[data-slot="popover-content"] {
-  box-shadow: var(--surface-top-highlight), var(--nex-sys-elevation-level1);
-  opacity: 1;
-  transform: scale(1) translateY(0);
-  transition:
-    opacity var(--motion-duration-popover) var(--ease-out),
-    transform var(--motion-duration-popover) var(--ease-out);
-}
-@starting-style {
-  [data-slot="popover-content"][data-state="open"] {
+/* ---- Portal-anchored PopoverContent (ui/popover.tsx) ----
+   Keyframes (rather than transition + @starting-style) ensure WebView2 always
+   plays the entrance AND Radix Presence detects `animationName !== "none"` so
+   the popover stays mounted through its exit animation (#69). */
+@keyframes nex-popover-in {
+  from {
     opacity: 0;
     transform: scale(var(--motion-scale-popover))
       translateY(var(--motion-travel-popover));
   }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes nex-popover-out {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(var(--motion-scale-modal)) translateY(var(--space-xxxs));
+  }
+}
+
+[data-slot="popover-content"] {
+  box-shadow: var(--surface-top-highlight), var(--nex-sys-elevation-level1);
+  will-change: transform, opacity;
+}
+[data-slot="popover-content"][data-state="open"] {
+  animation: nex-popover-in var(--motion-duration-popover) var(--ease-out) both;
 }
 [data-slot="popover-content"][data-state="closed"] {
-  opacity: 0;
-  transform: scale(var(--motion-scale-modal)) translateY(var(--space-xxxs));
-  transition:
-    opacity var(--nex-sys-motion-popover-exit-duration) var(--ease-out),
-    transform var(--nex-sys-motion-popover-exit-duration) var(--ease-out);
+  animation: nex-popover-out var(--nex-sys-motion-popover-exit-duration)
+    var(--ease-out) both;
+  pointer-events: none;
 }
 [data-slot="popover-content"][data-instant="true"] {
+  animation: none;
   transition-duration: var(--motion-duration-instant);
 }
 
-/* ---- ModalShell backdrop & card (Modal.tsx, CFS-5) ---- */
-.nex-modal-backdrop {
-  background: var(--scrim-backdrop);
-  backdrop-filter: blur(var(--scrim-blur, 4px));
-  opacity: 1;
-  transition: opacity var(--motion-duration-modal) var(--ease-out);
+/* ---- ModalShell backdrop & card (Modal.tsx, CFS-5, #69) ---- */
+@keyframes nex-modal-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
-@starting-style {
-  .nex-modal-backdrop[data-state="open"] {
+
+@keyframes nex-modal-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
     opacity: 0;
   }
 }
+
+@keyframes nex-modal-card-in {
+  from {
+    opacity: 0;
+    transform: scale(var(--motion-scale-modal));
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes nex-modal-card-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes nex-modal-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nex-modal-sheet-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+
+.nex-modal-backdrop {
+  background: var(--scrim-backdrop);
+  backdrop-filter: blur(var(--scrim-blur, 4px));
+}
+.nex-modal-backdrop[data-state="open"] {
+  animation: nex-modal-backdrop-in var(--motion-duration-modal) var(--ease-out)
+    both;
+}
 .nex-modal-backdrop[data-state="closed"] {
-  opacity: 0;
-  transition-duration: var(--nex-sys-motion-panel-exit-duration);
+  animation: nex-modal-backdrop-out var(--nex-sys-motion-panel-exit-duration)
+    var(--ease-out) both;
+  pointer-events: none;
 }
 
 .nex-modal-card {
   transform-origin: center;
   box-shadow: var(--surface-top-highlight), var(--nex-sys-elevation-level2);
-  opacity: 1;
-  transform: scale(1);
-  transition:
-    opacity var(--motion-duration-modal) var(--ease-out),
-    transform var(--motion-duration-modal) var(--ease-out);
+  will-change: transform, opacity;
 }
 .nex-modal-card[data-size="settings"] {
   width: var(--settings-modal-width);
@@ -1754,38 +1802,27 @@
   max-width: none;
   padding: 0;
 }
-@starting-style {
-  .nex-modal-card[data-state="open"] {
-    opacity: 0;
-    transform: scale(var(--motion-scale-modal));
-  }
+.nex-modal-card[data-state="open"] {
+  animation: nex-modal-card-in var(--motion-duration-modal) var(--ease-out) both;
 }
 .nex-modal-card[data-state="closed"] {
-  opacity: 0;
-  transform: scale(0.98);
-  transition-duration: var(--nex-sys-motion-panel-exit-duration);
+  animation: nex-modal-card-out var(--nex-sys-motion-panel-exit-duration)
+    var(--ease-out) both;
+  pointer-events: none;
 }
 
 .nex-modal-sheet {
   box-shadow: var(--nex-sys-elevation-level2);
-  opacity: 1;
-  transform: translateX(0);
-  transition:
-    opacity var(--motion-duration-modal) var(--ease-drawer),
-    transform var(--motion-duration-modal) var(--ease-drawer);
+  will-change: transform, opacity;
 }
-@starting-style {
-  .nex-modal-sheet[data-state="open"] {
-    opacity: 0;
-    transform: translateX(100%);
-  }
+.nex-modal-sheet[data-state="open"] {
+  animation: nex-modal-sheet-in var(--motion-duration-modal) var(--ease-drawer)
+    both;
 }
 .nex-modal-sheet[data-state="closed"] {
-  opacity: 0;
-  transform: translateX(100%);
-  transition:
-    opacity var(--nex-sys-motion-panel-exit-duration) var(--ease-out),
-    transform var(--nex-sys-motion-panel-exit-duration) var(--ease-out);
+  animation: nex-modal-sheet-out var(--nex-sys-motion-panel-exit-duration)
+    var(--ease-out) both;
+  pointer-events: none;
 }
 
 /* ---- Custom Tooltip (Tooltip.tsx, #29) ---- */

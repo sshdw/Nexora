@@ -36,6 +36,7 @@ import ShortcutsDialog from "./components/ShortcutsDialog";
 import { SnackbarProvider } from "./components/SnackbarHost";
 import TaskPanel from "./components/TaskPanel";
 import VersionControlPanel from "./components/VersionControlPanel";
+import WindowChrome from "./components/WindowChrome";
 import { buildCommands, recordUse, type PaletteCommand } from "./lib/commands";
 import {
   COMBO_HELP_F1,
@@ -1515,22 +1516,24 @@ function AppShell() {
           </NavigationProvider>
         )}
         <div className="nex-shell-body">
-          {!showFullOverlays && (
-            <ConversationTabs
-              tabs={tabs.openIds.map(resolveTab)}
-              activeId={tabs.activeId}
-              splitId={tabs.splitId}
-              onActivate={(id) => {
-                tabs.activate(id);
-                router.closeAll();
-              }}
-              onClose={tabs.close}
-              splitOpen={tabs.splitId !== null}
-              onToggleSplit={handleToggleSplit}
-              inspectorOpen={inspectorOpen}
-              onToggleInspector={toggleInspector}
-            />
-          )}
+          <WindowChrome>
+            {!showFullOverlays && (
+              <ConversationTabs
+                tabs={tabs.openIds.map(resolveTab)}
+                activeId={tabs.activeId}
+                splitId={tabs.splitId}
+                onActivate={(id) => {
+                  tabs.activate(id);
+                  router.closeAll();
+                }}
+                onClose={tabs.close}
+                splitOpen={tabs.splitId !== null}
+                onToggleSplit={handleToggleSplit}
+                inspectorOpen={inspectorOpen}
+                onToggleInspector={toggleInspector}
+              />
+            )}
+          </WindowChrome>
           <div className="nex-workspace">
             <div className="nex-main" id="nex-main-content" tabIndex={-1}>
               {showFullOverlays ? (
@@ -1636,21 +1639,23 @@ function AppShell() {
             size="settings"
             hideTitle
           >
-            <SettingsView
-              store={providers}
-              appearance={appearance}
-              locale={locale}
-              onLocaleChange={setLocale}
-              workspaceRoot={workspace.root}
-              workspaceLoading={workspace.loading}
-              spendLimit={spendLimit}
-              autonomy={autonomy}
-              onClose={router.closeSettings}
-              onDataCleared={() => void reload()}
-              initialSection={router.settingsSection}
-              onOpenImport={() => setImportOpen(true)}
-              onExportActive={exportActiveConversation}
-            />
+            {(requestClose) => (
+              <SettingsView
+                store={providers}
+                appearance={appearance}
+                locale={locale}
+                onLocaleChange={setLocale}
+                workspaceRoot={workspace.root}
+                workspaceLoading={workspace.loading}
+                spendLimit={spendLimit}
+                autonomy={autonomy}
+                onClose={requestClose}
+                onDataCleared={() => void reload()}
+                initialSection={router.settingsSection}
+                onOpenImport={() => setImportOpen(true)}
+                onExportActive={exportActiveConversation}
+              />
+            )}
           </ModalShell>
         )}
         {exportTargetId !== null &&

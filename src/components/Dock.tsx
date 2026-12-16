@@ -16,7 +16,7 @@
 //! (`--nex-sys-elevation-level1`, `@starting-style` GPU `translateX` + `opacity`)
 //! while a `52px` rail spacer keeps `.nex-main` steady with zero stage reflow.
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { useStrings } from "../lib/useLocale";
@@ -188,6 +188,13 @@ export function LeftSidebar({
   const asideRef = useRef<HTMLElement>(null);
   const expanded =
     expandedProp !== undefined ? expandedProp : activePanel === "sessions";
+  const [prevExpanded, setPrevExpanded] = useState(expanded);
+  const [hasToggled, setHasToggled] = useState(false);
+  if (prevExpanded !== expanded) {
+    setPrevExpanded(expanded);
+    if (!hasToggled) setHasToggled(true);
+  }
+  const transitionAttr = hasToggled ? "true" : undefined;
   const settingsActive =
     settingsActiveProp !== undefined
       ? settingsActiveProp
@@ -275,6 +282,7 @@ export function LeftSidebar({
         ref={asideRef}
         aria-label={t("dock.aria")}
         data-sidebar-state="collapsed"
+        data-sidebar-transition={transitionAttr}
         className="nex-sidebar nex-dock is-collapsed bg-[var(--bg-surface-1)] pl-[7px] pr-[8px]"
       >
         <div className="flex flex-col items-center gap-[var(--space-1-5)]">
@@ -347,6 +355,7 @@ export function LeftSidebar({
       ref={asideRef}
       aria-label={t("dock.aria")}
       data-sidebar-state={overlay ? "overlay" : "expanded"}
+      data-sidebar-transition={overlay ? undefined : transitionAttr}
       className={cn(
         "nex-sidebar nex-dock is-expanded bg-[var(--bg-surface-1)]",
         overlay && "is-overlay"

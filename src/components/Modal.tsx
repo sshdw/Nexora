@@ -30,10 +30,35 @@ const FOCUSABLE_SELECTOR = [
 
 const MODAL_EXIT_MS = 140;
 
+/**
+ * Mark `element` inert while exempting `[data-nex-window-chrome]` window
+ * controls (minimize/maximize/close) so they remain interactive while a modal
+ * is open. When an ancestor container wraps the controls (e.g.
+ * `.nex-shell-body` or `.nex-window-chrome`), recurse into its children so
+ * sibling subtrees (workspace, tabstrip) are inerted without inerting the
+ * controls themselves.
+ */
+function inertSubtreeExemptingChrome(
+  element: HTMLElement,
+  inerted: HTMLElement[]
+) {
+  if (element.inert || element.hasAttribute("data-nex-window-chrome")) return;
+  if (element.querySelector("[data-nex-window-chrome]")) {
+    for (const child of Array.from(element.children)) {
+      if (child instanceof HTMLElement) {
+        inertSubtreeExemptingChrome(child, inerted);
+      }
+    }
+    return;
+  }
+  element.inert = true;
+  inerted.push(element);
+}
+
 export interface ModalShellProps {
   title: string;
   onClose: () => void;
-  children: ReactNode;
+  children: ReactNode | ((requestClose: () => void) => ReactNode);
   /** When true the dialog cannot be dismissed (operation in flight). */
   busy?: boolean;
   /** Top-anchored variant for launchers (command palette): the card docks
@@ -92,9 +117,8 @@ export default function ModalShell({
       const parent = node.parentElement;
       if (!parent || parent === document.documentElement) break;
       for (const child of Array.from(parent.children)) {
-        if (child !== node && child instanceof HTMLElement && !child.inert) {
-          child.inert = true;
-          inerted.push(child);
+        if (child !== node && child instanceof HTMLElement) {
+          inertSubtreeExemptingChrome(child, inerted);
         }
       }
       node = parent;
@@ -146,6 +170,8 @@ export default function ModalShell({
   };
 
   const state = closing ? "closed" : "open";
+  const renderedChildren =
+    typeof children === "function" ? children(requestClose) : children;
 
   return (
     <>
@@ -157,8 +183,8 @@ export default function ModalShell({
           className={cn(
             "nex-modal-backdrop fixed inset-0 z-[var(--nex-sys-z-dialog)] flex p-4",
             align === "top"
-              ? "items-start justify-center pt-12"
-              : "items-center justify-center"
+              ? "items-start justify-center pt-[calc(var(--chrome-height)+2rem)]"
+              : "items-center justify-center pt-[calc(var(--chrome-height)+1rem)]"
           )}
           role="presentation"
           onClick={busy ? undefined : requestClose}
@@ -186,7 +212,7 @@ export default function ModalShell({
                 {title}
               </h3>
             )}
-            {children}
+            {renderedChildren}
           </div>
         </div>
       ) : (
@@ -205,7 +231,7 @@ export default function ModalShell({
             ref={cardRef}
             data-slot="modal-sheet"
             data-state={state}
-            className="nex-modal-sheet fixed inset-y-0 right-0 h-full w-full max-w-[480px] overflow-y-auto border-l border-border bg-bg-modal p-5 text-foreground outline-none"
+            className="nex-modal-sheet fixed bottom-0 right-0 top-[var(--chrome-height)] w-full max-w-[480px] overflow-y-auto border-l border-border bg-bg-modal p-5 text-foreground outline-none"
             role="dialog"
             aria-modal="true"
             aria-label={title}
@@ -215,7 +241,7 @@ export default function ModalShell({
             <h3 className="mb-3 text-base font-semibold text-foreground">
               {title}
             </h3>
-            {children}
+            {renderedChildren}
           </div>
         </div>
       )}

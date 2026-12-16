@@ -2414,7 +2414,7 @@
   color: var(--foreground);
   font-family: var(--font-sans);
   font-size: var(--type-size-body-small);
-  resize: vertical;
+  resize: none;
 }
 
 .nex-question-textarea:focus-visible,

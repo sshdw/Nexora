@@ -30,7 +30,17 @@ pub fn run() {
         // saves it on exit — no frontend calls, no JS guest bindings. The
         // `window-state:default` capability entry covers the plugin's
         // commands per the AGENTS.md plugin rule.
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED
+                        | tauri_plugin_window_state::StateFlags::VISIBLE
+                        | tauri_plugin_window_state::StateFlags::FULLSCREEN,
+                )
+                .build(),
+        )
         // 02-SECURITY-FRONTEND-IPC.md §4.2.3 / §6.1: the opener plugin is
         // re-added for exactly one sink — `open_external_url` (commands/
         // system.rs), invoked from Rust after its own validation. The webview

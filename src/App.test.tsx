@@ -1153,7 +1153,9 @@ describe("App — Stage5 PR5A shell integration", () => {
 
       // Ctrl+Alt+O closes the inspector.
       fireEvent.keyDown(window, { key: "o", ctrlKey: true, altKey: true });
-      expect(screen.queryByLabelText("Overview panel")).toBeNull();
+      await waitFor(() =>
+        expect(screen.queryByLabelText("Overview panel")).toBeNull()
+      );
       view.unmount();
 
       // 2. Narrow (< 1180px): opening Inspector renders overlay drawer and closes Left overlay.
