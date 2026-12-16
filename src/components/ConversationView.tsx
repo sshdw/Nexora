@@ -29,7 +29,7 @@ import {
 import type { CSSProperties } from "react";
 
 import { autonomyModeForProfile } from "../lib/accessProfileMode";
-import { formatClockTime } from "../lib/format";
+import { formatClockTime, formatRelativeTime } from "../lib/format";
 import {
   agentSetMode,
   cancelAgentRun,
@@ -187,7 +187,7 @@ export default function ConversationView({
   contextRefreshTick = 0,
   isActive = true,
 }: ConversationViewProps) {
-  const { t } = useStrings();
+  const { locale, t } = useStrings();
   const reducedMotion = useReducedMotion();
   const [undo, setUndo] = useState<{ runId: number; turn: number; count: number } | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
@@ -741,12 +741,6 @@ export default function ConversationView({
     },
     [handleAgentApprove]
   );
-  const dispatchAgentCancel = useCallback(
-    (runId: number) => {
-      void handleAgentCancel(runId);
-    },
-    [handleAgentCancel]
-  );
   const dispatchKillSubagent = useCallback(
     (runId: number, subagentId: string) => {
       void killSubagent(runId, subagentId);
@@ -1242,7 +1236,6 @@ export default function ConversationView({
                     hasActiveRun={hasActiveRun}
                     renderApprovalInline={false}
                     onResolveApproval={dispatchAgentApprove}
-                    onCancel={dispatchAgentCancel}
                     onKillSubagent={dispatchKillSubagent}
                     onInspectSubagent={onInspectSubagent}
                     onOpenFile={onOpenFile}
@@ -1430,11 +1423,12 @@ export default function ConversationView({
                         )}
                         <time
                           className="nex-message-time"
+                          title={clockTime}
                           dateTime={new Date(
                             item.message.created_at * 1000
                           ).toISOString()}
                         >
-                          {clockTime}
+                          {formatRelativeTime(item.message.created_at, locale)}
                         </time>
                       </div>
                     </>

@@ -103,7 +103,10 @@ export interface StepGroup {
 }
 
 function groupKey(step: AgentStepView): string | null {
-  if (step.kind !== "tool_call" || step.tool_name === null) return null;
+  // A live command needs its own terminal disclosure even when it repeats
+  // the same command that just finished.
+  if (step.streaming || step.kind !== "tool_call" || step.tool_name === null)
+    return null;
   const target = stepTarget(step);
   // No single target means no identity to repeat: two `execute_command`
   // calls with different commands must not fold into one line.

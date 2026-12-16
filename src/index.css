@@ -172,6 +172,7 @@
     0 18px 48px oklch(0 0 0 / 48%), 0 2px 8px oklch(0 0 0 / 28%);
   --scrim-backdrop: oklch(0.08 0.004 286 / 68%);
   --scrim-blur: 4px;
+  --opacity-quiet: 0.7;
 
   /* Z-index ladder */
   --nex-sys-z-popover: 50;
@@ -215,6 +216,7 @@
   --layout-prose-max: 560px;
   --layout-header-height: 52px;
   --layout-content-max: 680px;
+  --observation-max-height: 240px;
   --inspector-width-default: 400px;
   --settings-modal-width: min(880px, calc(100vw - 48px));
   --settings-modal-height: min(640px, calc(100vh - 64px));
@@ -390,6 +392,7 @@
     0 18px 48px oklch(0 0 0 / 14%), 0 2px 8px oklch(0 0 0 / 8%);
   --scrim-backdrop: oklch(0.12 0.004 264 / 36%);
   --scrim-blur: 4px;
+  --opacity-quiet: 0.7;
 
   /* State layers */
   --state-hover: rgba(0, 0, 0, 0.06);

@@ -10,7 +10,7 @@ import type { AgentStepView } from "../../lib/useAgentRun";
 import { tp } from "../../lib/strings";
 import { useStrings } from "../../lib/useLocale";
 import { ChevronRightIcon } from "../icons";
-import { isProtectedRow, stepTarget } from "./labels";
+import { isFailedStatus, isProtectedRow, stepTarget, verifyWord } from "./labels";
 import type { StepGroup } from "./grouping";
 import { StepLine, StepSection } from "./StepSection";
 
@@ -28,7 +28,6 @@ import { StepLine, StepSection } from "./StepSection";
  *  itself once and stays open until the reader closes it. */
 export const StepGroupSection = memo(function StepGroupSection({
   group,
-  defaultOpen,
   fade,
   live,
   runId,
@@ -40,7 +39,6 @@ export const StepGroupSection = memo(function StepGroupSection({
   revertingKey,
 }: {
   group: StepGroup;
-  defaultOpen: boolean;
   fade: string;
   live: boolean;
   runId: number;
@@ -54,9 +52,17 @@ export const StepGroupSection = memo(function StepGroupSection({
   const { locale, t } = useStrings();
   const head: AgentStepView = group.steps[0];
   const hasFailure = group.steps.some(isProtectedRow);
-  const [open, setOpen] = useState<boolean>(defaultOpen || hasFailure);
+  const [open, setOpen] = useState(hasFailure);
   const n = group.steps.length;
   const target = stepTarget(head);
+  // A failure can arrive after a successful group has already mounted
+  // closed. Represent it in the header without forcing the group open.
+  const failure = group.steps.find(isFailedStatus);
+  const failureWord = failure ? verifyWord(failure.status, live, locale) : null;
+  const disclosureLabel = t(open ? "agent.repeatedHide" : "agent.repeatedShow", {
+    n: tp(locale, "toolCalls", n),
+    target: target?.text ?? "",
+  });
   return (
     <div
       className={fade ? `nex-agent-step ${fade}` : "nex-agent-step"}
@@ -67,13 +73,12 @@ export const StepGroupSection = memo(function StepGroupSection({
         className="nex-agent-step-header nex-agent-step-header-group"
         aria-expanded={open}
         aria-controls={timelineId}
-        aria-label={t(open ? "agent.repeatedHide" : "agent.repeatedShow", {
-          n: tp(locale, "toolCalls", n),
-          target: target?.text ?? "",
-        })}
+        aria-label={
+          failureWord ? `${disclosureLabel}: ${failureWord}` : disclosureLabel
+        }
         onClick={() => setOpen((v) => !v)}
       >
-        <StepLine step={head} live={live} locale={locale} />
+        <StepLine step={failure ?? head} live={live} locale={locale} />
         <span className="nex-agent-step-count nex-tag-mono">
           {t("agent.repeatedCalls", { n })}
         </span>
@@ -81,14 +86,13 @@ export const StepGroupSection = memo(function StepGroupSection({
           <ChevronRightIcon size={16} />
         </span>
       </button>
-      {/* `hidden`, NEVER a conditional mount — the same discipline as the
-          run-level fold above, and for the same reasons: the group's rows
-          stay in the tree so each keeps its own open state across the round
-          trip, and so `aria-controls` points at a region that EXISTS in
-          both states. A disclosure whose `aria-controls` target is absent
-          while collapsed resolves to nothing for a screen reader, which is
-          the relationship the attribute exists to declare. */}
-      <div className="nex-agent-step-group" id={timelineId} hidden={!open}>
+      {/* Preserve each row's disclosure state while the group is folded. */}
+      <div
+        className="nex-agent-step-group nex-agent-details"
+        id={timelineId}
+        hidden={!open}
+        inert={!open}
+      >
         {group.steps.map((step) => {
           const cp = checkpointForStep ? checkpointForStep(step) : null;
           return (

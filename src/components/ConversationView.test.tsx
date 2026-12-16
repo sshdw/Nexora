@@ -36,6 +36,7 @@ import ConversationView from "./ConversationView";
 
 const {
   agentSetModeMock,
+  cancelAgentRunMock,
   startAgentRunMock,
   decideRunPlanMock,
   continueAgentRunMock,
@@ -47,6 +48,7 @@ const {
   compactConversationContextMock,
 } = vi.hoisted(() => ({
   agentSetModeMock: vi.fn(async () => {}),
+  cancelAgentRunMock: vi.fn(async () => {}),
   startAgentRunMock: vi.fn(async () => ({ run_id: 99 })),
   decideRunPlanMock: vi.fn(async () => ({
     plan: {
@@ -92,6 +94,7 @@ const {
 vi.mock("../lib/tauri", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/tauri")>()),
   agentSetMode: agentSetModeMock,
+  cancelAgentRun: cancelAgentRunMock,
   startAgentRun: startAgentRunMock,
   decideRunPlan: decideRunPlanMock,
   continueAgentRun: continueAgentRunMock,
@@ -186,9 +189,8 @@ function workspaceStub(): WorkspaceStore {
   };
 }
 
-/** The pane wired the way App wires it, with the two props a test may vary
- *  (the lifted draft, so a re-render can be provoked without remounting). */
-function pane(draft = "") {
+/** The pane wired the way App wires it, with a lifted test draft. */
+function pane(draft = "", setDraft: (value: string) => void = () => {}) {
   return (
     <LocaleProvider>
       <ConversationView
@@ -201,7 +203,7 @@ function pane(draft = "") {
         autonomy={autonomyStub()}
         onOpenSettings={() => {}}
         draft={draft}
-        setDraft={() => {}}
+        setDraft={setDraft}
         workspace={workspaceStub()}
       />
     </LocaleProvider>
@@ -860,7 +862,36 @@ describe("Stage 12 PR 1: streaming Markdown, smart scroll, and IPC error formatt
 });
 
 describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover actions, Ctrl+F, Scrubber", () => {
+  it("lets users stop from the composer with a clarification draft, without clearing it", async () => {
+    agentRuns = [{
+      run_id: 42,
+      conversation_id: 1,
+      status: "running",
+      model: "gemini-3.6-flash",
+      started_at: 1000,
+      finished_at: null,
+      error: null,
+      steps: [],
+      steps_loaded: true,
+      total_steps: 0,
+      pending_approval: null,
+    }];
+    function PaneWithDraft() {
+      const [draft, setDraft] = useState("Focus on unit tests");
+      return pane(draft, setDraft);
+    }
+    render(<PaneWithDraft />);
+
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send clarification" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Stop agent run" }));
+    await waitFor(() => expect(cancelAgentRunMock).toHaveBeenCalledWith(42));
+    expect(screen.getByLabelText("Message")).toHaveTextContent("Focus on unit tests");
+  });
+
   it("removes You/Assistant/model headers, renders right user bubble + bare left assistant with Copy & Retry", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_700_000_180_000);
     const writeText = vi.fn(async () => {});
     Object.defineProperty(window.navigator, "clipboard", {
       value: { writeText },
@@ -908,6 +939,12 @@ describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover acti
       expect(assistantArticle).toHaveClass("nex-message-assistant");
       expect(assistantArticle.querySelector(".nex-message-bubble")).toBeNull();
 
+      const assistantTime = assistantArticle.querySelector("time");
+      expect(assistantTime).toHaveTextContent("2m");
+      expect(assistantTime).toHaveAttribute("datetime", "2023-11-14T22:14:20.000Z");
+      expect(assistantTime?.getAttribute("title")).toBeTruthy();
+      expect(userArticle.querySelector("time")).not.toHaveTextContent("3m");
+
       // Copy works on user and assistant turns.
       fireEvent.click(
         within(userArticle as HTMLElement).getByRole("button", {
@@ -916,6 +953,15 @@ describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover acti
       );
       await waitFor(() =>
         expect(writeText).toHaveBeenCalledWith("Explain the thread layout")
+      );
+
+      fireEvent.click(
+        within(assistantArticle as HTMLElement).getByRole("button", {
+          name: "Copy message",
+        })
+      );
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith("Here is the layout summary.")
       );
 
       // Retry / Regenerate re-submits the preceding user prompt.
@@ -936,6 +982,7 @@ describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover acti
         )
       );
     } finally {
+      now.mockRestore();
       delete (window.navigator as { clipboard?: unknown }).clipboard;
     }
   });

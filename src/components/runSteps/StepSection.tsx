@@ -2,7 +2,7 @@
 //! line, and the memoized collapsible section (AC-208 split, per the review
 //! §3.1 plan — moved verbatim from `AgentRunSteps.tsx`).
 
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 
 import type { FileCheckpoint } from "../../lib/tauri";
 import type { AgentStepView } from "../../lib/useAgentRun";
@@ -18,6 +18,7 @@ import {
   parseToolArgs,
   ruPlural,
   splitPathTarget,
+  SUBAGENT_TOOLS,
   stepTarget,
   toolVerb,
   verifyWord,
@@ -352,6 +353,39 @@ export const StepSection = memo(function StepSection({
 }) {
   const { locale, t } = useStrings();
   const [open, setOpen] = useState<boolean>(defaultOpen);
+  const [wasDefaultOpen, setWasDefaultOpen] = useState(defaultOpen);
+  // Reset only on the falling edge. A manually closed command must not
+  // reopen when it becomes current again.
+  if (wasDefaultOpen !== defaultOpen) {
+    setWasDefaultOpen(defaultOpen);
+    if (!defaultOpen) setOpen(false);
+  }
+
+  const bodyId = useId();
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [keepBody, setKeepBody] = useState(open);
+  if (open && !keepBody) setKeepBody(true);
+  useLayoutEffect(() => {
+    if (open || !keepBody) return;
+    // Retain the body just for its CSS exit, then remove it again so folded
+    // steps don't accumulate large observation trees. Reduced motion and
+    // older webviews without a transition take the immediate path.
+    const animations = bodyRef.current?.getAnimations?.() ?? [];
+    if (animations.length === 0) {
+      setKeepBody(false);
+      return;
+    }
+    let current = true;
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(
+      () => {
+        if (current) setKeepBody(false);
+      }
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, keepBody]);
+
   // NEX-PERF-003: `observation` is the bounded preview; the full text loads
   // explicitly into `observation_full` (dropped again on collapse), so the
   // render tree stays bounded no matter how long the run is.
@@ -369,6 +403,15 @@ export const StepSection = memo(function StepSection({
     step.kind === "tool_call" && step.tool_name === "ask_user_question";
   const isSpawnSubagent =
     step.kind === "tool_call" && step.tool_name === "spawn_subagent";
+  const hasSubagentSnapshot =
+    (open || keepBody) &&
+    step.kind === "tool_call" &&
+    step.tool_name !== null &&
+    SUBAGENT_TOOLS.has(step.tool_name) &&
+    // Keep a positive classification from the preview: loading can fail or
+    // return the persisted cap (an unfinished JSON value plus a marker).
+    (isSubagentSnapshot(step.observation ?? "", step.observation_truncated) ||
+      (expanded && isSubagentSnapshot(displayObservation, false)));
   // Stable identities (not inline arrows) so the memo above survives a
   // re-render driven by any other row's frame.
   const seq = step.seq;
@@ -395,6 +438,7 @@ export const StepSection = memo(function StepSection({
         type="button"
         className="nex-agent-step-header"
         aria-expanded={open}
+        aria-controls={open || keepBody ? bodyId : undefined}
         onClick={() => setOpen((v) => !v)}
       >
         <StepLine step={step} live={live} locale={locale} />
@@ -405,8 +449,14 @@ export const StepSection = memo(function StepSection({
           <ChevronRightIcon size={16} />
         </span>
       </button>
-      {open && (
-        <div className="nex-agent-step-body">
+      {(open || keepBody) && (
+        <div
+          className="nex-agent-step-body nex-agent-details"
+          id={bodyId}
+          ref={bodyRef}
+          hidden={!open}
+          inert={!open}
+        >
           {isTerminal ? (
             <TerminalView step={{ ...step, observation: displayObservation }} />
           ) : isDiff ? (
@@ -451,10 +501,11 @@ export const StepSection = memo(function StepSection({
               observation={displayObservation}
               answerLabel={t("agent.questionAnswerLabel")}
             />
-          ) : isSpawnSubagent ? (
-            <SpawnSubagentStepView
+          ) : isSpawnSubagent || hasSubagentSnapshot ? (
+            <SubagentStepView
               step={step}
               observation={displayObservation}
+              showReadableObservation={!hasSubagentSnapshot}
             />
           ) : (
             (() => {
@@ -477,9 +528,7 @@ export const StepSection = memo(function StepSection({
                     </dl>
                   )}
                   {displayObservation && (
-                    <pre className="nex-agent-step-observation">
-                      {displayObservation}
-                    </pre>
+                    <StepObservation observation={displayObservation} />
                   )}
                   {step.kind === "model_turn" && !displayObservation && (
                     <span className="nex-agent-step-empty">
@@ -535,12 +584,41 @@ export const StepSection = memo(function StepSection({
   );
 });
 
-function SpawnSubagentStepView({
+function StepObservation({ observation }: { observation: string }) {
+  const { t } = useStrings();
+  return (
+    <pre
+      className="nex-agent-step-observation"
+      role="region"
+      aria-label={t("agent.toolOutput")}
+      tabIndex={0}
+    >
+      {observation}
+    </pre>
+  );
+}
+
+function isSubagentSnapshot(observation: string, truncated: boolean): boolean {
+  const parsed = parseToolArgs(observation);
+  if (parsed && Object.prototype.hasOwnProperty.call(parsed, "subagents"))
+    return true;
+  // list_subagents may serialize either top-level counter before its array
+  // (serde can sort the keys). Match the known prefix, not nested keys or
+  // prose that merely mentions subagents, when the JSON was cut mid-value.
+  return (
+    truncated &&
+    /^\s*\{\s*(?:"(?:active_count|max_concurrency)"\s*:\s*\d+\s*,\s*)*"subagents"\s*:\s*\[/.test(observation)
+  );
+}
+
+function SubagentStepView({
   step,
   observation,
+  showReadableObservation,
 }: {
   step: AgentStepView;
   observation: string;
+  showReadableObservation: boolean;
 }) {
   const { t } = useStrings();
   const [showRaw, setShowRaw] = useState(false);
@@ -554,7 +632,7 @@ function SpawnSubagentStepView({
     <div className="nex-agent-subagent-step">
       <div className="nex-agent-subagent-step-row">
         <span className="nex-agent-subagent-step-note">
-          {t("agent.subagentRawSummary")}
+          {t("agent.subagentToolOutput")}
         </span>
         {hasRawPayload && (
           <Button
@@ -567,9 +645,12 @@ function SpawnSubagentStepView({
           </Button>
         )}
       </div>
-      {trimmedObs.length > 0 && !looksLikeRawJson && !showRaw && (
-        <p className="nex-agent-question-step-status">{trimmedObs}</p>
-      )}
+      {showReadableObservation &&
+        trimmedObs.length > 0 &&
+        !looksLikeRawJson &&
+        !showRaw && (
+          <p className="nex-agent-question-step-status">{trimmedObs}</p>
+        )}
       {showRaw && (
         <>
           {formattedArgs.length > 0 && (
@@ -586,7 +667,7 @@ function SpawnSubagentStepView({
             </dl>
           )}
           {observation && (
-            <pre className="nex-agent-step-observation">{observation}</pre>
+            <StepObservation observation={observation} />
           )}
         </>
       )}
