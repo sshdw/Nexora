@@ -610,9 +610,21 @@ export function ControlledSyncPlugin({
   useEffect(() => {
     if (prevConversationIdRef.current !== conversationId) {
       prevConversationIdRef.current = conversationId;
+      lastTokenIdsSigRef.current = null;
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
     }
   }, [conversationId, editor]);
+
+  // Seed initial token baseline on mount and whenever conversationId/callback
+  // resets so tokens present in `initialConfig.editorState` are tracked before
+  // the first Backspace/Delete.
+  useEffect(() => {
+    if (!onTokensChange) return;
+    const tokens = extractEditorTokens(editor);
+    const sig = tokens.map((token) => token.id).join("\0");
+    lastTokenIdsSigRef.current = sig;
+    onTokensChange(tokens);
+  }, [conversationId, editor, onTokensChange]);
 
   // Synchronize external `draft` prop changes into Lexical without infinite loops.
   useLayoutEffect(() => {

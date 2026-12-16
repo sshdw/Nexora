@@ -3128,4 +3128,92 @@ describe("composer — Stage 14 PR 11 (#37b Lexical inline icon tokens)", () => 
     expect(within(listbox).getByRole("option", { name: /@nexora/ })).toBeInTheDocument();
     expect(within(listbox).queryByRole("option", { name: /@notes\.md/ })).toBeNull();
   });
+
+  it("removes a pre-mounted skill token from explicit on first Backspace and aligns skill preview to start", async () => {
+    const swarmSkill: PromptSkill = {
+      name: "swarm",
+      description: "Multi-agent swarm coordinator",
+      scope: "personal",
+      path: "swarm/SKILL.md",
+      reference: { source_id: "swarm-skill", revision: "rev-1" },
+      sha256: "hash",
+      commit: null,
+      enabled: true,
+      trusted: true,
+      auto_select: false,
+    };
+    vi.mocked(listPromptSkills).mockResolvedValue([swarmSkill]);
+
+    let latestStore: ComposerPromptDraft = {
+      workspaceRoot: "/repo",
+      explicit: [swarmSkill],
+      contexts: [],
+      excluded: [],
+    };
+    const storeUpdateSpy = vi.fn(
+      (edit: (current?: ComposerPromptDraft) => ComposerPromptDraft | undefined) => {
+        const next = edit(latestStore);
+        if (next) latestStore = next;
+      }
+    );
+
+    function PreMountedSkillHarness() {
+      const [draft, setDraft] = useState("/swarm help");
+      const [storeValue, setStoreValue] = useState<ComposerPromptDraft>(latestStore);
+      const promptContext = useComposerContext(1, "/repo", draft, false, {
+        value: storeValue,
+        update: (edit) => {
+          storeUpdateSpy(edit);
+          setStoreValue((current) => edit(current) ?? current);
+        },
+      });
+      // Mount Composer once skills are loaded so `initialConfig.editorState`
+      // hydrates `/swarm` directly as a mounted TokenNode.
+      if (promptContext.skillsLoading) return null;
+      return (
+        <LocaleProvider>
+          <Composer
+            {...composerProps({
+              conversationId: 1,
+              draft,
+              canSend: true,
+              onDraftChange: setDraft,
+              workspace: workspaceStub({ root: "/repo" }),
+              promptContext,
+            })}
+          />
+        </LocaleProvider>
+      );
+    }
+
+    const { container } = render(<PreMountedSkillHarness />);
+    const field = await screen.findByRole("textbox", { name: "Message" });
+
+    // Token is present from initial mount without triggering updateDraft.
+    const token = container.querySelector('[data-token-canonical="/swarm"]') as HTMLElement | null;
+    expect(token).not.toBeNull();
+    expect(storeUpdateSpy).not.toHaveBeenCalled();
+
+    // Skill hover card uses align="start" so it does not clip off the left viewport edge.
+    fireEvent.mouseEnter(token!);
+    const openBubble = document.body.querySelector(
+      '[data-slot="tooltip-bubble"][data-state="open"]'
+    );
+    expect(openBubble).not.toBeNull();
+    expect(openBubble).toHaveAttribute("data-align", "start");
+
+    // First Backspace immediately after the pre-mounted `/swarm` token removes it and drops it from explicit.
+    const bridge = field as HTMLElement & {
+      setSelectionRange: (start: number, end: number) => void;
+    };
+    act(() => {
+      bridge.setSelectionRange(6, 6);
+    });
+    fireEvent.keyDown(field, { key: "Backspace" });
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-token-canonical="/swarm"]')).toBeNull();
+      expect(latestStore.explicit).toHaveLength(0);
+    });
+  });
 });

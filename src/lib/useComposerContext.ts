@@ -71,6 +71,14 @@ export function useComposerContext(
     [store, workspaceRoot]
   );
   const prevTokenIdsRef = useRef<ReadonlySet<string> | null>(null);
+  const tokenScopeRef = useRef({ conversationId, workspaceRoot });
+  if (
+    tokenScopeRef.current.conversationId !== conversationId ||
+    tokenScopeRef.current.workspaceRoot !== workspaceRoot
+  ) {
+    tokenScopeRef.current = { conversationId, workspaceRoot };
+    prevTokenIdsRef.current = null;
+  }
   const currentSelectionRef = useRef({ explicit, contexts });
   currentSelectionRef.current = { explicit, contexts };
   const refreshRevision = useRef(0);
@@ -90,7 +98,6 @@ export function useComposerContext(
   }, [conversationId, workspaceRoot]);
 
   useEffect(() => {
-    prevTokenIdsRef.current = null;
     setSheet(null);
     setDiscovery(null);
     setAutomatic(null);

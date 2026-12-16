@@ -88,6 +88,7 @@ function TokenChipView({
       <Tooltip
         portal
         side="top"
+        align="start"
         delayMs={0}
         label={payload.label}
         content={

@@ -91,7 +91,7 @@ export default function Tooltip({
     if (rect.left < VIEWPORT_PADDING) {
       delta = VIEWPORT_PADDING - rect.left;
     } else if (rect.right > maxRight) {
-      delta = maxRight - rect.right;
+      delta = Math.max(VIEWPORT_PADDING - rect.left, maxRight - rect.right);
     }
     if (Math.abs(delta) >= 0.5) {
       setPosition((prev) =>
