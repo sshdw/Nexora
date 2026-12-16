@@ -790,7 +790,7 @@
 }
 
 .nex-subagents-status-icon.is-completed {
-  color: var(--state-ok);
+  color: var(--muted-foreground);
 }
 
 .nex-subagents-status-icon.is-failed {

@@ -440,7 +440,11 @@ function AgentRunSteps({
   if (isRunning && lineStepCount === 0) {
     lineText = tr(locale, "agent.runStarting");
   } else if (isRunning) {
-    lineText = tr(locale, "agent.workingSteps", { steps: stepPhrase });
+    const latestStep = sorted[sorted.length - 1];
+    lineText = tr(
+      locale,
+      latestStep?.kind === "model_turn" ? "agent.thinking" : "agent.working"
+    );
   } else if (run.status === "completed") {
     lineText = tr(locale, "agent.doneIn", { steps: stepPhrase });
   } else if (lineStepCount === 0) {
@@ -508,16 +512,16 @@ function AgentRunSteps({
             never lazy-load. */}
         {displayTimelineSteps.length === 0 && !(foldable && !run.steps_loaded) ? (
           <span className="nex-agent-run-disclosure is-static" role="status">
-            {isRunning && !parked && (
-              <span
-                className="nex-spinner nex-agent-spinner"
-                aria-hidden="true"
-              />
-            )}
             {isPaused && (
               <span className="nex-agent-paused-dot" aria-hidden="true" />
             )}
-            <span className="nex-agent-run-status">{lineText}</span>
+            <span
+              className={
+                "nex-agent-run-status" + (isRunning && !parked ? " is-live" : "")
+              }
+            >
+              {lineText}
+            </span>
           </span>
         ) : (
           <button
@@ -527,16 +531,15 @@ function AgentRunSteps({
             aria-controls={timelineId}
             onClick={handleLineToggle}
           >
-            {isRunning && !parked && (
-              <span
-                className="nex-spinner nex-agent-spinner"
-                aria-hidden="true"
-              />
-            )}
             {isPaused && (
               <span className="nex-agent-paused-dot" aria-hidden="true" />
             )}
-            <span className="nex-agent-run-status" role="status">
+            <span
+              className={
+                "nex-agent-run-status" + (isRunning && !parked ? " is-live" : "")
+              }
+              role="status"
+            >
               {lineText}
             </span>
             <span className="nex-agent-disclosure-chevron" aria-hidden="true">

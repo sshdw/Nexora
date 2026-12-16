@@ -538,6 +538,8 @@ export const en = {
   "agent.summaryNoChanges": "No changes needed",
   "agent.summaryNothing": "Nothing ran",
   "agent.cancelledNote": "nothing ran after the cancel",
+  "agent.working": "Working…",
+  "agent.thinking": "Thinking…",
   "agent.workingSteps": "Working… · {steps}",
   "agent.doneIn": "Done in {steps}",
   "agent.durationSeconds": "{n}s",

@@ -494,6 +494,8 @@ export const ru: Record<StringKey, string> = {
   "agent.summaryNoChanges": "Изменения не нужны",
   "agent.summaryNothing": "Ничего не выполнялось",
   "agent.cancelledNote": "после отмены ничего не выполнялось",
+  "agent.working": "Работаю…",
+  "agent.thinking": "Думаю…",
   "agent.workingSteps": "Работаю… · {steps}",
   "agent.doneIn": "Готово за {steps}",
   "agent.durationSeconds": "{n} с",

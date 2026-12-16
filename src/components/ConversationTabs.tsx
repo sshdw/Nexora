@@ -13,7 +13,7 @@ import { useStrings } from "../lib/useLocale";
 import Button from "./Button";
 import IconButton from "./IconButton";
 import Tooltip from "./Tooltip";
-import { Spinner } from "./ui/spinner";
+import { MatrixLoader } from "./MatrixLoader";
 import { CloseIcon, InspectorIcon } from "./icons";
 
 export interface TabEntry {
@@ -150,7 +150,7 @@ export default function ConversationTabs({
                 onKeyDown={(event) => handleTabKeyDown(event, index)}
               >
                 {status === "running" ? (
-                  <Spinner
+                  <MatrixLoader
                     className="nex-tab-status-spinner"
                     aria-hidden="true"
                   />

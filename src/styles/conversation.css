@@ -1227,8 +1227,26 @@
   font-weight: var(--type-weight-medium);
   overflow-wrap: anywhere;
 }
-.nex-agent-run-state-completed .nex-agent-run-status {
-  color: var(--state-ok);
+.nex-agent-run-status.is-live {
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--foreground) 40%,
+    var(--muted-foreground) 80%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: nex-text-shimmer var(--motion-loop-skeleton) linear infinite;
+}
+@keyframes nex-text-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
 }
 .nex-agent-run-state-paused .nex-agent-run-status,
 .nex-agent-run-parked .nex-agent-run-status {
@@ -2667,6 +2685,12 @@
   .nex-thinking-block.is-streaming .nex-thinking-label {
     animation: none;
     opacity: 1;
+  }
+
+  .nex-agent-run-status.is-live {
+    animation: none;
+    background: none;
+    color: var(--foreground);
   }
 }
 /* Attachment metadata stays readable without moving message content. */

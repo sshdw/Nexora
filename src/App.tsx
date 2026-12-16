@@ -626,7 +626,7 @@ function AppShell() {
     }
   }, [narrowViewport]);
 
-  const liveStatuses = useLiveSessionStatuses(tabs.activeId);
+  const liveStatuses = useLiveSessionStatuses(tabs.activeId, tabs.openIds);
   const dockAttentionCount = useMemo(
     () =>
       Object.values(liveStatuses).filter((status) => status === "approval")
