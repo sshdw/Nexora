@@ -826,11 +826,13 @@
    `.nex-composer-input` rule here would restyle that panel too.
    The composer can only be inside its own shell. */
 .nex-composer-shell .nex-composer-input {
+  position: relative;
   display: block;
   width: 100%;
   resize: none;
   min-height: 32px;
   max-height: 180px;
+  overflow-y: auto;
   padding-block: 4px 4px;
   padding-inline: 0;
   border: none;
@@ -840,6 +842,8 @@
   font-family: inherit;
   font-size: var(--type-size-body-medium);
   line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
   outline: none;
 }
 
@@ -847,8 +851,29 @@
   color: var(--muted-foreground);
 }
 
-.nex-composer-shell .nex-composer-input:disabled {
+.nex-composer-shell .nex-composer-input[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
+  color: var(--muted-foreground);
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nex-composer-shell .nex-composer-paragraph {
+  margin: 0;
+  min-height: 1.5em;
+}
+
+.nex-composer-shell .nex-composer-input:disabled,
+.nex-composer-shell .nex-composer-input[aria-disabled="true"] {
   opacity: 0.5;
+  cursor: default;
 }
 
 /* The composer owns its focus moment on the container (the
@@ -859,6 +884,70 @@
    Control commit box and the rename field keep theirs. */
 .nex-composer-shell .nex-composer-input:focus-visible {
   outline: none;
+}
+
+/* ---- Inline skill & @mention tokens (Stage 14 PR 11 `#37b`) -----------
+   Monochrome icon + label inline on the prompt text baseline. */
+.nex-composer-token-host {
+  display: inline;
+  vertical-align: baseline;
+}
+
+.nex-composer-token {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  max-width: 100%;
+  padding: 0 var(--space-1-5);
+  margin-inline: 1px;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface-2);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: var(--type-size-body-small);
+  font-weight: var(--type-weight-medium);
+  line-height: 1.35;
+  vertical-align: baseline;
+  user-select: none;
+  cursor: default;
+  transition:
+    background-color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard),
+    border-color var(--nex-sys-motion-duration-hover)
+      var(--nex-sys-motion-easing-standard);
+}
+
+.nex-composer-token:hover {
+  background: var(--accent);
+  border-color: var(--border);
+}
+
+.nex-composer-token.is-selected {
+  background: var(--accent);
+  border-color: var(--ring);
+}
+
+.nex-composer-token-icon-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.nex-composer-token-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.nex-composer-token-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
 }
 
 /* The teaching line: a quiet row under the editable line, in flow.

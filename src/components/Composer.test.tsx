@@ -561,14 +561,18 @@ describe("composer — send flow", () => {
       sending: true,
       agentBusy: false,
     });
-    expect(screen.getByLabelText("Message")).toBeDisabled();
+    const sendingField = screen.getByLabelText("Message");
+    expect(sendingField).toHaveAttribute("aria-disabled", "true");
+    expect(sendingField).toHaveAttribute("contenteditable", "false");
 
     rerender(
       <LocaleProvider>
         <Composer {...props} sending={false} agentBusy />
       </LocaleProvider>
     );
-    expect(screen.getByLabelText("Message")).toBeDisabled();
+    const busyField = screen.getByLabelText("Message");
+    expect(busyField).toHaveAttribute("aria-disabled", "true");
+    expect(busyField).toHaveAttribute("contenteditable", "false");
   });
 
   it("marks the send button busy without changing its send name", () => {
@@ -1357,9 +1361,11 @@ describe("composer — the field the user types in (Phase C round 2)", () => {
       const { unmount, props } = renderComposer({ agentMode });
       const field = screen.getByLabelText("Message");
 
-      // The element itself: a real textarea, editable, focusable, named.
-      expect(field.tagName).toBe("TEXTAREA");
-      expect(field).toBeEnabled();
+      // The element itself: Lexical contenteditable textbox, editable, focusable, named.
+      expect(field).toHaveAttribute("role", "textbox");
+      expect(field).toHaveAttribute("data-composer-input", "true");
+      expect(field).toHaveAttribute("contenteditable", "true");
+      expect(field).not.toHaveAttribute("aria-disabled", "true");
       expect(field).toHaveAttribute(
         "placeholder",
         "Ask anything, or describe a task"
@@ -2896,5 +2902,66 @@ describe("composer — Stage 14 PR 5 (#37a compact + menu, #45 quiet Plan/tokens
     fireEvent.compositionEnd(field);
     fireEvent.click(field);
     expect(setRange).toHaveBeenLastCalledWith(0, 0);
+  });
+});
+
+describe("composer — Stage 14 PR 11 (#37b Lexical inline icon tokens)", () => {
+  it("renders inline /skill and @file tokens inside the prompt and preserves canonical text round-trip", () => {
+    const draft = "Build calculator /swarm using @src/App.tsx and @file";
+    const { container } = render(
+      <StatefulComposer overrides={{ draft, canSend: true }} />
+    );
+
+    const field = screen.getByRole("textbox", { name: "Message" });
+    expect(field).toHaveAttribute("data-composer-input", "true");
+    expect(field).toHaveValue(draft);
+
+    const tokens = container.querySelectorAll(".nex-composer-token");
+    expect(tokens).toHaveLength(3);
+    expect(tokens[0]).toHaveAttribute("data-composer-token", "skill");
+    expect(tokens[0]?.querySelector("svg")).not.toBeNull();
+    expect(tokens[0]).toHaveTextContent("/swarm");
+    expect(tokens[1]).toHaveAttribute("data-composer-token", "mention");
+    expect(tokens[1]?.querySelector("svg")).not.toBeNull();
+    expect(tokens[1]).toHaveTextContent("@src/App.tsx");
+    expect(tokens[2]).toHaveAttribute("data-composer-token", "context");
+    expect(tokens[2]?.querySelector("svg")).not.toBeNull();
+    expect(tokens[2]).toHaveTextContent("@file");
+  });
+
+  it("inserts an inline atomic mention token from the @ menu and removes it cleanly with Backspace", async () => {
+    const { container } = render(
+      <StatefulComposer
+        overrides={{
+          draft: "Inspect ",
+          workspace: workspaceStub({ root: "/repos/nexora" }),
+        }}
+      />
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Mentions/ }));
+    const listbox = screen.getByRole("listbox", {
+      name: "Available context references",
+    });
+    fireEvent.click(within(listbox).getByRole("option", { name: /@nexora/ }));
+
+    expect(field).toHaveValue("Inspect @nexora ");
+    const token = container.querySelector('[data-token-canonical="@nexora"]');
+    expect(token).not.toBeNull();
+    expect(token?.querySelector("svg")).not.toBeNull();
+
+    // Remove the trailing space, then Backspace deletes the entire `@nexora` token atomically.
+    const bridge = field as HTMLElement & {
+      setSelectionRange: (start: number, end: number) => void;
+    };
+    act(() => {
+      bridge.setSelectionRange(15, 15);
+    });
+    fireEvent.keyDown(field, { key: "Backspace" });
+    await waitFor(() => {
+      expect(container.querySelector('[data-token-canonical="@nexora"]')).toBeNull();
+      expect(field).toHaveValue("Inspect  ");
+    });
   });
 });

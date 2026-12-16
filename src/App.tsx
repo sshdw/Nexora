@@ -746,9 +746,13 @@ function AppShell() {
   const focusComposer = useCallback(() => {
     router.closeAll();
     window.setTimeout(() => {
-      document
-        .querySelector<HTMLTextAreaElement>(".nex-composer-input")
-        ?.focus();
+      const target =
+        document.querySelector<HTMLElement>(
+          '[data-composer-input="true"][data-composer-active="true"]'
+        ) ??
+        document.querySelector<HTMLElement>('[data-composer-input="true"]') ??
+        document.querySelector<HTMLElement>(".nex-composer-input");
+      target?.focus();
     }, 0);
   }, [router]);
 
