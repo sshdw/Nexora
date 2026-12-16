@@ -663,11 +663,13 @@ describe("App — Stage5 PR5A shell integration", () => {
     fireEvent.keyDown(window, { key: "PageDown", ctrlKey: true });
     const returnedField = screen.getByRole("textbox", { name: "Message" });
     expect(returnedField).toHaveValue("/review");
-    expect(returnedField).toBeDisabled();
+    expect(returnedField).toHaveAttribute("aria-disabled", "true");
+    expect(returnedField).toHaveAttribute("contenteditable", "false");
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
     expect(mockInvoke.mock.calls.filter(([command]) => command === "send_message")).toHaveLength(1);
     await act(async () => { accept(); });
-    expect(returnedField).toBeEnabled();
+    expect(returnedField).not.toHaveAttribute("aria-disabled", "true");
+    expect(returnedField).toHaveAttribute("contenteditable", "true");
     expect(returnedField).toHaveValue("");
   });
 

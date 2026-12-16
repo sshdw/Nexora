@@ -291,8 +291,9 @@ describe("pane default mode (R4-02 / Stage 13 #10)", () => {
     const { rerender } = render(pane(""));
 
     const field = screen.getByLabelText("Message");
-    expect(field.tagName).toBe("TEXTAREA");
-    expect(field).toBeEnabled();
+    expect(field).toHaveAttribute("role", "textbox");
+    expect(field).toHaveAttribute("data-composer-input", "true");
+    expect(field).toHaveAttribute("contenteditable", "true");
     expect(field).toHaveAttribute(
       "placeholder",
       "Ask anything, or describe a task"

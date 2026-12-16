@@ -1,6 +1,12 @@
 import type { ContextSelector, PromptContextView } from "../lib/tauri";
 import type { ContextDraftToken, ComposerContextState } from "../lib/useComposerContext";
 import ComposerPromptSheet from "./ComposerPromptSheet";
+import {
+  ComposerEditor,
+  type ComposerEditorHandle,
+  type TokenCatalog,
+  type TokenIconName,
+} from "./composer/editor";
 /* ============================================================
    COMPOSER — the conversation's single dominant control (#220)
 
@@ -327,7 +333,7 @@ export default function Composer({
   const { t } = useStrings();
   const busy = sending || agentBusy;
   const live = liveRunId !== null;
-  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<ComposerEditorHandle>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const autoFocusedRef = useRef(false);
   const [localPlanMode, setLocalPlanMode] = useState(false);
@@ -362,16 +368,6 @@ export default function Composer({
     hasLiveDraft && Boolean(onClarifyNow) && !liveTextOnlyBlocked;
   const showStop = live && !canLiveSteer;
   const canAttach = !busy && !attachmentsBusy && !live;
-
-  // Auto-grow the compact 1-line textarea cleanly up to 180px.
-  useEffect(() => {
-    const el = fieldRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    if (el.scrollHeight > 0) {
-      el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-    }
-  }, [draft]);
 
   // Cancel any pending handoff animation frame on unmount.
   useEffect(() => {
@@ -455,18 +451,22 @@ export default function Composer({
       handoffTargetRef.current = target;
       handoffGuardRef.current = true;
       setPlusOpen(false);
-      const field = fieldRef.current;
+      const fieldEl = editorRef.current?.getElement() ?? null;
       const rawPos =
-        field && document.activeElement === field
-          ? field.selectionStart
+        fieldEl && document.activeElement === fieldEl
+          ? (editorRef.current?.getCaretOffset() ?? draft.length)
           : (caret ?? draft.length);
       const pos = Math.max(0, Math.min(rawPos, draft.length));
 
+      let expectedLength = draft.length;
+      let draftChanged = false;
       if (target === "slash") {
         if (draft.trim() === "") {
           onDraftChange("/");
           setCaret(1);
           includedCaret.current = 1;
+          expectedLength = 1;
+          draftChanged = draft !== "/";
         } else if (/^\/[^\s]*$/.test(draft)) {
           setCaret(draft.length);
           includedCaret.current = draft.length;
@@ -482,6 +482,8 @@ export default function Composer({
           onDraftChange(nextDraft);
           setCaret(nextCaret);
           includedCaret.current = nextCaret;
+          expectedLength = nextDraft.length;
+          draftChanged = true;
         } else {
           setCaret(pos);
           includedCaret.current = pos;
@@ -491,23 +493,29 @@ export default function Composer({
         setMentionOpen(true);
       }
 
-      field?.focus();
+      editorRef.current?.focus();
       if (handoffRafRef.current !== null) {
         cancelAnimationFrame(handoffRafRef.current);
       }
       handoffRafRef.current = requestAnimationFrame(() => {
         handoffRafRef.current = null;
         handoffGuardRef.current = false;
-        const el = fieldRef.current;
-        el?.focus();
-        if (el && includedCaret.current !== null && !composingRef.current) {
-          const clamped = clampCaretPosition(
-            includedCaret.current,
-            el.value.length
-          );
-          el.setSelectionRange(clamped, clamped);
+        editorRef.current?.focus();
+        if (includedCaret.current !== null) {
+          if (composingRef.current) {
+            includedCaret.current = null;
+          } else {
+            const liveLength = editorRef.current?.getTextLength() ?? 0;
+            if (!draftChanged || liveLength === expectedLength) {
+              const clamped = clampCaretPosition(
+                includedCaret.current,
+                liveLength
+              );
+              editorRef.current?.setCaretOffset(clamped);
+              includedCaret.current = null;
+            }
+          }
         }
-        includedCaret.current = null;
       });
     },
     [caret, draft, onDraftChange]
@@ -543,7 +551,7 @@ export default function Composer({
 
   const setPromptSheet = promptContext?.setSheet;
   const openContext = useCallback((selector: ContextSelector["kind"], token?: ContextDraftToken) => {
-    fieldRef.current?.focus();
+    editorRef.current?.focus();
     setPromptSheet?.({ kind: "context", selector, token });
   }, [setPromptSheet]);
 
@@ -791,6 +799,34 @@ export default function Composer({
     );
   }, [attachments, live, mentionQuery, mentionToken, openContext, promptContext, t, workspace]);
 
+  const tokenCatalog = useMemo<TokenCatalog>(() => {
+    const baseName = (fullPath: string): string => {
+      const normalized = fullPath.replace(/\\/g, "/").replace(/\/+$/, "");
+      const idx = normalized.lastIndexOf("/");
+      return idx >= 0 ? normalized.slice(idx + 1) || normalized : normalized;
+    };
+    const skillNames = new Set<string>();
+    for (const skill of promptContext?.skills ?? []) {
+      skillNames.add(skill.name.toLowerCase());
+    }
+    const mentionIcons = new Map<string, TokenIconName>([
+      ["@file", "file"],
+      ["@folder", "folder"],
+      ["@diff", "diff"],
+      ["@symbol", "symbol"],
+    ]);
+    if (workspace.root) {
+      mentionIcons.set(`@${baseName(workspace.root).toLowerCase()}`, "workspace");
+    }
+    for (const recent of workspace.recent) {
+      mentionIcons.set(`@${baseName(recent).toLowerCase()}`, "workspace");
+    }
+    for (const att of attachments) {
+      mentionIcons.set(`@${att.file_name.toLowerCase()}`, "attachment");
+    }
+    return { skillNames, mentionIcons };
+  }, [attachments, promptContext?.skills, workspace.recent, workspace.root]);
+
   const runSlashItem = useCallback(
     (item: (typeof slashItems)[number]) => {
       if (item.disabled) return;
@@ -800,7 +836,7 @@ export default function Composer({
       }
       item.run();
       setSlashOpen(false);
-      fieldRef.current?.focus();
+      editorRef.current?.focus();
     },
     [draft, onDraftChange]
   );
@@ -813,19 +849,41 @@ export default function Composer({
         return;
       }
       if (!item.token) return;
-      const replacement = `${item.token} `;
-      let next: string;
-      if (mentionToken) {
-        const tail = draft.slice(mentionToken.end);
-        next = draft.slice(0, mentionToken.start) + (tail ? item.token : replacement) + tail;
-      } else if (draft.length === 0 || /\s$/.test(draft)) {
-        next = draft + replacement;
+      const icon: TokenIconName =
+        item.kind === "attachment" ? "attachment" : "workspace";
+      const editor = editorRef.current;
+      if (editor) {
+        editor.insertToken(
+          {
+            kind: "mention",
+            id: item.id,
+            label: item.token,
+            canonical: item.token,
+            icon,
+          },
+          mentionToken
+            ? { start: mentionToken.start, end: mentionToken.end }
+            : undefined,
+          true
+        );
       } else {
-        next = `${draft} ${replacement}`;
+        const replacement = `${item.token} `;
+        let next: string;
+        if (mentionToken) {
+          const tail = draft.slice(mentionToken.end);
+          next =
+            draft.slice(0, mentionToken.start) +
+            (tail ? item.token : replacement) +
+            tail;
+        } else if (draft.length === 0 || /\s$/.test(draft)) {
+          next = draft + replacement;
+        } else {
+          next = `${draft} ${replacement}`;
+        }
+        onDraftChange(next);
       }
-      onDraftChange(next);
       setMentionOpen(false);
-      fieldRef.current?.focus();
+      editorRef.current?.focus();
     },
     [draft, mentionToken, onDraftChange]
   );
@@ -863,28 +921,23 @@ export default function Composer({
     if (!autoFocusField || autoFocusedRef.current) return;
     if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null)
       return;
+    const fieldEl = editorRef.current?.getElement() ?? null;
     const active = document.activeElement;
     if (
       active !== null &&
       active !== document.body &&
-      active !== fieldRef.current
+      active !== fieldEl
     )
       return;
-    fieldRef.current?.focus();
+    editorRef.current?.focus();
     autoFocusedRef.current = true;
   }, [autoFocusField]);
 
   const sheet = promptContext?.sheet;
   useEffect(() => {
     if (sheet || includedCaret.current === null || composingRef.current) return;
-    const el = fieldRef.current;
-    if (el) {
-      const clamped = clampCaretPosition(
-        includedCaret.current,
-        el.value.length
-      );
-      el.setSelectionRange(clamped, clamped);
-    }
+    const clamped = clampCaretPosition(includedCaret.current, draft.length);
+    editorRef.current?.setCaretOffset(clamped);
     includedCaret.current = null;
   }, [draft, sheet]);
 
@@ -941,7 +994,7 @@ export default function Composer({
         run: () => {
           togglePlanMode();
           setPlusOpen(false);
-          fieldRef.current?.focus();
+          editorRef.current?.focus();
         },
       });
     }
@@ -1002,7 +1055,7 @@ export default function Composer({
       }
       if (matchingSkills.length > 1) {
         setSlashOpen(true);
-        fieldRef.current?.focus();
+        editorRef.current?.focus();
         return true;
       }
       if (slashCommand && promptContext?.skillsLoading) {
@@ -1023,7 +1076,7 @@ export default function Composer({
     }
     if (!runExactSlash()) onSubmit();
   };
-  const fieldFocus = () => fieldRef.current?.focus();
+  const fieldFocus = () => editorRef.current?.focus();
   useEffect(() => {
     if (!isActive || conversationId === null || !promptContext) return;
     const onOpenSkills = () => {
@@ -1134,19 +1187,21 @@ export default function Composer({
               className="nex-composer-trigger-menu"
               onOpenAutoFocus={(event) => event.preventDefault()}
               onFocusOutside={(event) => {
+                const fieldEl = editorRef.current?.getElement() ?? null;
                 if (
                   handoffGuardRef.current ||
-                  event.target === fieldRef.current ||
-                  fieldRef.current?.contains(event.target as Node)
+                  event.target === fieldEl ||
+                  fieldEl?.contains(event.target as Node)
                 ) {
                   event.preventDefault();
                 }
               }}
               onInteractOutside={(event) => {
+                const fieldEl = editorRef.current?.getElement() ?? null;
                 if (
                   handoffGuardRef.current ||
-                  event.target === fieldRef.current ||
-                  fieldRef.current?.contains(event.target as Node)
+                  event.target === fieldEl ||
+                  fieldEl?.contains(event.target as Node)
                 ) {
                   event.preventDefault();
                 }
@@ -1226,19 +1281,21 @@ export default function Composer({
               className="nex-composer-trigger-menu"
               onOpenAutoFocus={(event) => event.preventDefault()}
               onFocusOutside={(event) => {
+                const fieldEl = editorRef.current?.getElement() ?? null;
                 if (
                   handoffGuardRef.current ||
-                  event.target === fieldRef.current ||
-                  fieldRef.current?.contains(event.target as Node)
+                  event.target === fieldEl ||
+                  fieldEl?.contains(event.target as Node)
                 ) {
                   event.preventDefault();
                 }
               }}
               onInteractOutside={(event) => {
+                const fieldEl = editorRef.current?.getElement() ?? null;
                 if (
                   handoffGuardRef.current ||
-                  event.target === fieldRef.current ||
-                  fieldRef.current?.contains(event.target as Node)
+                  event.target === fieldEl ||
+                  fieldEl?.contains(event.target as Node)
                 ) {
                   event.preventDefault();
                 }
@@ -1437,99 +1494,60 @@ export default function Composer({
           )}
 
           <div className="nex-composer-field">
-            <textarea
-              ref={fieldRef}
-              className="nex-composer-input"
-              rows={1}
+            <ComposerEditor
+              ref={editorRef}
+              draft={draft}
               placeholder={
                 live ? t("composer.livePlaceholder") : t("conv.messagePlaceholder")
               }
-              aria-label={t("conv.messageAria")}
-              value={draft}
-              aria-controls={slashOpen && slashItems.length > 0 ? slashListId : undefined}
-              aria-activedescendant={slashOpen && slashItems.length > 0 ? `${slashListId}-${activeSlashIndex}` : undefined}
+              ariaLabel={t("conv.messageAria")}
+              ariaControls={slashOpen && slashItems.length > 0 ? slashListId : undefined}
+              ariaActiveDescendant={
+                slashOpen && slashItems.length > 0
+                  ? `${slashListId}-${activeSlashIndex}`
+                  : undefined
+              }
               disabled={busy}
+              isActive={isActive}
+              conversationId={conversationId}
+              canAttach={canAttach}
+              catalog={tokenCatalog}
+              onDraftInput={handleDraftInput}
+              onSelectionChange={(position, collapsed) => {
+                setCaret(position);
+                const query = collapsed ? mentionAt(draft, position) : null;
+                if (mentionOpen && mentionToken && (!query || query.slash)) {
+                  setMentionOpen(false);
+                }
+                if (slashOpen && slashContextQuery !== null && !query?.slash) {
+                  setSlashOpen(false);
+                }
+              }}
               onCompositionStart={() => {
                 composingRef.current = true;
               }}
-              onCompositionEnd={(event) => {
+              onCompositionEnd={() => {
                 composingRef.current = false;
+                const liveLength = editorRef.current?.getTextLength() ?? 0;
                 setCaret(
                   clampCaretPosition(
-                    event.currentTarget.selectionStart,
-                    event.currentTarget.value.length
+                    editorRef.current?.getCaretOffset() ?? liveLength,
+                    liveLength
                   )
                 );
               }}
-              onFocus={(event) => {
-                if (!composingRef.current && event.currentTarget.value.length === 0) {
-                  event.currentTarget.setSelectionRange(0, 0);
+              onFocus={() => {
+                if (!composingRef.current && draft.length === 0) {
                   setCaret(0);
                 }
               }}
-              onClick={(event) => {
-                if (!composingRef.current && event.currentTarget.value.length === 0) {
-                  event.currentTarget.setSelectionRange(0, 0);
+              onClick={() => {
+                if (!composingRef.current && draft.length === 0) {
                   setCaret(0);
                 }
               }}
-              onChange={(event) => handleDraftInput(event.target.value, event.target.selectionStart)}
-              onSelect={(event) => {
-                const field = event.currentTarget;
-                setCaret(field.selectionStart);
-                const query = field.selectionStart === field.selectionEnd
-                  ? mentionAt(draft, field.selectionStart) : null;
-                if (mentionOpen && mentionToken && (!query || query.slash)) setMentionOpen(false);
-                if (slashOpen && slashContextQuery !== null && !query?.slash) setSlashOpen(false);
-              }}
-              onPaste={(event) => {
-                if (!canAttach) return;
-                const pasted: File[] = [];
-                const seen = new Set<File>();
-                const items = Array.from(event.clipboardData?.items ?? []);
-                for (const item of items) {
-                  if (item.kind !== "file") continue;
-                  const file = item.getAsFile();
-                  if (file && !seen.has(file)) {
-                    seen.add(file);
-                    pasted.push(file);
-                  }
-                }
-                if (pasted.length === 0) {
-                  for (const file of Array.from(event.clipboardData?.files ?? [])) {
-                    if (!seen.has(file)) {
-                      seen.add(file);
-                      pasted.push(file);
-                    }
-                  }
-                }
-                if (pasted.length === 0) return;
-                const hasText = Boolean(
-                  event.clipboardData?.getData("text/plain")
-                );
-                if (!hasText) event.preventDefault();
-                const paths: string[] = [];
-                const blobs: File[] = [];
-                for (const file of pasted) {
-                  const nativePath = (file as File & { path?: unknown }).path;
-                  if (
-                    typeof nativePath === "string" &&
-                    nativePath.trim() !== ""
-                  ) {
-                    paths.push(nativePath.trim());
-                  } else {
-                    blobs.push(file);
-                  }
-                }
-                if (paths.length > 0 && onDropPaths) {
-                  onDropPaths(paths);
-                }
-                if (blobs.length > 0 && onPasteFiles) {
-                  onPasteFiles(blobs);
-                } else if (paths.length > 0 && !onDropPaths && onPasteFiles) {
-                  onPasteFiles(pasted);
-                }
-              }}
+              onDropPaths={onDropPaths}
+              onPasteFiles={onPasteFiles}
               onKeyDown={(event) => {
                 if (slashOpen) {
                   if (event.key === "Escape") {
@@ -1691,7 +1709,7 @@ export default function Composer({
                     if (handoffTargetRef.current !== null) {
                       event.preventDefault();
                       handoffTargetRef.current = null;
-                      fieldRef.current?.focus();
+                      editorRef.current?.focus();
                     }
                   }}
                 >
