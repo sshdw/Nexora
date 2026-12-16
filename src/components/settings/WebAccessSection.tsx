@@ -16,6 +16,7 @@ import {
   setWebSearchCredential,
   type KeyedWebSearchBackend,
   type ResolvedSettingEntry,
+  type SettingScope,
   type WebAccessConfig,
   type WebSearchBackend,
 } from "../../lib/tauri";
@@ -64,11 +65,15 @@ function hasKeyForBackend(
 export interface WebAccessSectionProps {
   resolvedEntries?: Record<string, ResolvedSettingEntry> | null;
   onSettingsChanged?: () => void;
+  saveScope?: SettingScope;
+  persistProjectKey?: (key: string, value: string | null) => Promise<boolean>;
 }
 
 export default function WebAccessSection({
   resolvedEntries,
   onSettingsChanged,
+  saveScope = "personal",
+  persistProjectKey,
 }: WebAccessSectionProps) {
   const { t } = useStrings();
   const [config, setConfig] = useState<WebAccessConfig | null>(null);
@@ -97,16 +102,36 @@ export default function WebAccessSection({
     void loadConfig();
   }, [loadConfig]);
 
-  const persistSetting = async (key: string, value: string | null) => {
+  const persistSetting = async (
+    key: string,
+    value: string | null,
+    options?: { personalOnly?: boolean }
+  ) => {
     setSaving(true);
     setError(null);
     setStatusNote(null);
+    const useProjectScope =
+      !options?.personalOnly && saveScope === "project" && persistProjectKey;
     try {
-      await setSetting(key, value);
+      if (useProjectScope) {
+        const ok = await persistProjectKey(key, value);
+        if (!ok) {
+          if (key === WEB_ENABLED_KEY && value === "true") {
+            setError(t("settings.webProjectCannotEnable"));
+          }
+          return;
+        }
+      } else {
+        await setSetting(key, value);
+      }
       await loadConfig();
       onSettingsChanged?.();
     } catch (err) {
-      setError(formatIpcError(err));
+      if (useProjectScope && key === WEB_ENABLED_KEY && value === "true") {
+        setError(t("settings.webProjectCannotEnable"));
+      } else {
+        setError(formatIpcError(err));
+      }
     } finally {
       setSaving(false);
     }
@@ -124,7 +149,11 @@ export default function WebAccessSection({
 
   const handleSaveSearxng = () => {
     const trimmed = searxngDraft.trim();
-    void persistSetting(WEB_SEARXNG_URL_KEY, trimmed.length > 0 ? trimmed : null);
+    void persistSetting(
+      WEB_SEARXNG_URL_KEY,
+      trimmed.length > 0 ? trimmed : null,
+      { personalOnly: true }
+    );
   };
 
   const handleSaveMaxResults = () => {
@@ -189,19 +218,16 @@ export default function WebAccessSection({
       className="nex-settings-section"
       aria-labelledby="web-access-heading"
     >
-      <div className="nex-settings-section-head">
-        <h3 id="web-access-heading" className="nex-settings-heading">
-          {t("settings.webAccessTitle")}
-        </h3>
-        <p className="nex-settings-hint">{t("settings.webAccessHint")}</p>
-      </div>
-
       <div className="nex-settings-group">
         <div className="nex-settings-row">
           <div className="nex-settings-row-info">
             <div className="nex-settings-label-row">
-              <label className="nex-settings-row-title" htmlFor="web-access-enabled">
-                {t("settings.webEnabledLabel")}
+              <label
+                id="web-access-heading"
+                className="nex-settings-row-title"
+                htmlFor="web-access-enabled"
+              >
+                {t("settings.webAccessTitle")}
               </label>
               <SettingSourceBadge entry={resolvedEntries?.[WEB_ENABLED_KEY]} />
             </div>
@@ -327,6 +353,11 @@ export default function WebAccessSection({
                 />
               </div>
               <p className="nex-settings-row-desc">{t("settings.webSearxngHint")}</p>
+              {saveScope === "project" && (
+                <p className="nex-settings-row-desc">
+                  {t("settings.webSearxngPersonalOnly")}
+                </p>
+              )}
             </div>
             <div className="nex-settings-row-control nex-settings-inline-row">
               <input

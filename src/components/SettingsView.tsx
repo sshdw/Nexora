@@ -10,8 +10,6 @@
 //! credentials, clear-all error) behave exactly as before the split, which
 //! is why the state did not move with the sections.
 
-import SandboxStatusBadge from "./SandboxStatusBadge";
-
 import {
   Fragment,
   useCallback,
@@ -24,7 +22,6 @@ import {
 import { scoreCommand } from "../lib/commands";
 import type {
   AccessProfile,
-  AutonomyMode,
   ResolvedSettingsPayload,
   SettingScope,
   SupportedProvider,
@@ -44,8 +41,12 @@ import {
   type Locale,
 } from "../lib/strings";
 import { useStrings } from "../lib/useLocale";
-import type { AppearanceStore, Theme } from "../lib/useAppearance";
-import { AUTONOMY_KEY, isAutonomyMode, type AutonomyStore } from "../lib/useAutonomy";
+import {
+  applyTheme,
+  type AppearanceStore,
+  type Theme,
+} from "../lib/useAppearance";
+import type { AutonomyStore } from "../lib/useAutonomy";
 import {
   CHATGPT_PLAN_PROVIDER,
   isCustomModelId,
@@ -666,7 +667,8 @@ export default function SettingsView({
   const handleThemeChange = async (theme: Theme) => {
     setScopedSaveError(null);
     if (saveScope === "project") {
-      await persistProjectKey("appearance.theme", theme);
+      const ok = await persistProjectKey("appearance.theme", theme);
+      if (ok) applyTheme(theme);
       return;
     }
     await appearance.setTheme(theme);
@@ -797,20 +799,6 @@ export default function SettingsView({
     });
   };
 
-  // Single-source write (NEX-FE-003): the store optimistically updates and
-  // rolls back on failure, so the conversation header reflects the change
-  // (or its rollback) immediately. Live runs keep their gate here — the
-  // conversation header owns the live-switch (ConversationView).
-  const handleAutonomyChange = async (mode: AutonomyMode) => {
-    setScopedSaveError(null);
-    if (saveScope === "project") {
-      await persistProjectKey(AUTONOMY_KEY, mode);
-      return;
-    }
-    await autonomy.setMode(mode);
-    await refreshResolvedSettings();
-  };
-
   const handleFlagToggle = async (name: string, next: boolean) => {
     setFlagsSaving(name);
     setFlagsError(null);
@@ -893,12 +881,6 @@ export default function SettingsView({
       ? projectTheme
       : appearance.theme;
 
-  const projectAutonomy = projectOverrideValue(AUTONOMY_KEY);
-  const effectiveAutonomy =
-    projectAutonomy !== undefined && isAutonomyMode(projectAutonomy)
-      ? projectAutonomy
-      : autonomy.mode;
-
   const projectAccess = projectOverrideValue("agent.access_profile");
   const effectiveAccessProfile: AccessProfile =
     projectAccess === "read_only" || projectAccess === "supervised"
@@ -961,24 +943,25 @@ export default function SettingsView({
       case "agent":
         return (
           <Fragment key={id}>
-            <SandboxStatusBadge workspaceRoot={workspaceRoot} locale={locale} />
             <AgentSection
               autonomy={autonomy}
               spendLimit={spendLimit}
               spendValue={spendValue}
               onSpendDraftChange={setSpendDraft}
               onSpendCommit={commitSpendLimit}
-              onAutonomyChange={(mode) => void handleAutonomyChange(mode)}
               effectiveAccessProfile={effectiveAccessProfile}
               onAccessProfileChange={(profile, options) =>
                 handleAccessProfileChange(profile, options)
               }
-              effectiveAutonomy={effectiveAutonomy}
               resolvedEntries={resolvedEntries}
+              workspaceRoot={workspaceRoot}
+              locale={locale}
             />
             <WebAccessSection
               resolvedEntries={resolvedEntries}
               onSettingsChanged={() => void refreshResolvedSettings()}
+              saveScope={saveScope}
+              persistProjectKey={persistProjectKey}
             />
           </Fragment>
         );
@@ -1102,53 +1085,61 @@ export default function SettingsView({
         </nav>
 
         <div className="nex-settings-pane">
-          <IconButton
-            label={t("common.close")}
-            size="sm"
-            className="nex-settings-close-btn"
-            tooltipSide="bottom"
-            tooltipAlign="end"
-            onClick={onClose}
-          >
-            <CloseIcon size={16} />
-          </IconButton>
-
-          {showScopeSelector && (
-            <div className="nex-settings-pane-head">
-              <div className="nex-settings-scope-row">
-                <span className="nex-settings-scope-label" id="save-scope-label">
-                  {t("settings.saveScopeLabel")}
-                </span>
-                <SegmentedGroup
-                  className="nex-settings-scope-seg h-7 rounded-[var(--radius-sm)] p-[var(--space-xxxs)] [&>button]:h-6 [&>button]:min-w-[84px] [&>button]:px-2 [&>button]:text-xs [&>button:disabled]:pointer-events-auto [&>button:disabled]:cursor-not-allowed [&>button:disabled]:opacity-45 [&>button:disabled]:hover:bg-transparent [&>button:disabled]:hover:text-muted-foreground"
-                  labelledBy="save-scope-label"
-                  value={saveScope}
-                  onChange={handleScopeChange}
-                  options={[
-                    { value: "personal", label: t("settings.scopePersonal") },
-                    {
-                      value: "project",
-                      label: t("settings.scopeProject"),
-                      disabled: !hasProjectWorkspace,
-                      title: !hasProjectWorkspace
-                        ? t("settings.scopeWorkspaceRequired")
-                        : undefined,
-                    },
-                  ]}
-                />
+          <div className="nex-settings-pane-head">
+            {showScopeSelector ? (
+              <div className="nex-settings-pane-head-main">
+                <div className="nex-settings-scope-row">
+                  <span
+                    className="nex-settings-scope-label"
+                    id="save-scope-label"
+                  >
+                    {t("settings.saveScopeLabel")}
+                  </span>
+                  <SegmentedGroup
+                    className="nex-settings-scope-seg h-7 rounded-[var(--radius-sm)] p-[var(--space-xxxs)] [&>button]:h-6 [&>button]:min-w-[84px] [&>button]:px-2 [&>button]:text-xs [&>button:disabled]:pointer-events-auto [&>button:disabled]:cursor-not-allowed [&>button:disabled]:opacity-45 [&>button:disabled]:hover:bg-transparent [&>button:disabled]:hover:text-muted-foreground"
+                    labelledBy="save-scope-label"
+                    value={saveScope}
+                    onChange={handleScopeChange}
+                    options={[
+                      { value: "personal", label: t("settings.scopePersonal") },
+                      {
+                        value: "project",
+                        label: t("settings.scopeProject"),
+                        disabled: !hasProjectWorkspace,
+                        title: !hasProjectWorkspace
+                          ? t("settings.scopeWorkspaceRequired")
+                          : undefined,
+                      },
+                    ]}
+                  />
+                </div>
+                {!hasProjectWorkspace && (
+                  <p className="nex-settings-scope-note">
+                    {t("settings.scopeWorkspaceRequired")}
+                  </p>
+                )}
+                {scopedSaveError && (
+                  <p className="nex-settings-error nex-fade-in" role="alert">
+                    {scopedSaveError}
+                  </p>
+                )}
               </div>
-              {!hasProjectWorkspace && (
-                <p className="nex-settings-scope-note">
-                  {t("settings.scopeWorkspaceRequired")}
-                </p>
-              )}
-              {scopedSaveError && (
-                <p className="nex-settings-error nex-fade-in" role="alert">
-                  {scopedSaveError}
-                </p>
-              )}
-            </div>
-          )}
+            ) : (
+              <span className="nex-settings-pane-title">
+                {t(SECTION_TITLES[section])}
+              </span>
+            )}
+            <IconButton
+              label={t("common.close")}
+              size="sm"
+              className="nex-settings-close-btn"
+              tooltipSide="bottom"
+              tooltipAlign="end"
+              onClick={onClose}
+            >
+              <CloseIcon size={16} />
+            </IconButton>
+          </div>
 
           <div ref={contentRef} className="nex-settings-body">
             <div className="nex-settings-inner">

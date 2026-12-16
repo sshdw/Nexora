@@ -151,15 +151,10 @@ export default function SegmentedGroup<T extends string>({
   );
 
   /** Publish the selected segment's SEAT as the two sanctioned Glide
-   * Select custom properties (plan §5.2). Values come from layout, never
-   * from invented design values — and never from `offsetLeft` /
-   * `offsetWidth`, which are rounded to whole pixels: equal-width `1fr`
-   * tracks are fractional, so the rounded pair widened the pill by up to
-   * a pixel and moved its left edge, leaving the outer end flush against
-   * the track's padding instead of seated on it. The rects are exact and
-   * are expressed in the pill's containing block (the padding box), so
-   * the sheet's inset — container padding on the ends, `--space-xxxs`
-   * vertically — is applied exactly once. */
+   * Select custom properties (plan §5.2). Uses layout coordinates
+   * (`offsetLeft` / `offsetWidth`), which are transform-invariant so
+   * ancestor transforms (e.g. ModalShell `@starting-style` `scale(0.96)`)
+   * and button `active:scale(...)` never skew the pill. */
   const measure = useCallback((): boolean => {
     const container = containerRef.current;
     if (container === null) return false;
@@ -169,18 +164,17 @@ export default function SegmentedGroup<T extends string>({
     const selectedButton =
       selectedIndex >= 0 ? itemRefs.current[selectedIndex] : null;
     if (!selectedButton) return false;
-    const track = container.getBoundingClientRect();
-    const seat = selectedButton.getBoundingClientRect();
+    const width = selectedButton.offsetWidth;
     // A zero-width segment is not laid out (hidden tab, closed popover,
     // display:none) — leave `data-ready="false"` and measure later.
-    if (seat.width <= 0) return false;
+    if (width <= 0) return false;
     // `clientLeft` is the border the padding box sits behind; without a
     // border (every group today) this is 0.
-    const x = seat.left - track.left - container.clientLeft;
+    const x = selectedButton.offsetLeft - container.clientLeft;
     container.style.setProperty("--seg-indicator-x", `${toCssLength(x)}px`);
     container.style.setProperty(
       "--seg-indicator-w",
-      `${toCssLength(seat.width)}px`
+      `${toCssLength(width)}px`
     );
     return true;
   }, []);
@@ -358,8 +352,9 @@ export default function SegmentedGroup<T extends string>({
             aria-checked={!isTabs ? selected : undefined}
             aria-label={option.ariaLabel}
             title={option.title}
+            data-label={option.label}
             className={cn(
-              "relative z-10 inline-flex min-w-0 items-center gap-1.5 text-sm whitespace-nowrap transition-[color,background-color,transform] duration-[var(--nex-sys-motion-duration-hover)] ease-[var(--nex-sys-motion-easing-standard)] outline-none active:scale-[var(--nex-sys-motion-scale-press)] motion-reduce:transition-none motion-reduce:active:scale-none",
+              "relative z-10 inline-flex min-w-0 flex-col items-center justify-center text-sm whitespace-nowrap transition-[color,background-color,transform] duration-[var(--nex-sys-motion-duration-hover)] ease-[var(--nex-sys-motion-easing-standard)] outline-none active:scale-[var(--nex-sys-motion-scale-press)] motion-reduce:transition-none motion-reduce:active:scale-none",
               "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
               "disabled:pointer-events-none disabled:opacity-50",
               isConnected
@@ -374,7 +369,7 @@ export default function SegmentedGroup<T extends string>({
                   "h-7 px-2.5",
               selected
                 ? cn(
-                    "font-medium text-foreground",
+                    "text-foreground",
                     // With the pill drawn the tone comes from behind;
                     // without it the segment keeps its own fill so the
                     // selection is always legible.
@@ -392,8 +387,14 @@ export default function SegmentedGroup<T extends string>({
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => handleKeyDown(event, index)}
           >
-            {option.leading}
-            {option.label}
+            {option.leading ? (
+              <span className="inline-flex min-w-0 items-center justify-center gap-1.5">
+                {option.leading}
+                {option.label}
+              </span>
+            ) : (
+              option.label
+            )}
           </button>
         );
       })}

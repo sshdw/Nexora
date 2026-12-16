@@ -658,12 +658,28 @@ input[type="number"] {
 }
 
 /* Segments paint above the pill; the pill never takes a pointer
-   event or a focus stop. */
+   event or a focus stop. Reserve bold width via hidden ::before so
+   toggling selection never changes track widths. */
 .nex-seg button {
   position: relative;
   z-index: 10;
   min-width: 0;
   cursor: pointer;
+  font-weight: var(--type-weight-medium);
+  text-align: center;
+}
+
+.nex-seg button:not(.is-active) {
+  font-weight: var(--type-weight-regular);
+}
+
+.nex-seg button::before {
+  content: attr(data-label);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: var(--type-weight-medium);
 }
 
 /* The standard segment takes the shared seat radius. Not the connected
@@ -699,7 +715,7 @@ input[type="number"] {
   /* A normal `transition`, never a keyframe animation: the global
      reduced-motion gate in motion.css collapses every transition
      duration, and the selection stays legible from the final frame. */
-  transition: transform var(--motion-duration-popover) var(--ease-in-out);
+  transition: transform var(--motion-duration-popover) var(--ease-out);
 }
 
 .nex-seg[data-ready="false"] .nex-seg-indicator,

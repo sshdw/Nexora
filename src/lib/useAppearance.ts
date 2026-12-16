@@ -28,7 +28,7 @@ function isTheme(value: string | null): value is Theme {
  * `src/styles/tokens.css`. `high-contrast` remains available as a
  * manual `data-theme="high-contrast"` / `.nex-theme-high-contrast`
  * override (token mechanism only; no toggle UI yet). */
-function applyTheme(theme: Theme): void {
+export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
 }
 

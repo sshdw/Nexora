@@ -769,6 +769,10 @@ export const en = {
   "settings.webEnabledLabel": "Enable web search & fetch tools",
   "settings.webEnabledHint":
     "Exposes web_search and web_fetch to agent runs (never exposed in Plan mode). Project .nexora/config.json cannot enable this.",
+  "settings.webProjectCannotEnable":
+    "A project can turn web access off, but only your personal settings can turn it on.",
+  "settings.webSearxngPersonalOnly":
+    "This URL is always saved to your personal settings.",
   "settings.webBackendLabel": "Search backend",
   "settings.webBackendHint":
     "DuckDuckGo works without an API key. Keyed backends store keys in your OS keyring only.",
@@ -871,8 +875,8 @@ export const en = {
   "settings.routingTitle": "Routing profiles",
   "settings.routingHint":
     "Explicit provider/model order for chat and agent tasks. Managed via setup import; shown here read-only.",
-  "settings.chatProfile": "Chat profile (routing.profile.chat)",
-  "settings.agentProfile": "Agent profile (routing.profile.agent)",
+  "settings.chatProfile": "Chat profile",
+  "settings.agentProfile": "Agent profile",
   "settings.routingUnset": "Not set — the default provider order applies.",
   "settings.routingBadJson":
     "The stored value is not valid JSON — the default order applies.",
@@ -946,7 +950,7 @@ export const en = {
   "settings.presetTitle": "Agent preset",
   "settings.presetHint":
     "Stored agent preset override. Unset means the built-in default applies.",
-  "settings.presetLabel": "Preset (agent.preset)",
+  "settings.presetLabel": "Preset",
   "settings.presetUnset": "Not set — the built-in default applies.",
   "settings.compatHeading": "OpenAI-compatible endpoint",
   "settings.compatBaseUrl": "Endpoint URL",

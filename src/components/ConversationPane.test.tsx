@@ -32,11 +32,6 @@ function autonomyStub(): AutonomyStore {
       reload: vi.fn(async () => {}),
       setProfile: vi.fn(async () => null),
     },
-    mode: "semi_autonomous",
-    loading: false,
-    error: null,
-    reload: vi.fn(async () => {}),
-    setMode: vi.fn(async () => null),
   };
 }
 

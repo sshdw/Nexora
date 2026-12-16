@@ -3,7 +3,6 @@
 //! settings keys, the feature-flag definitions, and the pure parsers/
 //! summarizers the Advanced section reads. No React.
 
-import type { AutonomyMode } from "../../lib/tauri";
 import {
   getLocale,
   tp,
@@ -65,21 +64,6 @@ export const SECTION_TITLES: Record<SettingsSectionId, StringKey> = {
   mcp: "settings.sectionMcp",
   data: "settings.sectionData",
   advanced: "settings.sectionAdvanced",
-};
-
-/** The agent-autonomy default persisted for new runs (Task 5.2, DP-AUTONOMY)
- * lives in the `autonomy` store prop (single source shared with the
- * conversation header — NEX-FE-003); this panel only renders the selector. */
-export const AUTONOMY_MODES: readonly AutonomyMode[] = [
-  "supervised",
-  "semi_autonomous",
-  "full_autonomous",
-];
-
-export const AUTONOMY_LABELS: Record<AutonomyMode, StringKey> = {
-  supervised: "settings.autonomySupervised",
-  semi_autonomous: "settings.autonomySemi",
-  full_autonomous: "settings.autonomyFull",
 };
 
 /** Feature flags exposed as toggles (application/flags.rs:89-110 FLAGS).
@@ -176,38 +160,6 @@ export function summarizeRoutingProfile(
   const details = shown ? `: ${shown}${extra}` : "";
   return tr(locale, "settings.routingSummary", {
     count: tp(locale, "entries", parsed.length),
-    details,
-  });
-}
-
-export function summarizeMcpServers(
-  raw: string | null,
-  locale: Locale = getLocale()
-): string {
-  if (raw === null) return tr(locale, "settings.mcpUnset");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return tr(locale, "settings.mcpBadJson");
-  }
-  if (!Array.isArray(parsed)) return tr(locale, "settings.mcpNotList");
-  if (parsed.length === 0) return tr(locale, "settings.mcpEmpty");
-  const names = parsed
-    .map((entry) => {
-      if (typeof entry !== "object" || entry === null) return null;
-      const record = entry as Record<string, unknown>;
-      return typeof record.name === "string" ? record.name : null;
-    })
-    .filter((name): name is string => name !== null);
-  const shown = names.slice(0, 5).join(", ");
-  const extra =
-    names.length > 5
-      ? tr(locale, "settings.summaryExtra", { n: names.length - 5 })
-      : "";
-  const details = shown ? `: ${shown}${extra}` : "";
-  return tr(locale, "settings.mcpSummary", {
-    count: tp(locale, "servers", parsed.length),
     details,
   });
 }

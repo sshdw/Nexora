@@ -24,7 +24,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAppearance } from "../lib/useAppearance";
-import { AUTONOMY_KEY, useAutonomy } from "../lib/useAutonomy";
+import { useAutonomy } from "../lib/useAutonomy";
 import { LocaleProvider } from "../lib/useLocale";
 import { useProviders } from "../lib/useProviders";
 import { SPEND_LIMIT_KEY, useSpendLimit } from "../lib/useSpendLimit";
@@ -565,24 +565,15 @@ describe("SettingsView — credential add/remove", () => {
 });
 
 describe("SettingsView — agent defaults", () => {
-  it("persists the autonomy default through its setting key", async () => {
+  it("renders Access profile without the removed legacy Autonomy mode row", async () => {
     await openAgentSection();
 
-    // The unpersisted default renders as the checked semi-autonomous option.
-    const semi = screen.getByRole("radio", { name: "Semi-autonomous" });
-    expect(semi).toHaveAttribute("aria-checked", "true");
-
-    fireEvent.click(
-      within(
-        screen.getByRole("radiogroup", { name: "Autonomy mode" })
-      ).getByRole("radio", { name: "Supervised" })
-    );
-    await waitFor(() =>
-      expect(mockInvoke).toHaveBeenCalledWith("set_setting", {
-        key: AUTONOMY_KEY,
-        value: "supervised",
-      })
-    );
+    expect(
+      screen.getByRole("radiogroup", { name: "Access profile" })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Autonomy mode" })
+    ).toBeNull();
   });
 
   it("rejects an off-domain spend limit locally without any IPC", async () => {
@@ -862,22 +853,8 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     fireEvent.click(railButton("Agent & budgets"));
     await waitFor(() =>
       expect(
-        screen.getByRole("radiogroup", { name: "Autonomy mode" })
+        screen.getByRole("radiogroup", { name: "Access profile" })
       ).toBeInTheDocument()
-    );
-
-    fireEvent.click(
-      within(
-        screen.getByRole("radiogroup", { name: "Autonomy mode" })
-      ).getByRole("radio", { name: "Supervised" })
-    );
-    await waitFor(() =>
-      expect(mockInvoke).toHaveBeenCalledWith("save_scoped_setting", {
-        scope: "project",
-        key: AUTONOMY_KEY,
-        value: "supervised",
-        sessionOverrides: null,
-      })
     );
 
     // Attempting to elevate access profile in Project scope surfaces the backend denial.
@@ -1007,7 +984,7 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     fireEvent.click(railButton("Agent & budgets"));
 
     const toggle = await screen.findByRole("switch", {
-      name: /Enable web search & fetch tools/i,
+      name: /Web access/i,
     });
     expect(toggle).toHaveAttribute("aria-checked", "false");
 
@@ -1273,8 +1250,8 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
       within(advSection).getByRole("heading", { name: "Routing profiles" })
     ).toBeInTheDocument();
     expect(
-      within(advSection).getByRole("heading", { name: "MCP servers" })
-    ).toBeInTheDocument();
+      within(advSection).queryByRole("heading", { name: "MCP servers" })
+    ).toBeNull();
     expect(
       within(advSection).getByRole("heading", { name: "Agent preset" })
     ).toBeInTheDocument();
@@ -1289,5 +1266,50 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
       expect(children[0]).toHaveClass("nex-flag-status");
       expect(children[1]).toHaveAttribute("role", "switch");
     }
+  });
+
+  it("honors Project scope in Web access while keeping SearXNG URL personal-only (E5)", async () => {
+    state.workspaceRootOverride = "/tmp/workspace";
+    state.settings.set("agent.web.search_backend", "searxng");
+    renderSettings({ workspaceRoot: "/tmp/workspace" });
+    const scopeGroup = await screen.findByRole("radiogroup", {
+      name: "Save to",
+    });
+    fireEvent.click(
+      within(scopeGroup).getByRole("radio", { name: "Project (.nexora)" })
+    );
+    fireEvent.click(railButton("Agent & budgets"));
+
+    expect(
+      await screen.findByText(
+        "This URL is always saved to your personal settings."
+      )
+    ).toBeInTheDocument();
+
+    const searxngInput = screen.getByLabelText("SearXNG base URL");
+    fireEvent.change(searxngInput, {
+      target: { value: "http://127.0.0.1:8080" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("set_setting", {
+        key: "agent.web.searxng_url",
+        value: "http://127.0.0.1:8080",
+      })
+    );
+
+    const backendSelect = screen.getByRole("combobox", {
+      name: /Search backend/i,
+    });
+    fireEvent.click(backendSelect);
+    fireEvent.click(screen.getByRole("option", { name: /Tavily/i }));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("save_scoped_setting", {
+        scope: "project",
+        key: "agent.web.search_backend",
+        value: "tavily",
+        sessionOverrides: null,
+      })
+    );
   });
 });

@@ -721,6 +721,10 @@ export const ru: Record<StringKey, string> = {
   "settings.webEnabledLabel": "Включить инструменты веб-поиска и загрузки",
   "settings.webEnabledHint":
     "Добавляет web_search и web_fetch для запусков агента (никогда не доступны в режиме Plan). Файл .nexora/config.json не может включить эту опцию.",
+  "settings.webProjectCannotEnable":
+    "Проект может отключить доступ в сеть, но включить его можно только в личных настройках.",
+  "settings.webSearxngPersonalOnly":
+    "Этот URL всегда сохраняется в ваших личных настройках.",
   "settings.webBackendLabel": "Поисковый бэкенд",
   "settings.webBackendHint":
     "DuckDuckGo работает без API-ключа. Ключи остальных бэкендов хранятся только в системном хранилище ключей.",
@@ -823,8 +827,8 @@ export const ru: Record<StringKey, string> = {
   "settings.routingTitle": "Профили роутинга",
   "settings.routingHint":
     "Явный порядок провайдеров/моделей для чата и задач агента. Управляется через setup-импорт; здесь — только чтение.",
-  "settings.chatProfile": "Профиль чата (routing.profile.chat)",
-  "settings.agentProfile": "Профиль агента (routing.profile.agent)",
+  "settings.chatProfile": "Профиль чата",
+  "settings.agentProfile": "Профиль агента",
   "settings.routingUnset":
     "Не задан — применяется порядок провайдеров по умолчанию.",
   "settings.routingBadJson":
@@ -900,7 +904,7 @@ export const ru: Record<StringKey, string> = {
   "settings.presetTitle": "Пресет агента",
   "settings.presetHint":
     "Сохранённое переопределение пресета агента. Не задан — действует встроенный по умолчанию.",
-  "settings.presetLabel": "Пресет (agent.preset)",
+  "settings.presetLabel": "Пресет",
   "settings.presetUnset": "Не задан — применяется встроенный по умолчанию.",
   "settings.compatHeading": "OpenAI-совместимая конечная точка",
   "settings.compatBaseUrl": "URL конечной точки",
