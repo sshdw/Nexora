@@ -126,11 +126,6 @@ function autonomyStub(overrides: Partial<AutonomyStore> = {}): AutonomyStore {
       reload: vi.fn(async () => {}),
       setProfile: vi.fn(async () => null),
     },
-    mode: "semi_autonomous",
-    loading: false,
-    error: null,
-    reload: vi.fn(async () => {}),
-    setMode: vi.fn(async () => null),
     ...overrides,
   };
 }
@@ -189,7 +184,6 @@ function composerProps(overrides: Partial<ComposerProps> = {}): ComposerProps {
     agentMode: true,
     onAgentModeChange: vi.fn(),
     autonomy: autonomyStub(),
-    onAutonomyChange: vi.fn(),
     selectedModel: "gemini-3.6-flash",
     models: ["gemini-3.6-flash", "gemini-3.1-pro-preview"],
     onSelectModel: vi.fn(),

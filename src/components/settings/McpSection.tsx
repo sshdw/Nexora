@@ -325,8 +325,8 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
             const isBusy = busyServer === srv.name || oauthBusy === srv.name;
             const discovered = toolsByServer[srv.name];
             return (
-              <li key={srv.name} className="nex-provider-row">
-                <div className="nex-provider-meta">
+              <li key={srv.name} className="nex-mcp-row">
+                <div className="nex-mcp-row-main">
                   <div className="nex-mcp-badges">
                     <label className="nex-capabilities-check">
                       <Checkbox
@@ -422,7 +422,7 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
                       </>
                     )}
                     <input
-                      className="nex-input"
+                      className="nex-input nex-settings-input"
                       type="password"
                       autoComplete="new-password"
                       placeholder={t("settings.mcpBearerPh")}
@@ -509,7 +509,7 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
           </label>
           <input
             id="mcp-server-name"
-            className="nex-input"
+            className="nex-input nex-settings-input"
             type="text"
             placeholder={t("settings.mcpNamePh")}
             value={name}
@@ -529,7 +529,7 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
               </label>
               <input
                 id="mcp-server-command"
-                className="nex-input"
+                className="nex-input nex-settings-input"
                 type="text"
                 placeholder={t("settings.mcpCommandPh")}
                 value={command}
@@ -574,7 +574,7 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
               </label>
               <input
                 id="mcp-server-url"
-                className="nex-input"
+                className="nex-input nex-settings-input"
                 type="url"
                 placeholder={t("settings.mcpUrlPh")}
                 value={url}
@@ -603,7 +603,7 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
                   </label>
                   <input
                     id="mcp-oauth-auth-url"
-                    className="nex-input"
+                    className="nex-input nex-settings-input"
                     type="url"
                     placeholder={t("settings.mcpOAuthAuthUrlPh")}
                     value={oauthAuthUrl}
@@ -620,7 +620,7 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
                   </label>
                   <input
                     id="mcp-oauth-token-url"
-                    className="nex-input"
+                    className="nex-input nex-settings-input"
                     type="url"
                     placeholder={t("settings.mcpOAuthTokenUrlPh")}
                     value={oauthTokenUrl}
@@ -637,7 +637,7 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
                   </label>
                   <input
                     id="mcp-oauth-client-id"
-                    className="nex-input"
+                    className="nex-input nex-settings-input"
                     type="text"
                     placeholder={t("settings.mcpOAuthClientIdPh")}
                     value={oauthClientId}
@@ -654,7 +654,7 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
                   </label>
                   <input
                     id="mcp-oauth-scopes"
-                    className="nex-input"
+                    className="nex-input nex-settings-input"
                     type="text"
                     placeholder={t("settings.mcpOAuthScopesPh")}
                     value={oauthScopes}

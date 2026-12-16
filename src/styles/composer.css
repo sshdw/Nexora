@@ -1490,20 +1490,16 @@
 }
 
 /* ---- Autonomy explainer (the animated line) ---------------------------
-   One line, one step below the pill row. Dim on purpose: it
-   explains the mode, it does not compete with the input. */
+   One step below the pill row. Dim on purpose: it explains the mode,
+   it does not compete with the input. */
 .nex-autonomy-explain {
   display: block;
   min-width: 0;
-  flex: 1 1 220px;
+  max-width: 100%;
   font-size: var(--type-size-label-medium);
   line-height: 1.4;
   color: var(--muted-foreground);
-  /* One line, clamped: the full sentence stays reachable via `title=`
-     (set on the element in Composer.tsx) when it overflows. */
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* ---- Hint row ---------------------------------------------------------- */

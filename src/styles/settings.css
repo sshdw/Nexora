@@ -156,27 +156,44 @@
 }
 
 .nex-settings-close-btn {
-  position: absolute;
-  top: var(--space-xs);
-  right: var(--space-md);
-  z-index: 2;
+  margin-inline-start: auto;
+  flex-shrink: 0;
   border-radius: var(--radius-sm);
 }
 
-/* ---- Sticky pane header with scope selector (only on .nexora-scoped sections) ---- */
+/* ---- Sticky pane header (always rendered so content never scrolls under close) ---- */
 .nex-settings-pane-head {
   position: sticky;
   top: 0;
   z-index: 1;
   flex-shrink: 0;
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: var(--space-xxs);
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
   min-height: 44px;
-  padding: var(--space-xs) 56px var(--space-xs) 28px;
+  padding: var(--space-xs) var(--space-md) var(--space-xs) 28px;
   background: var(--bg-modal);
   border-bottom: 1px solid var(--hairline-soft);
+}
+
+.nex-settings-pane-head-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: var(--space-xxs);
+  min-width: 0;
+}
+
+.nex-settings-pane-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nex-settings-body {
@@ -275,6 +292,17 @@
   color: var(--muted-foreground);
 }
 
+.nex-settings-status-row {
+  padding-block: var(--space-xs);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.nex-settings .nex-settings-input {
+  height: var(--control-h-std);
+  min-height: var(--control-h-std);
+  padding-block: 0;
+}
+
 .nex-settings-group {
   display: flex;
   flex-direction: column;
@@ -289,6 +317,28 @@
   min-height: 48px;
   padding-block: 10px;
   border-bottom: 1px solid var(--hairline-soft);
+}
+
+.nex-settings-row-stacked {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-sm);
+}
+
+.nex-settings-row-stacked .nex-settings-row-control {
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+}
+
+.nex-settings-row-stacked .nex-settings-field {
+  width: 100%;
+  min-width: 0;
+}
+
+.nex-settings-row-stacked .nex-seg {
+  max-width: 100%;
 }
 
 .nex-settings-row-info {
@@ -474,20 +524,26 @@
 }
 
 .nex-settings-kv-row {
-  display: grid;
-  grid-template-columns: 1fr auto;
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-md);
   min-height: 48px;
+}
+
+.nex-settings-kv-row .nex-settings-label {
+  color: var(--foreground);
 }
 
 .nex-settings-kv-value {
   font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 400;
-  color: var(--foreground);
+  color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  white-space: normal;
+  text-align: end;
+  max-width: 60%;
 }
 
 .nex-settings-details {
@@ -516,7 +572,7 @@
 
 .nex-provider-row {
   display: grid;
-  grid-template-columns: 160px minmax(180px, 1fr) 172px;
+  grid-template-columns: 160px minmax(180px, 1fr) minmax(172px, max-content);
   align-items: center;
   column-gap: var(--space-sm);
   row-gap: var(--space-xxs);
@@ -946,6 +1002,27 @@
   font-family: var(--font-mono);
 }
 
+.nex-mcp-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding-block: var(--space-sm);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.nex-mcp-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.nex-mcp-row .nex-provider-actions {
+  flex-wrap: wrap;
+}
+
 .nex-mcp-badges {
   display: inline-flex;
   flex-wrap: wrap;
@@ -1005,7 +1082,7 @@
 }
 
 :root[data-theme="light"] .nex-settings .nex-provider-key-input {
-  background: var(--bg-surface-2);
+  background: var(--bg-elevated);
   border-color: var(--input);
 }
 

@@ -1,13 +1,10 @@
-//! Store tests for `useAutonomy` (NEX-FE-003).
+//! Store tests for `useAutonomy` (NEX-FE-003, Stage 15 #54).
 //!
-//! One store instance is shared by Settings and the conversation header, so
-//! a write through the instance is visible to every consumer immediately.
-//! Mocks mirror the real wrapper shapes in `src/lib/tauri.ts`: commands are
-//! snake_case (`get_setting`, `set_setting`), args are camelCase (`key`,
-//! `value`). No timing assertions (policy).
+//! One store instance is shared by Settings and the conversation panes, owning
+//! the persisted `access` profile store so a write through the instance is
+//! visible to every consumer immediately.
 
 import {
-  act,
   fireEvent,
   render,
   renderHook,
@@ -17,22 +14,26 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AutonomyStore } from "./useAutonomy";
-import { AUTONOMY_KEY, useAutonomy } from "./useAutonomy";
+import { useAutonomy } from "./useAutonomy";
 
-const { mockInvoke, settings, failNextSet } = vi.hoisted(() => {
+const { mockInvoke, profileState, settings } = vi.hoisted(() => {
+  const profileState = { current: "standard" };
   const settings = new Map<string, string | null>();
-  const failNextSet = { current: false };
   const mockInvoke = vi.fn(
     async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_access_profile") {
+        return profileState.current;
+      }
+      if (command === "set_access_profile") {
+        const next = (args as { profile: string }).profile;
+        profileState.current = next;
+        return next;
+      }
       if (command === "get_setting") {
         const key = (args as { key: string }).key;
         return settings.has(key) ? (settings.get(key) as string | null) : null;
       }
       if (command === "set_setting") {
-        if (failNextSet.current) {
-          failNextSet.current = false;
-          throw { kind: "io", message: "disk refused" };
-        }
         const { key, value } = args as { key: string; value: string | null };
         settings.set(key, value);
         return null;
@@ -40,59 +41,27 @@ const { mockInvoke, settings, failNextSet } = vi.hoisted(() => {
       throw new Error(`unexpected command ${command}`);
     }
   );
-  return { mockInvoke, settings, failNextSet };
+  return { mockInvoke, profileState, settings };
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
 
 beforeEach(() => {
   mockInvoke.mockClear();
+  profileState.current = "standard";
   settings.clear();
-  failNextSet.current = false;
 });
 
 describe("useAutonomy", () => {
-  it("loads the persisted mode", async () => {
-    settings.set(AUTONOMY_KEY, "supervised");
+  it("loads the persisted access profile", async () => {
+    settings.set("agent.access_profile", "supervised");
     const { result } = renderHook(() => useAutonomy());
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.mode).toBe("supervised");
-    expect(result.current.error).toBeNull();
+    await waitFor(() => expect(result.current.access.loading).toBe(false));
+    expect(result.current.access.profile).toBe("supervised");
+    expect(result.current.access.error).toBeNull();
   });
 
-  it("falls back to semi_autonomous when nothing parseable is stored", async () => {
-    settings.set(AUTONOMY_KEY, "bogus");
-    const { result } = renderHook(() => useAutonomy());
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.mode).toBe("semi_autonomous");
-  });
-
-  it("persists writes and rolls back with a message on failure", async () => {
-    const { result } = renderHook(() => useAutonomy());
-    await waitFor(() => expect(result.current.loading).toBe(false));
-
-    let failure: string | null = "unset";
-    await act(async () => {
-      failure = await result.current.setMode("full_autonomous");
-    });
-    expect(failure).toBeNull();
-    expect(result.current.mode).toBe("full_autonomous");
-    expect(settings.get(AUTONOMY_KEY)).toBe("full_autonomous");
-    expect(mockInvoke).toHaveBeenCalledWith("set_setting", {
-      key: AUTONOMY_KEY,
-      value: "full_autonomous",
-    });
-
-    failNextSet.current = true;
-    await act(async () => {
-      failure = await result.current.setMode("supervised");
-    });
-    expect(failure).toBe("disk refused");
-    expect(result.current.mode).toBe("full_autonomous");
-    expect(result.current.error).toBe("disk refused");
-  });
-
-  it("shares one instance between two surfaces: a write in one reflects in both", async () => {
+  it("shares one access store instance between two surfaces", async () => {
     function Reader({
       autonomy,
       label,
@@ -102,10 +71,12 @@ describe("useAutonomy", () => {
     }) {
       return (
         <div>
-          <span data-testid={`mode-${label}`}>{autonomy.mode}</span>
+          <span data-testid={`profile-${label}`}>
+            {autonomy.access.profile}
+          </span>
           <button
             type="button"
-            onClick={() => void autonomy.setMode("full_autonomous")}
+            onClick={() => void autonomy.access.setProfile("supervised")}
           >
             set-{label}
           </button>
@@ -122,24 +93,21 @@ describe("useAutonomy", () => {
       );
     }
     render(<Harness />);
-    // Both surfaces start on the persisted default (no focus-resync needed).
     await waitFor(() =>
-      expect(screen.getByTestId("mode-settings")).toHaveTextContent(
-        "semi_autonomous"
+      expect(screen.getByTestId("profile-settings")).toHaveTextContent(
+        "standard"
       )
     );
-    expect(screen.getByTestId("mode-header")).toHaveTextContent(
-      "semi_autonomous"
-    );
-    // A change made in the header surface reflects in Settings immediately.
+    expect(screen.getByTestId("profile-header")).toHaveTextContent("standard");
+
     fireEvent.click(screen.getByRole("button", { name: "set-header" }));
     await waitFor(() =>
-      expect(screen.getByTestId("mode-settings")).toHaveTextContent(
-        "full_autonomous"
+      expect(screen.getByTestId("profile-settings")).toHaveTextContent(
+        "supervised"
       )
     );
-    expect(screen.getByTestId("mode-header")).toHaveTextContent(
-      "full_autonomous"
+    expect(screen.getByTestId("profile-header")).toHaveTextContent(
+      "supervised"
     );
   });
 });

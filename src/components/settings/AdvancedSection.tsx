@@ -9,11 +9,9 @@ import type { ResolvedSettingEntry } from "../../lib/tauri";
 import { useStrings } from "../../lib/useLocale";
 import {
   FLAG_DEFS,
-  MCP_SERVERS_KEY,
   PRESET_KEY,
   ROUTING_AGENT_KEY,
   ROUTING_CHAT_KEY,
-  summarizeMcpServers,
   summarizeRoutingProfile,
 } from "./model";
 import { Switch } from "../ui/switch";
@@ -176,33 +174,6 @@ export default function AdvancedSection({
                 ? t("common.loading")
                 : summarizeRoutingProfile(
                     resolvePowerVal(ROUTING_AGENT_KEY),
-                    locale
-                  )}
-            </p>
-          </div>
-        </div>
-
-        <div className="nex-settings-subsection">
-          <div className="nex-settings-subsection-head">
-            <h4 className="nex-settings-subsection-title">
-              {t("settings.mcpTitle")}
-            </h4>
-            <p className="nex-settings-subsection-hint">
-              {t("settings.mcpHint")}
-            </p>
-          </div>
-          <div className="nex-settings-kv-row">
-            <div className="nex-settings-label-row">
-              <span className="nex-settings-label">
-                {t("settings.mcpServers")}
-              </span>
-              <SettingSourceBadge entry={resolvedEntries?.[MCP_SERVERS_KEY]} />
-            </div>
-            <p className="nex-settings-value nex-settings-kv-value">
-              {advancedValues === null
-                ? t("common.loading")
-                : summarizeMcpServers(
-                    resolvePowerVal(MCP_SERVERS_KEY),
                     locale
                   )}
             </p>

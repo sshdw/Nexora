@@ -57,7 +57,7 @@ import {
   matchesAnyCombo,
   matchesCombo,
 } from "./lib/shortcuts";
-import { useAppearance } from "./lib/useAppearance";
+import { applyTheme, useAppearance } from "./lib/useAppearance";
 import { useAttachments } from "./lib/useAttachments";
 import { useAutonomy } from "./lib/useAutonomy";
 import { LocaleProvider, useLocale, useStrings } from "./lib/useLocale";
@@ -72,7 +72,11 @@ import {
 } from "./lib/useSetupChecklist";
 import { readLastSession, rememberSession } from "./lib/lastSession";
 import { useOverlayRouter } from "./lib/useOverlayRouter";
-import { attachFile, type ConnectionModelCapabilities } from "./lib/tauri";
+import {
+  attachFile,
+  getResolvedSettings,
+  type ConnectionModelCapabilities,
+} from "./lib/tauri";
 import {
   formatLocalGroupName,
   isLocalProvider,
@@ -246,6 +250,38 @@ function AppShell() {
   // other immediately (no mirrors, no focus-resync).
   // The lifted store also owns the live persisted access profile shared by both panes and Settings.
   const autonomy = useAutonomy();
+  // E2: apply project-scope theme override at launch / workspace switch, and
+  // restore the personal theme when leaving a themed workspace or when the
+  // project has no theme override. Wait for `appearance.loaded` so we never
+  // race `useAppearance`'s startup `getSetting("appearance.theme")`.
+  useEffect(() => {
+    if (!appearance.loaded) return;
+    if (!workspace.root) {
+      applyTheme(appearance.theme);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const payload = await getResolvedSettings();
+        if (cancelled || !payload) return;
+        const themeEntry = payload.entries["appearance.theme"];
+        if (
+          themeEntry?.source === "project" &&
+          (themeEntry.value === "dark" || themeEntry.value === "light")
+        ) {
+          applyTheme(themeEntry.value);
+        } else {
+          applyTheme(appearance.theme);
+        }
+      } catch {
+        // Optional in standalone harnesses that do not mount layered settings IPC.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.root, appearance.theme, appearance.loaded]);
   // Command palette (Ctrl+K): launcher over the registry in lib/commands.ts.
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Shortcuts help dialog (Ctrl+/): grouped table over lib/shortcuts.ts.
@@ -1330,9 +1366,6 @@ function AppShell() {
                 planMode={draftThreadAgentMode ? draftThreadPlanMode : false}
                 onPlanModeChange={setDraftThreadPlanMode}
                 autonomy={autonomy}
-                onAutonomyChange={(mode) => {
-                  void autonomy.setMode(mode);
-                }}
                 selectedModel={providers.selectedModel}
                 models={providerModels}
                 onSelectModel={selectModel}

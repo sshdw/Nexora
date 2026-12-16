@@ -202,35 +202,85 @@ function GroupHarness({
   );
 }
 
+let originalOffsetLeft: PropertyDescriptor | undefined;
+let originalOffsetWidth: PropertyDescriptor | undefined;
+
 beforeAll(() => {
   vi.stubGlobal("ResizeObserver", ControlledResizeObserver);
-  // jsdom answers 0×0 for every element. The measurement reads layout
-  // rects, so the harness supplies them: a container from `setTrack`, a
-  // segment from `setBox` (+ the segment height the sheet gives it).
+  originalOffsetLeft = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "offsetLeft"
+  );
+  originalOffsetWidth = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "offsetWidth"
+  );
+  // jsdom answers 0 for layout offsets. The measurement reads transform-
+  // invariant layout coordinates (`offsetLeft` / `offsetWidth`), so the
+  // harness supplies them from `setBox`.
+  Object.defineProperty(HTMLElement.prototype, "offsetLeft", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return Number(this.dataset.testOffsetLeft ?? 0);
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return Number(this.dataset.testOffsetWidth ?? 0);
+    },
+  });
+  // Keep `getBoundingClientRect` scaled when an ancestor sets `transform: scale(...)`
+  // so tests can prove `measure()` ignores CSS transforms.
+  const ancestorScale = (start: HTMLElement): number => {
+    let scale = 1;
+    let cur: HTMLElement | null = start;
+    while (cur !== null) {
+      const m = /scale\(([\d.]+)\)/.exec(cur.style.transform);
+      if (m) scale *= Number(m[1]);
+      cur = cur.parentElement;
+    }
+    return scale;
+  };
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
+      const scale = ancestorScale(this);
       if (this.classList.contains("nex-seg")) {
         return makeRect(
           0,
           0,
-          Number(this.dataset.testRectWidth ?? 0),
-          Number(this.dataset.testRectHeight ?? 0)
+          Number(this.dataset.testRectWidth ?? 0) * scale,
+          Number(this.dataset.testRectHeight ?? 0) * scale
         );
       }
       const group = this.closest(".nex-seg");
       if (group === null) return makeRect(0, 0, 0, 0);
       const track = group.getBoundingClientRect();
       return makeRect(
-        track.left + Number(this.dataset.testOffsetLeft ?? 0),
+        track.left + Number(this.dataset.testOffsetLeft ?? 0) * scale,
         track.top,
-        Number(this.dataset.testOffsetWidth ?? 0),
-        28
+        Number(this.dataset.testOffsetWidth ?? 0) * scale,
+        28 * scale
       );
     }
   );
 });
 
 afterAll(() => {
+  if (originalOffsetLeft) {
+    Object.defineProperty(
+      HTMLElement.prototype,
+      "offsetLeft",
+      originalOffsetLeft
+    );
+  }
+  if (originalOffsetWidth) {
+    Object.defineProperty(
+      HTMLElement.prototype,
+      "offsetWidth",
+      originalOffsetWidth
+    );
+  }
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -460,6 +510,25 @@ describe("Glide Select seat (geometry contract)", () => {
     expect(right + layout.padding).toBeCloseTo(layout.track, 2);
   });
 
+  it("measures layout offsetWidth inside a scaled wrapper (transform-invariant)", () => {
+    render(
+      <div style={{ transform: "scale(0.96)" }}>
+        <GroupHarness />
+      </div>
+    );
+    const root = group();
+    const [chat, agent] = segments();
+    setBox(chat!, 2, 100);
+    setBox(agent!, 104, 100);
+    fireResize();
+
+    expect(chat!.getBoundingClientRect().width).toBeCloseTo(96, 2);
+    expect(root.style.getPropertyValue("--seg-indicator-w")).toBe(
+      `${chat!.offsetWidth}px`
+    );
+    expect(root.style.getPropertyValue("--seg-indicator-x")).toBe("2px");
+  });
+
   it("leaves the segment's corners to the sheet, not to a utility class", () => {
     render(<GroupHarness />);
     // A `rounded-*` utility sits in a later cascade layer than the sheet,
@@ -597,9 +666,9 @@ describe("components.css contract (G-18)", () => {
     expect(marker![1]).toContain("transform: translateX(var(--seg-indicator-x");
     expect(marker![1]).toContain("background: var(--background)");
     expect(marker![1]).toContain("border-radius: var(--seg-radius)");
-    // Stage 13 CFS-6: SegmentedGroup indicator glides on 160ms --ease-in-out.
+    // Stage 15 #55: SegmentedGroup indicator glides on 160ms --ease-out.
     expect(marker![1]).toContain(
-      "transition: transform var(--motion-duration-popover) var(--ease-in-out)"
+      "transition: transform var(--motion-duration-popover) var(--ease-out)"
     );
     // The gate in motion.css reaches transitions only, never keyframes.
     expect(marker![1]).not.toContain("animation");

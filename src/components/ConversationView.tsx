@@ -30,7 +30,6 @@ import type { CSSProperties } from "react";
 
 import { formatClockTime } from "../lib/format";
 import {
-  agentSetMode,
   cancelAgentRun,
   compactConversationContext,
   continueAgentRun,
@@ -42,7 +41,6 @@ import {
   resolveAgentApproval,
   resumeAgentRun,
   startAgentRun,
-  type AutonomyMode,
   type CompactionResult,
   type ConnectionModelCapabilities,
   type PlanDecisionKind,
@@ -795,31 +793,6 @@ export default function ConversationView({
       void loadRunCheckpoints(runId);
     },
     [loadRunCheckpoints]
-  );
-
-  const handleAutonomyChange = useCallback(
-    async (mode: AutonomyMode) => {
-      // Single-source write (NEX-FE-003): the store optimistically updates
-      // and rolls back on failure, so Settings reflects the change (or its
-      // rollback) immediately. A rejected persist surfaces here and skips
-      // the live-switch, as before.
-      const failure = await autonomy.setMode(mode);
-      if (failure !== null) {
-        setAgentError(failure);
-        return;
-      }
-      // Live-switch any active run's gate (DP-AUTONOMY): parked approval stays.
-      for (const run of runs) {
-        if (run.status === "running" || run.status === "paused") {
-          try {
-            await agentSetMode(run.run_id, mode);
-          } catch {
-            // Best-effort: a run that just finished will miss, ignore.
-          }
-        }
-      }
-    },
-    [autonomy, runs]
   );
 
   const clearAcceptedDraft = (submittedDraft: typeof chatDraftRef.current) => {
@@ -1623,7 +1596,6 @@ export default function ConversationView({
         planMode={agentMode ? planMode : false}
         onPlanModeChange={setPlanMode}
         autonomy={autonomy}
-        onAutonomyChange={(mode) => void handleAutonomyChange(mode)}
         selectedModel={selectedModel}
         models={models}
         onSelectModel={onSelectModel}

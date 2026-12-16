@@ -28,19 +28,22 @@ function isTheme(value: string | null): value is Theme {
  * `src/styles/tokens.css`. `high-contrast` remains available as a
  * manual `data-theme="high-contrast"` / `.nex-theme-high-contrast`
  * override (token mechanism only; no toggle UI yet). */
-function applyTheme(theme: Theme): void {
+export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
 }
 
 export interface AppearanceStore {
   /** The active theme; OS-matched default until a valid persisted value loads. */
   theme: Theme;
+  /** True once the initial persisted theme read has settled. */
+  loaded?: boolean;
   /** Validate, persist, and apply a theme selection. */
   setTheme: (theme: Theme) => Promise<void>;
 }
 
 export function useAppearance(): AppearanceStore {
   const [theme, setThemeState] = useState<Theme>("dark");
+  const [loaded, setLoaded] = useState(false);
 
   // Load the persisted theme once at startup so the visual preference is
   // restored before (or as) the first paint settles. A missing or
@@ -73,6 +76,8 @@ export function useAppearance(): AppearanceStore {
       } catch {
         // Offline-safe: settings live in local SQLite; a transient read
         // failure leaves the dark default without blocking startup.
+      } finally {
+        if (!cancelled) setLoaded(true);
       }
     })();
     return () => {
@@ -90,5 +95,5 @@ export function useAppearance(): AppearanceStore {
 
   // Memoized store identity (NEX-FE-002 audit): App passes the store
   // object as a prop, so a fresh literal every render re-rendered Settings.
-  return useMemo(() => ({ theme, setTheme }), [theme, setTheme]);
+  return useMemo(() => ({ theme, loaded, setTheme }), [theme, loaded, setTheme]);
 }

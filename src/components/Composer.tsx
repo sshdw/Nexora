@@ -74,7 +74,6 @@ import { formatBytes } from "../lib/format";
 import {
   openExternalUrl,
   type Attachment,
-  type AutonomyMode,
   type ConnectionModelCapabilities,
 } from "../lib/tauri";
 import type { AutonomyStore } from "../lib/useAutonomy";
@@ -151,9 +150,8 @@ export interface ComposerProps {
   /** Agent-only Plan toggle: visible and enabled only when `agentMode` is true. */
   planMode?: boolean;
   onPlanModeChange?: (planMode: boolean) => void;
-  /** Lifted autonomy store — the only source for the mode pills. */
+  /** Lifted autonomy store — owns the shared access profile store. */
   autonomy: AutonomyStore;
-  onAutonomyChange: (mode: AutonomyMode) => void;
   /** Selected model, or null when none is configured. */
   selectedModel: string | null;
   /** Models offered by the selected provider (empty until a
