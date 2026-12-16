@@ -10,7 +10,6 @@
 
 .nex-window-chrome {
   position: relative;
-  z-index: calc(var(--nex-sys-z-dialog) + 1);
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -29,6 +28,8 @@
 }
 
 .nex-window-chrome-controls {
+  position: relative;
+  z-index: calc(var(--nex-sys-z-dialog) + 1);
   display: flex;
   align-items: stretch;
   height: 100%;

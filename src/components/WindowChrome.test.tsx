@@ -22,8 +22,10 @@ describe("WindowChrome (#50)", () => {
     );
 
     const bar = container.querySelector(".nex-window-chrome");
+    const controls = container.querySelector(".nex-window-chrome-controls");
     expect(bar).not.toBeNull();
-    expect(bar).toHaveAttribute("data-nex-window-chrome", "");
+    expect(bar).not.toHaveAttribute("data-nex-window-chrome");
+    expect(controls).toHaveAttribute("data-nex-window-chrome", "");
     expect(bar).toHaveAttribute("data-tauri-drag-region");
     expect(container.querySelector(".nex-tabstrip")).toBeNull();
     expect(container.querySelector(".nex-window-chrome-divider")).toBeNull();
@@ -89,16 +91,14 @@ describe("WindowChrome (#50)", () => {
     }
   });
 
-  it("no-ops cleanly in non-Tauri environments when buttons or bar are clicked", () => {
-    const { container } = render(
+  it("no-ops cleanly in non-Tauri environments when buttons are clicked", () => {
+    render(
       <LocaleProvider>
         <WindowChrome />
       </LocaleProvider>
     );
 
-    const bar = container.querySelector(".nex-window-chrome")!;
     expect(() => {
-      fireEvent.doubleClick(bar);
       fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
       fireEvent.click(screen.getByRole("button", { name: "Maximize" }));
       fireEvent.click(screen.getByRole("button", { name: "Close" }));

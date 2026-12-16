@@ -34,7 +34,7 @@
 }
 
 .nex-app.is-full-overlay {
-  padding: var(--shell-frame);
+  padding: 0 var(--shell-frame) var(--shell-frame) var(--shell-frame);
 }
 
 /* Right-hand shell column: top chrome bar (ConversationTabs) sits on the

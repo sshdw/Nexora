@@ -137,7 +137,9 @@ describe("unified collapsible left sidebar tokens & flex shell (CFS-3)", () => {
     expect(declaration(app, "gap")).toBe("var(--shell-gap)");
 
     const fullOverlayApp = ruleBody(shellSheet, ".nex-app.is-full-overlay");
-    expect(declaration(fullOverlayApp, "padding")).toBe("var(--shell-frame)");
+    expect(declaration(fullOverlayApp, "padding")).toBe(
+      "0 var(--shell-frame) var(--shell-frame) var(--shell-frame)"
+    );
 
     const shellBody = ruleBody(shellSheet, ".nex-shell-body");
     expect(declaration(shellBody, "display")).toBe("flex");
@@ -146,10 +148,17 @@ describe("unified collapsible left sidebar tokens & flex shell (CFS-3)", () => {
     const windowChrome = ruleBody(tabsSheet, ".nex-window-chrome");
     expect(declaration(windowChrome, "height")).toBe("var(--chrome-height)");
     expect(declaration(windowChrome, "background")).toBe("transparent");
+    expect(declaration(windowChrome, "z-index")).toBeUndefined();
+
+    const windowChromeControls = ruleBody(tabsSheet, ".nex-window-chrome-controls");
+    expect(declaration(windowChromeControls, "z-index")).toBe(
+      "calc(var(--nex-sys-z-dialog) + 1)"
+    );
 
     const tabstrip = ruleBody(tabsSheet, ".nex-tabstrip");
     expect(declaration(tabstrip, "background")).toBe("transparent");
     expect(declaration(tabstrip, "border-bottom")).toBe("none");
+    expect(declaration(tabstrip, "z-index")).toBeUndefined();
 
     const workspace = ruleBody(shellSheet, ".nex-workspace");
     expect(declaration(workspace, "position")).toBe("relative");

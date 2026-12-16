@@ -31,11 +31,12 @@ const FOCUSABLE_SELECTOR = [
 const MODAL_EXIT_MS = 140;
 
 /**
- * Mark `element` inert while exempting any `[data-nex-window-chrome]` title
- * bar so window drag and minimize/maximize/close remain interactive while a
- * modal is open. When a sibling container wraps the chrome bar (e.g.
- * `.nex-shell-body`), recurse into its children so the rest of the subtree
- * is inerted without inerting the chrome bar itself.
+ * Mark `element` inert while exempting `[data-nex-window-chrome]` window
+ * controls (minimize/maximize/close) so they remain interactive while a modal
+ * is open. When an ancestor container wraps the controls (e.g.
+ * `.nex-shell-body` or `.nex-window-chrome`), recurse into its children so
+ * sibling subtrees (workspace, tabstrip) are inerted without inerting the
+ * controls themselves.
  */
 function inertSubtreeExemptingChrome(
   element: HTMLElement,

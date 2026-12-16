@@ -291,13 +291,17 @@ describe("ModalShell — Stage 13 scrim & reduced motion", () => {
     expect(document.activeElement).toBe(cancelBtn);
   });
 
-  it("exempts WindowChrome from inertness while inerting sibling workspace content (#50)", () => {
+  it("exempts WindowChrome controls from inertness while inerting tabstrip and workspace content (#50)", () => {
     const view = render(
       <LocaleProvider>
         <div className="nex-app">
           <aside data-testid="dock">Dock</aside>
           <div className="nex-shell-body" data-testid="shell-body">
-            <WindowChrome />
+            <WindowChrome>
+              <div className="nex-tabstrip" data-testid="tabstrip-slot">
+                <button type="button">Tab</button>
+              </div>
+            </WindowChrome>
             <div className="nex-workspace" data-testid="workspace">
               <button type="button">Workspace action</button>
             </div>
@@ -311,18 +315,23 @@ describe("ModalShell — Stage 13 scrim & reduced motion", () => {
 
     const dock = screen.getByTestId("dock");
     const shellBody = screen.getByTestId("shell-body");
+    const tabstrip = screen.getByTestId("tabstrip-slot");
     const workspace = screen.getByTestId("workspace");
-    const chrome = view.container.querySelector<HTMLElement>(
-      "[data-nex-window-chrome]"
+    const bar = view.container.querySelector<HTMLElement>(".nex-window-chrome")!;
+    const controls = view.container.querySelector<HTMLElement>(
+      ".nex-window-chrome-controls[data-nex-window-chrome]"
     )!;
 
     expect(dock.inert).toBe(true);
     expect(shellBody.inert).toBeFalsy();
-    expect(chrome.inert).toBeFalsy();
+    expect(bar.inert).toBeFalsy();
+    expect(tabstrip.inert).toBe(true);
+    expect(controls.inert).toBeFalsy();
     expect(workspace.inert).toBe(true);
 
     view.unmount();
     expect(dock.inert).toBe(false);
+    expect(tabstrip.inert).toBe(false);
     expect(workspace.inert).toBe(false);
   });
 

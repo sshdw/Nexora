@@ -7,7 +7,7 @@
 //! All `@tauri-apps/api/window` calls are guarded behind `__TAURI_INTERNALS__`
 //! so Vitest and browser previews render cleanly without throwing.
 
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { useStrings } from "../lib/useLocale";
@@ -78,32 +78,16 @@ export default function WindowChrome({ children }: WindowChromeProps) {
 
   const hasContent = Boolean(children);
 
-  const handleBarDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
-    const target = event.target;
-    if (
-      target !== event.currentTarget &&
-      !(
-        target instanceof Element &&
-        target.hasAttribute("data-tauri-drag-region")
-      )
-    ) {
-      return;
-    }
-    handleToggleMaximize();
-  };
-
   return (
     <div
       className="nex-window-chrome"
-      data-nex-window-chrome=""
       data-tauri-drag-region
-      onDoubleClick={handleBarDoubleClick}
     >
       {children}
       {hasContent && (
         <span className="nex-window-chrome-divider" aria-hidden="true" />
       )}
-      <div className="nex-window-chrome-controls">
+      <div className="nex-window-chrome-controls" data-nex-window-chrome="">
         <button
           type="button"
           className="nex-window-chrome-btn"
