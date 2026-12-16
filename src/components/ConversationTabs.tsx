@@ -98,11 +98,17 @@ export default function ConversationTabs({
   };
 
   return (
-    <div className="nex-tabstrip" role="region" aria-label={t("tabs.region")}>
+    <div
+      className="nex-tabstrip"
+      role="region"
+      aria-label={t("tabs.region")}
+      data-tauri-drag-region
+    >
       <div
         className="nex-tabstrip-list"
         role={tabs.length > 0 ? "tablist" : undefined}
         aria-label={tabs.length > 0 ? t("tabs.list") : undefined}
+        data-tauri-drag-region
       >
         {tabs.map((tab, index) => {
           const selected = tab.id === activeId;

@@ -15,14 +15,24 @@
   align-items: center;
   justify-content: flex-end;
   height: var(--chrome-height);
+  min-height: var(--chrome-height);
   flex-shrink: 0;
-  background: var(--bg-surface-1);
+  background: transparent;
+}
+
+.nex-window-chrome-divider {
+  width: 1px;
+  height: var(--space-md);
+  flex-shrink: 0;
+  background: var(--border);
+  margin-inline: var(--space-xxs);
 }
 
 .nex-window-chrome-controls {
   display: flex;
   align-items: stretch;
   height: 100%;
+  flex-shrink: 0;
 }
 
 .nex-window-chrome-btn {
@@ -57,12 +67,13 @@
   display: flex;
   align-items: center;
   gap: var(--space-xs);
+  flex: 1 1 auto;
+  min-width: 0;
   height: var(--chrome-height);
   min-height: var(--chrome-height);
-  padding: var(--space-xxs) var(--space-sm);
-  background: var(--bg-surface-1);
+  padding: 0 var(--space-xs) 0 var(--space-sm);
+  background: transparent;
   border-bottom: none;
-  flex-shrink: 0;
 }
 
 .nex-tabstrip-list {
@@ -71,6 +82,7 @@
   gap: var(--space-xxs);
   flex: 1 1 auto;
   min-width: 0;
+  height: 100%;
   overflow-x: auto;
   overflow-y: hidden;
 }

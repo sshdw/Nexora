@@ -143,8 +143,12 @@ describe("unified collapsible left sidebar tokens & flex shell (CFS-3)", () => {
     expect(declaration(shellBody, "display")).toBe("flex");
     expect(declaration(shellBody, "flex-direction")).toBe("column");
 
+    const windowChrome = ruleBody(tabsSheet, ".nex-window-chrome");
+    expect(declaration(windowChrome, "height")).toBe("var(--chrome-height)");
+    expect(declaration(windowChrome, "background")).toBe("transparent");
+
     const tabstrip = ruleBody(tabsSheet, ".nex-tabstrip");
-    expect(declaration(tabstrip, "background")).toBe("var(--bg-surface-1)");
+    expect(declaration(tabstrip, "background")).toBe("transparent");
     expect(declaration(tabstrip, "border-bottom")).toBe("none");
 
     const workspace = ruleBody(shellSheet, ".nex-workspace");

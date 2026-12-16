@@ -1516,23 +1516,24 @@ function AppShell() {
           </NavigationProvider>
         )}
         <div className="nex-shell-body">
-          <WindowChrome />
-          {!showFullOverlays && (
-            <ConversationTabs
-              tabs={tabs.openIds.map(resolveTab)}
-              activeId={tabs.activeId}
-              splitId={tabs.splitId}
-              onActivate={(id) => {
-                tabs.activate(id);
-                router.closeAll();
-              }}
-              onClose={tabs.close}
-              splitOpen={tabs.splitId !== null}
-              onToggleSplit={handleToggleSplit}
-              inspectorOpen={inspectorOpen}
-              onToggleInspector={toggleInspector}
-            />
-          )}
+          <WindowChrome>
+            {!showFullOverlays && (
+              <ConversationTabs
+                tabs={tabs.openIds.map(resolveTab)}
+                activeId={tabs.activeId}
+                splitId={tabs.splitId}
+                onActivate={(id) => {
+                  tabs.activate(id);
+                  router.closeAll();
+                }}
+                onClose={tabs.close}
+                splitOpen={tabs.splitId !== null}
+                onToggleSplit={handleToggleSplit}
+                inspectorOpen={inspectorOpen}
+                onToggleInspector={toggleInspector}
+              />
+            )}
+          </WindowChrome>
           <div className="nex-workspace">
             <div className="nex-main" id="nex-main-content" tabIndex={-1}>
               {showFullOverlays ? (
