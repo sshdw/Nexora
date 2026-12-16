@@ -386,7 +386,7 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
         }
         case "get_web_access_config":
           return {
-            enabled: state.settings.get("agent.web.enabled") === "true",
+            enabled: state.settings.get("agent.web.enabled") !== "false",
             search_backend:
               state.settings.get("agent.web.search_backend") ?? "ddg",
             searxng_url: state.settings.get("agent.web.searxng_url") ?? null,
@@ -454,8 +454,10 @@ afterEach(() => {
 
 function Harness({
   workspaceRoot = "/tmp/workspace",
+  onAccessProfileApplied,
 }: {
   workspaceRoot?: string | null;
+  onAccessProfileApplied?: (profile: import("../lib/tauri").AccessProfile) => void;
 }) {
   const store = useProviders();
   const spendLimit = useSpendLimit();
@@ -473,14 +475,21 @@ function Harness({
       spendLimit={spendLimit}
       autonomy={autonomy}
       onDataCleared={() => {}}
+      onAccessProfileApplied={onAccessProfileApplied}
     />
   );
 }
 
-function renderSettings(props?: { workspaceRoot?: string | null }) {
+function renderSettings(props?: {
+  workspaceRoot?: string | null;
+  onAccessProfileApplied?: (profile: import("../lib/tauri").AccessProfile) => void;
+}) {
   return render(
     <LocaleProvider>
-      <Harness workspaceRoot={props?.workspaceRoot} />
+      <Harness
+        workspaceRoot={props?.workspaceRoot}
+        onAccessProfileApplied={props?.onAccessProfileApplied}
+      />
     </LocaleProvider>
   );
 }
@@ -996,13 +1005,13 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     const toggle = await screen.findByRole("switch", {
       name: /Web access/i,
     });
-    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
 
     fireEvent.click(toggle);
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("set_setting", {
         key: "agent.web.enabled",
-        value: "true",
+        value: "false",
       })
     );
 
@@ -1325,6 +1334,7 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
 
   it("shows a single clear alert when enabling web access in Project scope is denied (restrict-only)", async () => {
     state.workspaceRootOverride = "/tmp/workspace";
+    state.settings.set("agent.web.enabled", "false");
     renderSettings({ workspaceRoot: "/tmp/workspace" });
     const scopeGroup = await screen.findByRole("radiogroup", {
       name: "Save to",
@@ -1357,5 +1367,43 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
       );
       expect(alerts[0].closest(".nex-settings-pane-head")).toBeNull();
     });
+  });
+
+  it("calls onAccessProfileApplied on personal-scope profile save but not on project-scope save", async () => {
+    const onAccessProfileApplied = vi.fn();
+    renderSettings({
+      workspaceRoot: "/tmp/workspace",
+      onAccessProfileApplied,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Agent & budgets" }));
+
+    const profileGroup = await screen.findByRole("radiogroup", {
+      name: "Access profile",
+    });
+    fireEvent.click(
+      within(profileGroup).getByRole("radio", { name: "Ask permissions" })
+    );
+    await waitFor(() =>
+      expect(onAccessProfileApplied).toHaveBeenCalledWith("supervised")
+    );
+
+    onAccessProfileApplied.mockClear();
+
+    const scopeGroup = screen.getByRole("radiogroup", { name: "Save to" });
+    fireEvent.click(
+      within(scopeGroup).getByRole("radio", { name: "Project (.nexora)" })
+    );
+    fireEvent.click(
+      within(profileGroup).getByRole("radio", { name: "Ask permissions" })
+    );
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("save_scoped_setting", {
+        scope: "project",
+        key: "agent.access_profile",
+        value: "supervised",
+        sessionOverrides: null,
+      })
+    );
+    expect(onAccessProfileApplied).not.toHaveBeenCalled();
   });
 });

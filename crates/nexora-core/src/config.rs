@@ -57,7 +57,10 @@ pub const ACCESS_PROFILE_KEY: &str = "agent.access_profile";
 /// (`full_access` / `full_autonomous`) is honored. Personal `app_settings` only;
 /// never writable or elevatable via `.nexora/config.json`.
 pub const FULL_ACCESS_ACKNOWLEDGED_KEY: &str = "agent.full_access_acknowledged";
-/// Settings key holding the agent autonomy mode.
+/// Read-compatible legacy settings key for the former agent autonomy mode.
+/// Not a live control: [`ACCESS_PROFILE_KEY`] is the sole persisted enforcement
+/// source, while this constant and its layered-key entry remain accepted so
+/// existing `.nexora/config.json` files continue to parse without error.
 pub const AUTONOMY_KEY: &str = "agent.autonomy";
 /// Settings key holding the per-run spend guard, in micro-USD.
 pub const SPEND_LIMIT_KEY: &str = "agent.spend_limit_micro_usd";
@@ -66,7 +69,8 @@ pub const APPROVAL_TIMEOUT_KEY: &str = "agent.approval_timeout_secs";
 /// Settings key holding the per-run maximum concurrent subagents (`1..=6`, default `3`).
 pub const SUBAGENT_MAX_CONCURRENCY_KEY: &str = "agent.subagent_max_concurrency";
 /// Settings key controlling whether agent web tools (`web_search`, `web_fetch`)
-/// are enabled (default `false`; `.nexora/config.json` may never enable this).
+/// are enabled (default `true`; `.nexora/config.json` may only disable this,
+/// never enable it).
 pub const WEB_ENABLED_KEY: &str = "agent.web.enabled";
 /// Settings key selecting the web search backend (`ddg`, `tavily`, `brave`, `exa`, `searxng`).
 pub const WEB_SEARCH_BACKEND_KEY: &str = "agent.web.search_backend";

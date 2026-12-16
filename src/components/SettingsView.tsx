@@ -370,6 +370,9 @@ export interface SettingsViewProps {
   onOpenImport?: () => void;
   /** Export the active conversation (wired by App; hidden when absent). */
   onExportActive?: () => void;
+  /** Invoked after a personal-scope access profile save succeeds so App can
+   * live-switch active runs without restarting them. */
+  onAccessProfileApplied?: (profile: AccessProfile) => void;
 }
 
 export default function SettingsView({
@@ -386,6 +389,7 @@ export default function SettingsView({
   initialSection = "appearance",
   onOpenImport,
   onExportActive,
+  onAccessProfileApplied,
 }: SettingsViewProps) {
   const { t } = useStrings();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
@@ -691,6 +695,9 @@ export default function SettingsView({
     }
     const err = await autonomy.access.setProfile(profile, options);
     await refreshResolvedSettings();
+    if (err === null) {
+      onAccessProfileApplied?.(profile);
+    }
     return err;
   };
 

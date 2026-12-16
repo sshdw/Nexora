@@ -1151,12 +1151,14 @@ mod tests {
         semi_no_ckpt.bind_workspace(&ws);
         assert!(semi_no_ckpt.needs_approval(&ordinary_write));
 
-        // Supervised mode still prompts even with verified checkpoints.
+        // AccessProfile decides: Standard + verified checkpoints auto-approves
+        // ordinary writes regardless of internal AutonomyMode, while
+        // AccessProfile::Supervised below still prompts.
         let sup_mode_gate = ApprovalGate::new(AutonomyMode::Supervised)
             .with_access(AccessContext::fixed(AccessProfile::Standard))
             .with_checkpoints(Some(store.clone()));
         sup_mode_gate.bind_workspace(&ws);
-        assert!(sup_mode_gate.needs_approval(&ordinary_write));
+        assert!(!sup_mode_gate.needs_approval(&ordinary_write));
 
         let sup_access = AccessContext::fixed(AccessProfile::Supervised);
         let sup_gate = ApprovalGate::new(AutonomyMode::FullAutonomous)

@@ -1578,14 +1578,24 @@ fn e2e_autonomy_setting_respected() {
     let ws = e2e_workspace("autonomy");
     let conversation_id = create_conversation(&db, "autonomy");
 
-    // Set setting to full_autonomous without acknowledgment -> must fail closed to SemiAutonomous.
+    // Legacy agent.autonomy alone is ignored; agent.access_profile is the single source of truth.
     SettingsService::new(&db)
         .write("agent.autonomy", Some("full_autonomous"))
+        .expect("write legacy setting");
+    assert_eq!(
+        crate::application::agent::service::resolve_autonomy_mode(&db),
+        AutonomyMode::SemiAutonomous,
+        "legacy agent.autonomy must not elevate autonomy"
+    );
+
+    // Set agent.access_profile to full_access without acknowledgment -> must fail closed to SemiAutonomous.
+    SettingsService::new(&db)
+        .write("agent.access_profile", Some("full_access"))
         .expect("write setting");
     assert_eq!(
         crate::application::agent::service::resolve_autonomy_mode(&db),
         AutonomyMode::SemiAutonomous,
-        "unacknowledged full_autonomous must fail closed to semi"
+        "unacknowledged full_access must fail closed to semi"
     );
 
     // Explicit user risk acknowledgment enables FullAutonomous.
@@ -1658,7 +1668,7 @@ fn e2e_autonomy_setting_respected() {
         }
     }
 
-    // No approval should have been requested in full_autonomous
+    // No approval should have been requested under acknowledged Full access
     let approval_requested_in_stream = frames.iter().any(|f| {
         matches!(
             f,
@@ -1669,8 +1679,8 @@ fn e2e_autonomy_setting_respected() {
         )
     });
     assert!(
-        approval_requested_in_stream,
-        "full_autonomous must retain the Standard checkpoint consent floor, got frames in {frames:?}"
+        !approval_requested_in_stream,
+        "acknowledged full_access must auto-approve without prompting, got frames in {frames:?}"
     );
 
     let last = frames.last().expect("frames");
@@ -1693,18 +1703,22 @@ fn e2e_autonomy_setting_respected() {
         run.mode
     );
 
-    // Legacy autonomy persists, while the access ceiling still requires consent.
+    // Tool executed directly under acknowledged Full access.
     let content = std::fs::read_to_string(ws.join("auto.txt")).expect("file exists");
     assert_eq!(content, "full auto");
 
-    // The actual consent and tool execution are both recorded.
+    // System auto-approval audit trail and tool execution are both recorded without pausing.
     let steps = AgentRunRepository::new(&db)
         .list_steps(run_id)
         .expect("steps");
-    let has_approval_step = steps.iter().any(|s| s.kind == "approval");
+    let has_full_access_auto_approval = steps.iter().any(|s| {
+        s.kind == "approval"
+            && s.observation.as_deref() == Some("auto_approved_full_access")
+            && s.decided_by.as_deref() == Some("system")
+    });
     assert!(
-        has_approval_step,
-        "the Standard checkpoint floor must record user consent, got {steps:?}"
+        has_full_access_auto_approval,
+        "acknowledged full_access must record system auto_approved_full_access audit step, got {steps:?}"
     );
     let has_tool = steps
         .iter()

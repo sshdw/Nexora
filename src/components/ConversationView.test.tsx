@@ -35,6 +35,7 @@ import { LOCALE_KEY, LocaleProvider } from "../lib/useLocale";
 import ConversationView from "./ConversationView";
 
 const {
+  agentSetModeMock,
   startAgentRunMock,
   decideRunPlanMock,
   continueAgentRunMock,
@@ -45,6 +46,7 @@ const {
   listPromptSkillsMock,
   compactConversationContextMock,
 } = vi.hoisted(() => ({
+  agentSetModeMock: vi.fn(async () => {}),
   startAgentRunMock: vi.fn(async () => ({ run_id: 99 })),
   decideRunPlanMock: vi.fn(async () => ({
     plan: {
@@ -89,6 +91,7 @@ const {
 
 vi.mock("../lib/tauri", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/tauri")>()),
+  agentSetMode: agentSetModeMock,
   startAgentRun: startAgentRunMock,
   decideRunPlan: decideRunPlanMock,
   continueAgentRun: continueAgentRunMock,
@@ -222,6 +225,7 @@ beforeEach(() => {
   conversationMessages = [];
   draftAttachments = [];
   agentRuns = [];
+  agentSetModeMock.mockClear();
   startAgentRunMock.mockClear();
   decideRunPlanMock.mockClear();
   continueAgentRunMock.mockClear();
@@ -1262,5 +1266,72 @@ describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover acti
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("live-switches running and paused runs via agentSetMode when access profile changes in the composer", async () => {
+    const makeRun = (
+      runId: number,
+      status: AgentRunView["status"]
+    ): AgentRunView => ({
+      run_id: runId,
+      conversation_id: 1,
+      status,
+      model: "gemini-3.6-flash",
+      started_at: 1000,
+      finished_at: status === "completed" ? 1010 : null,
+      error: null,
+      steps: [],
+      steps_loaded: true,
+      total_steps: 0,
+      pending_approval: null,
+    });
+
+    agentRuns = [
+      makeRun(11, "running"),
+      makeRun(12, "paused"),
+      makeRun(13, "completed"),
+    ];
+    const autonomy = autonomyStub({
+      access: {
+        profile: "standard",
+        fullAccessAcknowledged: true,
+        loading: false,
+        saving: false,
+        error: null,
+        reload: vi.fn(async () => {}),
+        setProfile: vi.fn(async () => null),
+      },
+    });
+
+    render(
+      <LocaleProvider>
+        <ConversationView
+          conversationId={1}
+          selectedProvider="gemini"
+          selectedModel="gemini-3.6-flash"
+          models={["gemini-3.6-flash"]}
+          onSelectModel={() => {}}
+          modelError={null}
+          autonomy={autonomy}
+          onOpenSettings={() => {}}
+          draft=""
+          setDraft={() => {}}
+          workspace={workspaceStub()}
+        />
+      </LocaleProvider>
+    );
+
+    const accessTrigger = screen.getByRole("button", {
+      name: tr("en", "access.label"),
+    });
+    fireEvent.click(accessTrigger);
+    fireEvent.click(await screen.findByRole("radio", { name: "Full access" }));
+
+    await waitFor(() => {
+      expect(autonomy.access.setProfile).toHaveBeenCalledWith("full_access");
+      expect(agentSetModeMock).toHaveBeenCalledWith(11, "full_autonomous");
+      expect(agentSetModeMock).toHaveBeenCalledWith(12, "full_autonomous");
+    });
+    expect(agentSetModeMock).toHaveBeenCalledTimes(2);
   });
 });

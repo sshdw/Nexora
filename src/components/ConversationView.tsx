@@ -28,8 +28,10 @@ import {
 } from "react";
 import type { CSSProperties } from "react";
 
+import { autonomyModeForProfile } from "../lib/accessProfileMode";
 import { formatClockTime } from "../lib/format";
 import {
+  agentSetMode,
   cancelAgentRun,
   compactConversationContext,
   continueAgentRun,
@@ -41,11 +43,13 @@ import {
   resolveAgentApproval,
   resumeAgentRun,
   startAgentRun,
+  type AccessProfile,
   type CompactionResult,
   type ConnectionModelCapabilities,
   type PlanDecisionKind,
   type PromptContextView,
 } from "../lib/tauri";
+import type { SetAccessProfileOptions } from "../lib/useAccessProfile";
 import type { AutonomyStore } from "../lib/useAutonomy";
 import { useAgentRun, type AgentRunView } from "../lib/useAgentRun";
 import { useAttachments } from "../lib/useAttachments";
@@ -793,6 +797,31 @@ export default function ConversationView({
       void loadRunCheckpoints(runId);
     },
     [loadRunCheckpoints]
+  );
+
+  const handleAccessProfileChange = useCallback(
+    async (
+      profile: AccessProfile,
+      options?: SetAccessProfileOptions
+    ): Promise<string | null> => {
+      const err =
+        options !== undefined
+          ? await autonomy.access.setProfile(profile, options)
+          : await autonomy.access.setProfile(profile);
+      if (err !== null) return err;
+      const mode = autonomyModeForProfile(profile);
+      for (const run of runs) {
+        if (run.status === "running" || run.status === "paused") {
+          try {
+            await agentSetMode(run.run_id, mode);
+          } catch {
+            // Best-effort live switch: the run may have completed concurrently.
+          }
+        }
+      }
+      return null;
+    },
+    [autonomy.access, runs]
   );
 
   const clearAcceptedDraft = (submittedDraft: typeof chatDraftRef.current) => {
@@ -1596,6 +1625,7 @@ export default function ConversationView({
         planMode={agentMode ? planMode : false}
         onPlanModeChange={setPlanMode}
         autonomy={autonomy}
+        onAccessProfileChange={handleAccessProfileChange}
         selectedModel={selectedModel}
         models={models}
         onSelectModel={onSelectModel}

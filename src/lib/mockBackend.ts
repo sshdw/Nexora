@@ -3612,7 +3612,7 @@ async function invoke(
       return existed;
     }
     case "get_web_access_config": {
-      const enabled = settings.get("agent.web.enabled") === "true";
+      const enabled = settings.get("agent.web.enabled") !== "false";
       const searchBackend = settings.get("agent.web.search_backend") ?? "ddg";
       const searxngUrl = settings.get("agent.web.searxng_url") ?? null;
       const maxResults = Number.parseInt(
