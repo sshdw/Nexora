@@ -79,6 +79,7 @@ export default function WindowChrome() {
   return (
     <div
       className="nex-window-chrome"
+      data-nex-window-chrome=""
       data-tauri-drag-region
       onDoubleClick={handleBarDoubleClick}
     >

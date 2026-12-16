@@ -475,9 +475,11 @@
    SCROLLBARS — WebView2/Chromium webkit bar from theme tokens.
    ============================================================ */
 @layer base {
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar-thumb) transparent;
+    }
   }
 
   *::-webkit-scrollbar {

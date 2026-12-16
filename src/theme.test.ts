@@ -1029,6 +1029,16 @@ describe("cascade — the merged sheets load inside a layer", () => {
     expect(block).toMatch(
       /\*::-webkit-scrollbar-button\s*\{\s*display:\s*none;\s*\}/
     );
+
+    // Chromium 121+/WebView2 disables `*::-webkit-scrollbar*` whenever
+    // `scrollbar-width` or `scrollbar-color` is set unconditionally on `*`.
+    // They may only appear inside `@supports not selector(::-webkit-scrollbar)`.
+    const withoutFallback = cssCode.replace(
+      /@supports\s+not\s+selector\(::-webkit-scrollbar\)\s*\{[\s\S]*?\n\s*\}/g,
+      ""
+    );
+    expect(withoutFallback).not.toMatch(/scrollbar-width\s*:/);
+    expect(withoutFallback).not.toMatch(/scrollbar-color\s*:/);
   });
 
   it("removes the platform's scrollbar buttons and leaves the corner transparent", () => {

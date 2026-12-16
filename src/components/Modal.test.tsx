@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import ConfirmDialog from "./ConfirmDialog";
 import ModalShell from "./Modal";
+import WindowChrome from "./WindowChrome";
 import { LocaleProvider } from "../lib/useLocale";
 
 afterEach(() => {
@@ -288,5 +289,69 @@ describe("ModalShell — Stage 13 scrim & reduced motion", () => {
     enableBtn.focus();
     fireEvent.keyDown(enableBtn, { key: "Tab" });
     expect(document.activeElement).toBe(cancelBtn);
+  });
+
+  it("exempts WindowChrome from inertness while inerting sibling workspace content (#50)", () => {
+    const view = render(
+      <LocaleProvider>
+        <div className="nex-app">
+          <aside data-testid="dock">Dock</aside>
+          <div className="nex-shell-body" data-testid="shell-body">
+            <WindowChrome />
+            <div className="nex-workspace" data-testid="workspace">
+              <button type="button">Workspace action</button>
+            </div>
+          </div>
+          <ModalShell title="Settings" onClose={() => {}}>
+            <button type="button">Done</button>
+          </ModalShell>
+        </div>
+      </LocaleProvider>
+    );
+
+    const dock = screen.getByTestId("dock");
+    const shellBody = screen.getByTestId("shell-body");
+    const workspace = screen.getByTestId("workspace");
+    const chrome = view.container.querySelector<HTMLElement>(
+      "[data-nex-window-chrome]"
+    )!;
+
+    expect(dock.inert).toBe(true);
+    expect(shellBody.inert).toBeFalsy();
+    expect(chrome.inert).toBeFalsy();
+    expect(workspace.inert).toBe(true);
+
+    view.unmount();
+    expect(dock.inert).toBe(false);
+    expect(workspace.inert).toBe(false);
+  });
+
+  it("runs the exit animation when a child close button invokes requestClose (#69)", async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    render(
+      <ModalShell title="Settings" onClose={onClose}>
+        {(requestClose) => (
+          <button type="button" onClick={requestClose}>
+            Close settings
+          </button>
+        )}
+      </ModalShell>
+    );
+
+    const backdrop = screen.getByRole("presentation");
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    expect(backdrop).toHaveAttribute("data-state", "open");
+    expect(dialog).toHaveAttribute("data-state", "open");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    expect(backdrop).toHaveAttribute("data-state", "closed");
+    expect(dialog).toHaveAttribute("data-state", "closed");
+    expect(onClose).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(140);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -231,20 +231,21 @@ export default function WebAccessSection({
             <p className="nex-settings-row-desc">{t("settings.webBackendHint")}</p>
           </div>
           <div className="nex-settings-row-control">
-            <Select
-              id="web-search-backend"
-              className="nex-settings-select-compact"
-              value={currentBackend}
-              disabled={saving || config === null}
-              options={BACKEND_OPTIONS.map((backend) => ({
-                value: backend,
-                label: t(`settings.webBackend.${backend}`),
-              }))}
-              onChange={(value) =>
-                handleBackendChange(value as WebSearchBackend)
-              }
-              aria-label={t("settings.webBackendLabel")}
-            />
+            <div className="nex-settings-select-compact">
+              <Select
+                id="web-search-backend"
+                value={currentBackend}
+                disabled={saving || config === null}
+                options={BACKEND_OPTIONS.map((backend) => ({
+                  value: backend,
+                  label: t(`settings.webBackend.${backend}`),
+                }))}
+                onChange={(value) =>
+                  handleBackendChange(value as WebSearchBackend)
+                }
+                aria-label={t("settings.webBackendLabel")}
+              />
+            </div>
           </div>
         </div>
 

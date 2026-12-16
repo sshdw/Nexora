@@ -1638,21 +1638,23 @@ function AppShell() {
             size="settings"
             hideTitle
           >
-            <SettingsView
-              store={providers}
-              appearance={appearance}
-              locale={locale}
-              onLocaleChange={setLocale}
-              workspaceRoot={workspace.root}
-              workspaceLoading={workspace.loading}
-              spendLimit={spendLimit}
-              autonomy={autonomy}
-              onClose={router.closeSettings}
-              onDataCleared={() => void reload()}
-              initialSection={router.settingsSection}
-              onOpenImport={() => setImportOpen(true)}
-              onExportActive={exportActiveConversation}
-            />
+            {(requestClose) => (
+              <SettingsView
+                store={providers}
+                appearance={appearance}
+                locale={locale}
+                onLocaleChange={setLocale}
+                workspaceRoot={workspace.root}
+                workspaceLoading={workspace.loading}
+                spendLimit={spendLimit}
+                autonomy={autonomy}
+                onClose={requestClose}
+                onDataCleared={() => void reload()}
+                initialSection={router.settingsSection}
+                onOpenImport={() => setImportOpen(true)}
+                onExportActive={exportActiveConversation}
+              />
+            )}
           </ModalShell>
         )}
         {exportTargetId !== null &&

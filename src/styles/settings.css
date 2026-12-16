@@ -326,10 +326,6 @@
 
 .nex-settings-select-compact {
   width: var(--control-w-select);
-  height: var(--control-h-std);
-  min-height: var(--control-h-std);
-  padding: 0 var(--space-xs);
-  font-size: 13px;
 }
 
 .nex-settings-key-compact {
