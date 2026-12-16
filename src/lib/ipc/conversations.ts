@@ -6,7 +6,6 @@ import type { PromptReferences } from "./promptContext";
 
 import { invoke } from "./core";
 import type { Attachment } from "./attachments";
-import { OP_DELETE_CONVERSATION, requestConfirmation } from "./confirmations";
 
 /** A conversation row as persisted by the backend (DATABASE.md §7.1). */
 export interface Conversation {
@@ -146,19 +145,16 @@ export function sendMessage(
 }
 
 /** Permanently delete one conversation and the messages/attachments that
- * cascade from it, via `delete_conversation_permanently` (FR-002).
+ * cascade from it, via `delete_conversation_permanently` (FR-002; Stage 15 #52).
  *
- * The native OS confirmation dialog this raises IS the confirmation — the
- * caller does NOT show its own confirm dialog, and the id it mints is bound
- * to this exact row, so an id the user approved for another conversation (or
- * for clear-all) is refused. Cancelling at the native dialog rejects and
- * deletes nothing. */
+ * The caller shows an in-app `ConfirmDialog` first (`SessionsPanel.tsx`),
+ * then this wrapper mints a single-use, row-bound confirmation id via
+ * `confirm_delete_conversation` and consumes it in
+ * `delete_conversation_permanently`. */
 export async function deleteConversationPermanently(id: number): Promise<void> {
-  const confirmationId = await requestConfirmation(
-    "data_management",
-    OP_DELETE_CONVERSATION,
-    { targetId: id }
-  );
+  const confirmationId = await invoke<string>("confirm_delete_conversation", {
+    id,
+  });
   return invoke<void>("delete_conversation_permanently", {
     id,
     confirmationId,

@@ -1587,6 +1587,9 @@ async function invoke(
     case "delete_setting":
       settings.delete(String(args.key));
       return null;
+    case "confirm_delete_conversation":
+    case "confirm_delete_prompt":
+      return "mock-confirmation-id";
     case "request_confirmation": {
       // DEV-ONLY mock: every scope mints the same canned id, and the
       // destructive cases below accept any non-empty id (production mints
@@ -1676,6 +1679,9 @@ async function invoke(
     }
     case "export_conversation_to_file":
       return null;
+    case "export_conversation_via_dialog":
+    case "export_setup_via_dialog":
+      return true;
     case "import_conversation": {
       // SEC-01 wire shape: the command carries the dialog-picked `path` (the
       // backend reads the document itself); the mock cannot read files, so it

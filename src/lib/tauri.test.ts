@@ -42,9 +42,11 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
 import {
   attachFile,
   createIssueForFinding,
-  exportConversationToFile,
+  deleteConversationPermanently,
+  deletePrompt,
+  exportConversationViaDialog,
   exportSetup,
-  exportSetupToFile,
+  exportSetupViaDialog,
   gitCommit,
   gitPush,
   gitStage,
@@ -313,33 +315,19 @@ describe("destructive IPC wrappers mint then consume (SF-03)", () => {
     ]);
   });
 
-  it("exportConversationToFile mints in the export scope bound to the conversation row", async () => {
-    mockInvoke.mockImplementation(async (cmd: string) =>
-      cmd === "request_confirmation" ? "confirm-id-8" : null
-    );
+  it("exportConversationViaDialog delegates to the Rust OS save dialog without request_confirmation", async () => {
+    mockInvoke.mockImplementation(async () => true);
     await expect(
-      exportConversationToFile(5, "C:/tmp/conv.json")
-    ).resolves.toBeNull();
-    expect(mockInvoke.mock.calls[0]).toEqual([
-      "request_confirmation",
-      {
-        scope: "export",
-        operation: "export_conversation_to_file",
-        cwd: null,
-        targetId: 5,
-      },
-    ]);
-    expect(mockInvoke.mock.calls[1]).toEqual([
-      "export_conversation_to_file",
-      {
-        conversationId: 5,
-        path: "C:/tmp/conv.json",
-        confirmationId: "confirm-id-8",
-      },
-    ]);
+      exportConversationViaDialog(5, "conv.json")
+    ).resolves.toBe(true);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).toHaveBeenCalledWith("export_conversation_via_dialog", {
+      conversationId: 5,
+      suggestedName: "conv.json",
+    });
   });
 
-  it("exportSetup and exportSetupToFile mint their own export-scope operations", async () => {
+  it("exportSetup still mints via request_confirmation while exportSetupViaDialog uses the OS save dialog", async () => {
     mockInvoke.mockImplementation(async (cmd: string) =>
       cmd === "request_confirmation" ? "confirm-id-9" : "document"
     );
@@ -354,22 +342,38 @@ describe("destructive IPC wrappers mint then consume (SF-03)", () => {
     ]);
 
     mockInvoke.mockReset();
+    mockInvoke.mockImplementation(async () => false);
+    await expect(exportSetupViaDialog("setup.json")).resolves.toBe(false);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).toHaveBeenCalledWith("export_setup_via_dialog", {
+      suggestedName: "setup.json",
+    });
+  });
+
+  it("deleteConversationPermanently and deletePrompt mint row-bound in-app confirmation ids without request_confirmation", async () => {
     mockInvoke.mockImplementation(async (cmd: string) =>
-      cmd === "request_confirmation" ? "confirm-id-10" : null
+      cmd === "confirm_delete_conversation" ? "inapp-conv-id" : null
     );
-    await expect(exportSetupToFile("C:/tmp/setup.json")).resolves.toBeNull();
-    expect(mockInvoke.mock.calls[0]).toEqual([
-      "request_confirmation",
-      {
-        scope: "export",
-        operation: "export_setup_to_file",
-        cwd: null,
-        targetId: null,
-      },
+    await expect(deleteConversationPermanently(5)).resolves.toBeNull();
+    expect(mockInvoke.mock.calls).toEqual([
+      ["confirm_delete_conversation", { id: 5 }],
+      [
+        "delete_conversation_permanently",
+        { id: 5, confirmationId: "inapp-conv-id" },
+      ],
     ]);
-    expect(mockInvoke.mock.calls[1]).toEqual([
-      "export_setup_to_file",
-      { path: "C:/tmp/setup.json", confirmationId: "confirm-id-10" },
+
+    mockInvoke.mockReset();
+    mockInvoke.mockImplementation(async (cmd: string) =>
+      cmd === "confirm_delete_prompt" ? "inapp-prompt-id" : null
+    );
+    await expect(deletePrompt(7)).resolves.toBeNull();
+    expect(mockInvoke.mock.calls).toEqual([
+      ["confirm_delete_prompt", { id: 7 }],
+      [
+        "delete_prompt_permanently",
+        { id: 7, confirmationId: "inapp-prompt-id" },
+      ],
     ]);
   });
 

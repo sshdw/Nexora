@@ -20,20 +20,25 @@
 //! pending-map bound, and single-use enforcement. No business logic lives
 //! here beyond that translation.
 //!
-//! # Coverage (complete for the destructive-write set — read before claiming)
+//! # Coverage (NEX-SEC-004 / Stage 15 #52 — read before claiming)
 //!
-//! Rust-verified today: `terminal_run`, `clear_application_data`,
-//! `delete_conversation_permanently` (the only conversation-delete command —
-//! the ungated `delete_conversation` sibling was removed, so the live sidebar
-//! path mints through the native prompt first),
-//! `delete_prompt_permanently` (the only prompt-delete command — the ungated
-//! `delete_prompt` sibling was removed, so the live library path mints
-//! through the native prompt first), the version-control writes
-//! (`git_stage` / `git_unstage` / `git_commit` / `git_push`, scope
-//! `version_control`), `refactor_apply` (scope `refactor`),
-//! `privacy_wipe` (scope `privacy`), `create_issue_for_finding` (scope
-//! `release`), and the four export commands (scope `export`) — the former
-//! renderer-attested set, migrated in SEC-03.
+//! Blocking native OS `MessageBox` (`request_confirmation`): `terminal_run`,
+//! `clear_application_data`, the version-control writes (`git_stage` /
+//! `git_unstage` / `git_commit` / `git_push` and sibling git mutations, scope
+//! `version_control`), `refactor_apply` (scope `refactor`), `privacy_wipe`
+//! (scope `privacy`), `create_issue_for_finding` (scope `release`), and the
+//! text-returning export commands (`export_conversation`, `export_setup`,
+//! scope `export`).
+//!
+//! Rust-side native OS save dialog (Stage 15 #52):
+//! `export_conversation_via_dialog` and `export_setup_via_dialog` use the OS
+//! save dialog itself as the user-presence proof bound to the picked path.
+//!
+//! In-app `ConfirmDialog` + row-bound single-use id (`request_inapp`,
+//! Stage 15 #52): `delete_conversation_permanently` (minted via
+//! `confirm_delete_conversation`) and `delete_prompt_permanently` (minted via
+//! `confirm_delete_prompt`) keep server-side single-use row-bound ids while
+//! using the in-app confirmation dialog as the user-presence step.
 //!
 //! Other destructive commands without any gate (`delete_task`,
 //! `remove_attachment`, `delete_setting`, `remove_provider`,
@@ -259,11 +264,13 @@ mod tests {
                 "no Rust-verified path may keep a caller-supplied boolean gate"
             );
         }
-        // The export module must still expose all four gated commands.
+        // The export module must expose the dialog-backed file export commands
+        // and keep the confirmation-gated text-returning export commands.
         let exports = read_command("import_export.rs");
         for command in [
-            "export_conversation_to_file",
-            "export_setup_to_file",
+            "export_conversation_via_dialog",
+            "export_setup_via_dialog",
+            "export_conversation",
             "export_setup",
         ] {
             assert!(

@@ -1172,6 +1172,9 @@ export const ru: Record<StringKey, string> = {
   "prompts.toolsAria": "Инструменты для «{title}»",
   "prompts.editAria": "Редактировать «{title}»",
   "prompts.deleteAria": "Удалить «{title}»",
+  "prompts.deleteTitle": "Удалить промпт",
+  "prompts.deleteBody": "Удалить «{title}» навсегда? Это действие нельзя отменить.",
+  "prompts.deleteConfirm": "Удалить",
   "prompts.deleteCancelled":
     "Отменено в системном диалоге подтверждения — промпт не удалён.",
   "prompts.editorNew": "Новый промпт",

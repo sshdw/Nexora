@@ -3,38 +3,26 @@
 //! MCP + portable-setup documents (WS-E.2).
 
 import { invoke } from "./core";
-import {
-  OP_EXPORT_CONVERSATION_TO_FILE,
-  OP_EXPORT_SETUP,
-  OP_EXPORT_SETUP_TO_FILE,
-  requestConfirmation,
-} from "./confirmations";
+import { OP_EXPORT_SETUP, requestConfirmation } from "./confirmations";
 
 // ---- Import / Export (FR-010, FR-011) ---------------------------------
 // Thin wrappers over the existing Phase 8 application-layer services,
 // already exposed as Tauri commands (commands/import_export.rs).
 
-/** Export one conversation to the JSON document at `path` via
- * `export_conversation_to_file`. Read-only against the database; the
- * document preserves persisted message order (FR-010).
+/** Export one conversation via a Rust-side native OS save dialog
+ * (`export_conversation_via_dialog`, FR-010, Stage 15 #52). Read-only
+ * against the database; the document preserves persisted message order.
  *
- * SEC-03: the backend consumes a live single-use confirmation id minted for
- * `export_conversation_to_file` in the `export` scope, bound to this exact
- * conversation row — this wrapper mints it through the blocking native OS
- * dialog first, so cancelling at the dialog rejects and writes nothing. */
-export async function exportConversationToFile(
-  id: number,
-  path: string
-): Promise<void> {
-  const confirmationId = await requestConfirmation(
-    "export",
-    OP_EXPORT_CONVERSATION_TO_FILE,
-    { targetId: id }
-  );
-  return invoke<void>("export_conversation_to_file", {
-    conversationId: id,
-    path,
-    confirmationId,
+ * The OS save dialog is itself the Rust-side user-presence proof bound to
+ * the chosen path, replacing the separate native MessageBox. Cancelling
+ * returns `false` without writing; completing the write returns `true`. */
+export function exportConversationViaDialog(
+  conversationId: number,
+  suggestedName: string
+): Promise<boolean> {
+  return invoke<boolean>("export_conversation_via_dialog", {
+    conversationId,
+    suggestedName,
   });
 }
 
@@ -101,17 +89,15 @@ export async function exportSetup(): Promise<string> {
   return invoke<string>("export_setup", { confirmationId });
 }
 
-/** Export the current Nexora setup to the JSON document at `path`.
+/** Export the current Nexora setup via a Rust-side native OS save dialog
+ * (`export_setup_via_dialog`, WS-E.2, Stage 15 #52).
  *
- * SEC-03: same gate as `exportSetup`, with the id minted for
- * `export_setup_to_file`; the destination is never overwritten (the backend
- * refuses an existing file). */
-export async function exportSetupToFile(path: string): Promise<void> {
-  const confirmationId = await requestConfirmation(
-    "export",
-    OP_EXPORT_SETUP_TO_FILE
-  );
-  return invoke<void>("export_setup_to_file", { path, confirmationId });
+ * The OS save dialog is itself the Rust-side user-presence proof bound to
+ * the chosen path; the destination is never overwritten (the backend refuses
+ * an existing file). Cancelling returns `false`; completing the write returns
+ * `true`. */
+export function exportSetupViaDialog(suggestedName: string): Promise<boolean> {
+  return invoke<boolean>("export_setup_via_dialog", { suggestedName });
 }
 
 /** Import a portable Nexora setup document; returns the per-key report. */
