@@ -1,11 +1,12 @@
-import type { ContextSelector, PromptContextView } from "../lib/tauri";
-import type { ContextDraftToken, ComposerContextState } from "../lib/useComposerContext";
+import type { PromptContextView, PromptSkill } from "../lib/tauri";
+import type { ComposerContextState } from "../lib/useComposerContext";
 import ComposerPromptSheet from "./ComposerPromptSheet";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
   type TokenCatalog,
   type TokenIconName,
+  type TokenPayload,
 } from "./composer/editor";
 /* ============================================================
    COMPOSER — the conversation's single dominant control (#220)
@@ -109,7 +110,6 @@ import {
   CodeIcon,
   FileTextIcon,
   FolderIcon,
-  InfoIcon,
   PaperclipIcon,
   PlusIcon,
   SearchIcon,
@@ -250,14 +250,12 @@ function slashItemIcon(id: string) {
   }
 }
 
-function slashItemHasChevron(id: string): boolean {
+function slashItemHasChevron(id: string, opensSheet?: boolean): boolean {
   return (
     id === "settings" ||
     id === "review" ||
     id === "attach" ||
-    id === "skill-catalog" ||
-    id.startsWith("context:") ||
-    id.startsWith("skill:")
+    Boolean(opensSheet)
   );
 }
 
@@ -273,6 +271,16 @@ function mentionItemIcon(id: string, kind: "workspace" | "attachment" | "action"
 export function clampCaretPosition(position: number, textLength: number): number {
   if (!Number.isFinite(position) || textLength <= 0) return 0;
   return Math.max(0, Math.min(Math.trunc(position), textLength));
+}
+
+function slashAt(draft: string, caret: number) {
+  const match = /(?:^|\s)\/([^\s]*)$/.exec(draft.slice(0, caret));
+  if (!match) return null;
+  return {
+    query: match[1].toLowerCase(),
+    start: caret - match[1].length - 1,
+    end: caret,
+  };
 }
 
 function mentionAt(draft: string, caret: number) {
@@ -346,12 +354,13 @@ export default function Composer({
   const effectivePlan = agentMode && (planMode ?? localPlanMode);
 
   const [plusOpen, setPlusOpen] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const dragDepthRef = useRef(0);
-  const plusLayout = useComposerPopoverLayout();
-  const accessLayout = useComposerPopoverLayout();
+  const plusLayout = useComposerPopoverLayout(plusOpen);
+  const accessLayout = useComposerPopoverLayout(accessOpen);
   const [slashHighlight, setSlashHighlight] = useState<number | null>(null);
   const slashListId = useId();
   const plusListId = useId();
@@ -467,15 +476,18 @@ export default function Composer({
       let expectedLength = draft.length;
       let draftChanged = false;
       if (target === "slash") {
-        if (draft.trim() === "") {
-          onDraftChange("/");
-          setCaret(1);
-          includedCaret.current = 1;
-          expectedLength = 1;
-          draftChanged = draft !== "/";
-        } else if (/^\/[^\s]*$/.test(draft)) {
-          setCaret(draft.length);
-          includedCaret.current = draft.length;
+        if (!slashAt(draft, pos)) {
+          const prefix = pos > 0 && !/\s/.test(draft[pos - 1]) ? " /" : "/";
+          const nextDraft = draft.slice(0, pos) + prefix + draft.slice(pos);
+          const nextCaret = pos + prefix.length;
+          onDraftChange(nextDraft);
+          setCaret(nextCaret);
+          includedCaret.current = nextCaret;
+          expectedLength = nextDraft.length;
+          draftChanged = true;
+        } else {
+          setCaret(pos);
+          includedCaret.current = pos;
         }
         setMentionOpen(false);
         setSlashHighlight(null);
@@ -542,27 +554,36 @@ export default function Composer({
     [onPlanModeChange]
   );
 
-  // Active slash/mention query extracted from the current draft.
-  const slashCommand = /^\/([^\s]*)(?:[ \t]+[\s\S]*)?$/.exec(draft)?.[1];
-  const slashHasArguments = /^\/\S+[ \t]+/.test(draft);
-  const contextQuery = useMemo(
-    () => mentionAt(draft, Math.min(caret ?? draft.length, draft.length)),
-    [caret, draft]
+  // Active caret-local slash/mention query extracted from the current draft.
+  const clampedCaret = Math.min(caret ?? draft.length, draft.length);
+  const activeSlash = useMemo(
+    () => slashAt(draft, clampedCaret),
+    [clampedCaret, draft]
   );
+  const contextQuery = useMemo(
+    () => mentionAt(draft, clampedCaret),
+    [clampedCaret, draft]
+  );
+  const slashCommand = activeSlash?.query;
   const slashContextQuery = contextQuery?.slash ? contextQuery.query : null;
-  const slashQuery = slashContextQuery === null ? slashCommand?.toLowerCase() ?? "" : `@${slashContextQuery}`;
-  const mentionQuery = contextQuery && !contextQuery.slash ? contextQuery.query : "";
+  const slashQuery =
+    slashContextQuery === null ? (slashCommand ?? "") : `@${slashContextQuery}`;
+  const mentionQuery =
+    contextQuery && !contextQuery.slash ? contextQuery.query : "";
   const contextToken = contextQuery?.token;
   const mentionToken = contextQuery?.slash ? undefined : contextToken;
 
-  const setPromptSheet = promptContext?.setSheet;
-  const openContext = useCallback((selector: ContextSelector["kind"], token?: ContextDraftToken) => {
-    editorRef.current?.focus();
-    setPromptSheet?.({ kind: "context", selector, token });
-  }, [setPromptSheet]);
-
   const slashItems = useMemo(() => {
-    const items = [
+    const items: Array<{
+      id: string;
+      command: string;
+      description: string;
+      disabled: boolean;
+      run?: () => void;
+      tokenPayload?: TokenPayload;
+      skill?: PromptSkill;
+      opensSheet?: boolean;
+    }> = [
       {
         id: "agent",
         command: "/agent",
@@ -645,36 +666,43 @@ export default function Composer({
           command: `/@${selector}`,
           description: t(`prompt.kind.${selector}`),
           disabled: busy || live,
-          run: () => openContext(selector, slashContextQuery !== null ? contextToken :
-            slashCommand !== undefined ? { draft, start: 0, end: slashCommand.length + 1 } : undefined),
+          tokenPayload: {
+            kind: "context",
+            id: `context:${selector}`,
+            label: `@${selector}`,
+            canonical: `@${selector}`,
+            icon: selector,
+          },
         });
       }
-      items.push({
-        id: "skill-catalog",
-        command: "/skills",
-        description: t("prompt.manageSkills"),
-        disabled: busy || live,
-        run: () => {
-          void promptContext.refresh();
-          promptContext.setSheet({ kind: "skills" });
-        },
-      });
       for (const skill of promptContext.skills) {
+        const canInsertDirectly = skill.trusted && skill.enabled;
         items.push({
           id: `skill:${skill.reference.source_id}`,
           command: `/${skill.name}`,
           description: `${skill.description} · ${t(skill.scope === "personal" ? "prompt.personal" : "prompt.project")} / ${skill.path}`,
           disabled: busy || live,
-          run: () => promptContext.setSheet({ kind: "skill", skill }),
+          ...(canInsertDirectly
+            ? {
+                tokenPayload: {
+                  kind: "skill",
+                  id: `skill:${skill.reference.source_id}`,
+                  label: `/${skill.name}`,
+                  canonical: `/${skill.name}`,
+                  icon: "skill",
+                  description: skill.description,
+                },
+                skill,
+              }
+            : {
+                opensSheet: true,
+                run: () => promptContext.setSheet({ kind: "skill", skill }),
+              }),
         });
       }
     }
     if (slashContextQuery !== null) {
       return items.filter((item) => item.id.startsWith("context:") && item.command.startsWith(`/@${slashContextQuery}`));
-    }
-    if (slashHasArguments) {
-      return items.filter((item) => (item.id.startsWith("skill:") || item.id.startsWith("context:")) &&
-        item.command === `/${slashQuery}`);
     }
     if (!slashQuery) return items;
     return items.filter(
@@ -687,7 +715,6 @@ export default function Composer({
     attachmentsBusy,
     busy,
     live,
-    contextToken,
     draft,
     onAgentModeChange,
     onCompactContext,
@@ -696,15 +723,12 @@ export default function Composer({
     onPickFiles,
     onReview,
     onUndo,
-    openContext,
     promptContext,
     ready,
     compactBusy,
     setPlanEnabled,
     slashQuery,
-    slashHasArguments,
     slashContextQuery,
-    slashCommand,
     t,
     togglePlanMode,
   ]);
@@ -745,6 +769,7 @@ export default function Composer({
       detail: string;
       kind: "workspace" | "attachment" | "action";
       token?: string;
+      tokenPayload?: TokenPayload;
       run?: () => void;
     }> = [];
     if (promptContext && !live) {
@@ -754,7 +779,13 @@ export default function Composer({
           label: `@${selector}`,
           detail: t(`prompt.kind.${selector}`),
           kind: "workspace",
-          run: () => openContext(selector, mentionToken),
+          tokenPayload: {
+            kind: "context",
+            id: `context:${selector}`,
+            label: `@${selector}`,
+            canonical: `@${selector}`,
+            icon: selector,
+          },
         });
       }
     }
@@ -803,7 +834,7 @@ export default function Composer({
         item.label.toLowerCase().includes(mentionQuery) ||
         item.detail.toLowerCase().includes(mentionQuery)
     );
-  }, [attachments, live, mentionQuery, mentionToken, openContext, promptContext, t, workspace]);
+  }, [attachments, live, mentionQuery, promptContext, t, workspace]);
 
   const tokenCatalog = useMemo<TokenCatalog>(() => {
     const baseName = (fullPath: string): string => {
@@ -836,15 +867,60 @@ export default function Composer({
   const runSlashItem = useCallback(
     (item: (typeof slashItems)[number]) => {
       if (item.disabled) return;
-      if (item.id !== "clear" && item.id !== "review" && item.id !== "undo"
-          && !item.id.startsWith("skill:") && !item.id.startsWith("context:") && /^\/[^\s]*$/.test(draft)) {
-        onDraftChange("");
+      if (item.tokenPayload) {
+        const replaceRange =
+          slashContextQuery !== null && contextToken
+            ? { start: contextToken.start, end: contextToken.end }
+            : activeSlash
+              ? { start: activeSlash.start, end: activeSlash.end }
+              : undefined;
+        const editor = editorRef.current;
+        if (editor) {
+          editor.insertToken(item.tokenPayload, replaceRange, true);
+        } else {
+          const replacement = `${item.tokenPayload.canonical} `;
+          const next = replaceRange
+            ? draft.slice(0, replaceRange.start) +
+              replacement +
+              draft.slice(replaceRange.end)
+            : draft + replacement;
+          onDraftChange(next);
+        }
+        if (item.skill && promptContext) {
+          promptContext.includeSkill(item.skill);
+        }
+        setSlashOpen(false);
+        editorRef.current?.focus();
+        return;
       }
-      item.run();
+      if (
+        item.id !== "clear" &&
+        item.id !== "review" &&
+        item.id !== "undo" &&
+        !item.id.startsWith("skill:") &&
+        !item.id.startsWith("context:") &&
+        activeSlash
+      ) {
+        const before = draft.slice(0, activeSlash.start);
+        const after = draft.slice(activeSlash.end);
+        const trimmedBefore =
+          before.endsWith(" ") && (after.length === 0 || after.startsWith(" "))
+            ? before.slice(0, -1)
+            : before;
+        onDraftChange(trimmedBefore + after);
+      }
+      item.run?.();
       setSlashOpen(false);
       editorRef.current?.focus();
     },
-    [draft, onDraftChange]
+    [
+      activeSlash,
+      contextToken,
+      draft,
+      onDraftChange,
+      promptContext,
+      slashContextQuery,
+    ]
   );
 
   const runMentionItem = useCallback(
@@ -854,33 +930,35 @@ export default function Composer({
         setMentionOpen(false);
         return;
       }
-      if (!item.token) return;
-      const icon: TokenIconName =
-        item.kind === "attachment" ? "attachment" : "workspace";
+      const payload: TokenPayload | null = item.tokenPayload
+        ? item.tokenPayload
+        : item.token
+          ? {
+              kind: "mention",
+              id: item.id,
+              label: item.token,
+              canonical: item.token,
+              icon: item.kind === "attachment" ? "attachment" : "workspace",
+            }
+          : null;
+      if (!payload) return;
       const editor = editorRef.current;
       if (editor) {
         editor.insertToken(
-          {
-            kind: "mention",
-            id: item.id,
-            label: item.token,
-            canonical: item.token,
-            icon,
-          },
+          payload,
           mentionToken
             ? { start: mentionToken.start, end: mentionToken.end }
             : undefined,
           true
         );
       } else {
-        const replacement = `${item.token} `;
+        const replacement = `${payload.canonical} `;
         let next: string;
         if (mentionToken) {
-          const tail = draft.slice(mentionToken.end);
           next =
             draft.slice(0, mentionToken.start) +
-            (tail ? item.token : replacement) +
-            tail;
+            replacement +
+            draft.slice(mentionToken.end);
         } else if (draft.length === 0 || /\s$/.test(draft)) {
           next = draft + replacement;
         } else {
@@ -898,9 +976,9 @@ export default function Composer({
     (value: string, position: number) => {
       onDraftChange(value);
       setCaret(position);
-      const query = mentionAt(value, position);
-      const skillCommand = /^\/([^\s]+)[ \t]+/.exec(value)?.[1].toLowerCase();
-      if (query?.slash || /^\/[^\s]*$/.test(value) || promptContext?.skills.some((item) => item.name === skillCommand)) {
+      const mQuery = mentionAt(value, position);
+      const sQuery = slashAt(value, position);
+      if (mQuery?.slash || sQuery) {
         if (!slashOpen && promptContext) void promptContext.refresh();
         setPlusOpen(false);
         setSlashOpen(true);
@@ -908,7 +986,7 @@ export default function Composer({
         setMentionOpen(false);
       } else {
         if (slashOpen) setSlashOpen(false);
-        if (query) {
+        if (mQuery) {
           setPlusOpen(false);
           setMentionOpen(true);
           setMentionHighlight(0);
@@ -918,6 +996,31 @@ export default function Composer({
       }
     },
     [mentionOpen, onDraftChange, promptContext, slashOpen]
+  );
+
+  const handleSelectionChange = useCallback(
+    (position: number, collapsed: boolean, text: string) => {
+      setCaret(position);
+      if (handoffGuardRef.current) return;
+      const mQuery = collapsed ? mentionAt(text, position) : null;
+      const sQuery = collapsed ? slashAt(text, position) : null;
+      if (mentionOpen && (!mQuery || mQuery.slash)) {
+        setMentionOpen(false);
+      }
+      if (slashOpen && !sQuery && !mQuery?.slash) {
+        setSlashOpen(false);
+      }
+    },
+    [mentionOpen, slashOpen]
+  );
+
+  const syncEditorTokens = promptContext?.syncEditorTokens;
+  const handleTokensChange = useCallback(
+    (tokens: TokenPayload[]) => {
+      if (!syncEditorTokens) return;
+      syncEditorTokens(new Set(tokens.map((token) => token.id)));
+    },
+    [syncEditorTokens]
   );
 
   // D1: an empty conversation is the composer, so the caret belongs in the
@@ -1087,18 +1190,11 @@ export default function Composer({
     if (!isActive || conversationId === null || !promptContext) return;
     const onOpenSkills = () => {
       void promptContext.refresh();
-      promptContext.setSheet({ kind: "skills" });
+      handoffFromPlus("slash");
     };
     window.addEventListener("nexora:open-skills", onOpenSkills);
     return () => window.removeEventListener("nexora:open-skills", onOpenSkills);
-  }, [isActive, conversationId, promptContext]);
-  const finishContext = () => {
-    const token = sheet?.kind === "context" ? sheet.token : undefined;
-    if (!token || token.draft !== draft) return;
-    includedCaret.current = token.start;
-    setCaret(token.start);
-    onDraftChange(draft.slice(0, token.start) + draft.slice(token.end));
-  };
+  }, [conversationId, handoffFromPlus, isActive, promptContext]);
 
   return (
     <div className="nex-composer">
@@ -1110,12 +1206,24 @@ export default function Composer({
           sheet={sheet}
           showNoShell={agentMode && promptContext.active}
           onReview={onReview}
-          onUseSkill={(name) => {
-            const invocation = /^\/([^\s]+)(?:[ \t]+([\s\S]*))?$/.exec(draft);
-            if (invocation?.[1].toLowerCase() === name) onDraftChange(invocation[2] ?? "");
+          onUseSkill={(skill) => {
+            const replaceRange = activeSlash
+              ? { start: activeSlash.start, end: activeSlash.end }
+              : undefined;
+            editorRef.current?.insertToken(
+              {
+                kind: "skill",
+                id: `skill:${skill.reference.source_id}`,
+                label: `/${skill.name}`,
+                canonical: `/${skill.name}`,
+                icon: "skill",
+                description: skill.description,
+              },
+              replaceRange,
+              true
+            );
             fieldFocus();
           }}
-          onIncludeContext={finishContext}
         />
       )}
       <div className="nex-composer-inner">
@@ -1253,7 +1361,7 @@ export default function Composer({
                         >
                           {item.description}
                         </span>
-                        {slashItemHasChevron(item.id) && (
+                        {slashItemHasChevron(item.id, item.opensSheet) && (
                           <span className="nex-composer-trigger-chevron" aria-hidden="true">
                             <ChevronRightIcon size={16} />
                           </span>
@@ -1341,7 +1449,7 @@ export default function Composer({
                         >
                           {item.detail}
                         </span>
-                        {(item.id.startsWith("context:") || item.kind === "action") && (
+                        {item.kind === "action" && (
                           <span className="nex-composer-trigger-chevron" aria-hidden="true">
                             <ChevronRightIcon size={16} />
                           </span>
@@ -1390,112 +1498,39 @@ export default function Composer({
             </ul>
           )}
 
-          {(effectivePlan || promptContext?.active) && (
+          {effectivePlan && (
             <div className="nex-composer-prompt-row">
-              {effectivePlan && (
-                <span
-                  className="nex-composer-plan-chip"
-                  role="status"
-                  data-state="on"
+              <span
+                className="nex-composer-plan-chip"
+                role="status"
+                data-state="on"
+              >
+                <Tooltip
+                  label={t("conv.planActiveHint")}
+                  side="top"
+                  align="start"
                 >
-                  <Tooltip
-                    label={t("conv.planActiveHint")}
-                    side="top"
-                    align="start"
-                  >
-                    <span className="nex-composer-plan-chip-content">
-                      <TaskIcon
-                        size={16}
-                        className="nex-composer-plan-chip-icon"
-                      />
-                      <span className="nex-composer-plan-chip-label">
-                        {t("conv.planToggleAria")}
-                      </span>
+                  <span className="nex-composer-plan-chip-content">
+                    <TaskIcon
+                      size={16}
+                      className="nex-composer-plan-chip-icon"
+                    />
+                    <span className="nex-composer-plan-chip-label">
+                      {t("conv.planToggleAria")}
                     </span>
-                  </Tooltip>
-                  <IconButton
-                    size="sm"
-                    tooltipSide="top"
-                    className="nex-chip-remove"
-                    disabled={busy}
-                    label={t("conv.planDisableAria")}
-                    onClick={() => setPlanEnabled(false)}
-                  >
-                    <CloseIcon size={16} />
-                  </IconButton>
-                </span>
-              )}
-              {promptContext?.active && (
-                <>
-                  <ul
-                    className="nex-composer-attachments"
-                    aria-label={t("prompt.included")}
-                  >
-                    {promptContext.selected.map((skill) => (
-                      <li
-                        className="nex-chip nex-composer-compact-chip"
-                        key={skill.reference.source_id}
-                      >
-                        <button
-                          type="button"
-                          className="nex-prompt-chip-name"
-                          disabled={busy}
-                          onClick={() =>
-                            promptContext.setSheet({ kind: "skill", skill })
-                          }
-                        >
-                          <code>/{skill.name}</code>
-                        </button>
-                        <IconButton
-                          size="sm"
-                          className="nex-chip-remove"
-                          disabled={busy}
-                          label={t("prompt.remove", { name: skill.name })}
-                          onClick={() => promptContext.removeSkill(skill)}
-                        >
-                          <CloseIcon size={16} />
-                        </IconButton>
-                      </li>
-                    ))}
-                    {promptContext.contexts.map((context) => (
-                      <li
-                        className="nex-chip nex-composer-compact-chip"
-                        key={context.reference.revision}
-                      >
-                        <span className="nex-chip-name" title={context.label}>
-                          <code>
-                            @{context.reference.selector.kind} {context.label}
-                          </code>
-                        </span>
-                        <IconButton
-                          size="sm"
-                          className="nex-chip-remove"
-                          disabled={busy}
-                          label={t("prompt.remove", { name: context.label })}
-                          onClick={() => promptContext.removeContext(context)}
-                        >
-                          <CloseIcon size={16} />
-                        </IconButton>
-                      </li>
-                    ))}
-                  </ul>
-                  {agentMode && !sheet && (
-                    <Tooltip
-                      label={t("prompt.noShell")}
-                      side="top"
-                      align="start"
-                    >
-                      <button
-                        type="button"
-                        className="nex-prompt-info-btn"
-                        aria-label={t("prompt.noShell")}
-                      >
-                        <InfoIcon size={16} />
-                      </button>
-                    </Tooltip>
-                  )}
-                </>
-              )}
+                  </span>
+                </Tooltip>
+                <IconButton
+                  size="sm"
+                  tooltipSide="top"
+                  className="nex-chip-remove"
+                  disabled={busy}
+                  label={t("conv.planDisableAria")}
+                  onClick={() => setPlanEnabled(false)}
+                >
+                  <CloseIcon size={16} />
+                </IconButton>
+              </span>
             </div>
           )}
 
@@ -1519,16 +1554,8 @@ export default function Composer({
               canAttach={canAttach}
               catalog={tokenCatalog}
               onDraftInput={handleDraftInput}
-              onSelectionChange={(position, collapsed) => {
-                setCaret(position);
-                const query = collapsed ? mentionAt(draft, position) : null;
-                if (mentionOpen && mentionToken && (!query || query.slash)) {
-                  setMentionOpen(false);
-                }
-                if (slashOpen && slashContextQuery !== null && !query?.slash) {
-                  setSlashOpen(false);
-                }
-              }}
+              onSelectionChange={handleSelectionChange}
+              onTokensChange={handleTokensChange}
               onCompositionStart={() => {
                 composingRef.current = true;
               }}
@@ -1856,7 +1883,9 @@ export default function Composer({
             <span className="nex-composer-bar-trailing">
               {agentMode && (
                 <Popover
+                  open={accessOpen}
                   onOpenChange={(next) => {
+                    setAccessOpen(next);
                     if (next) accessLayout.measure();
                     else accessPointerOpenRef.current = false;
                   }}
@@ -1870,11 +1899,7 @@ export default function Composer({
                         <Button
                           variant="ghost"
                           size="sm"
-                          className={
-                            autonomy.access.profile === "full_access"
-                              ? "nex-composer-autonomy-trigger is-full-access"
-                              : "nex-composer-autonomy-trigger"
-                          }
+                          className="nex-composer-autonomy-trigger"
                           aria-label={t("access.label")}
                           onPointerDown={() => {
                             accessPointerOpenRef.current = true;
@@ -1885,11 +1910,7 @@ export default function Composer({
                         >
                           <AccessProfileIcon
                             profile={autonomy.access.profile}
-                            className={
-                              autonomy.access.profile === "full_access"
-                                ? "nex-composer-autonomy-warn-icon"
-                                : "nex-composer-autonomy-icon"
-                            }
+                            className="nex-composer-autonomy-icon"
                           />
                           <span className="nex-composer-autonomy-name">
                             {t(`access.${autonomy.access.profile}`)}
@@ -1900,10 +1921,10 @@ export default function Composer({
                     </span>
                   </PopoverAnchor>
                   <PopoverContent
-                    align="end"
+                    align="start"
                     side={accessLayout.side}
                     sideOffset={accessLayout.sideOffset}
-                    collisionPadding={8}
+                    collisionPadding={12}
                     style={
                       accessLayout.maxHeight === undefined
                         ? undefined

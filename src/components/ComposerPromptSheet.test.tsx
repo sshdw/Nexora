@@ -34,7 +34,7 @@ function renderSheet(sheet: PromptSheet) {
     return (
       <LocaleProvider>
         <ComposerPromptSheet conversationId={7} state={state} sheet={sheet}
-          onReview={onReview} onUseSkill={() => {}} onIncludeContext={() => {}} />
+          onReview={onReview} onUseSkill={() => {}} />
         <output>{JSON.stringify(state.references ?? null)}</output>
       </LocaleProvider>
     );

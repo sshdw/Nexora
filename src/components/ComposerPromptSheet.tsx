@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { previewPromptContext, updatePromptSkill, viewPromptSkill } from "../lib/tauri";
 import type {
-  ContextSelector, PromptContextView, PromptSkillView, SkillAction,
+  PromptContextView, PromptSkill, PromptSkillView, SkillAction,
 } from "../lib/tauri";
 import type { ComposerContextState, PromptSheet } from "../lib/useComposerContext";
 import { useStrings } from "../lib/useLocale";
@@ -21,17 +21,15 @@ interface Props {
   state: ComposerContextState;
   sheet: PromptSheet;
   showNoShell?: boolean;
-  onUseSkill: (name: string) => void;
-  onIncludeContext: () => void;
+  onUseSkill: (skill: PromptSkill) => void;
   onReview?: (view: PromptContextView) => Promise<boolean>;
 }
 
 export default function ComposerPromptSheet({
-  conversationId, state, sheet, showNoShell, onUseSkill, onIncludeContext, onReview,
+  conversationId, state, sheet, showNoShell, onUseSkill, onReview,
 }: Props) {
   const { locale, t } = useStrings();
   const [path, setPath] = useState("");
-  const [symbol, setSymbol] = useState("");
   const [preview, setPreview] = useState<PromptContextView | null>(null);
   const [skill, setSkill] = useState<PromptSkillView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -39,12 +37,10 @@ export default function ComposerPromptSheet({
   const [error, setError] = useState<string | null>(null);
   const skillRef = sheet.kind === "skill" ? sheet.skill.reference : null;
   const review = sheet.kind === "review";
-  const selectorKind = sheet.kind === "context" ? sheet.selector : "diff";
-  const contextMode = sheet.kind === "context" || review;
   const close = () => state.setSheet(null);
 
   useEffect(() => {
-    if (sheet.kind === "skills" || sheet.kind === "skill") {
+    if (sheet.kind === "skill") {
       markSetupSkillsViewed();
     }
   }, [sheet.kind]);
@@ -85,22 +81,14 @@ export default function ComposerPromptSheet({
     }
   }
 
-  async function previewContext() {
-    if (!contextMode || loading || busy) return;
+  async function previewReviewDiff() {
+    if (!review || loading || busy) return;
     const value = path.trim();
-    let selector: ContextSelector;
-    if (selectorKind === "symbol") {
-      selector = { kind: "symbol", path: value, symbol: symbol.trim() };
-    } else if (selectorKind === "diff") {
-      selector = { kind: "diff", path: value || null };
-    } else {
-      selector = { kind: selectorKind, path: value };
-    }
     setBusy(true);
     setError(null);
     setPreview(null);
     try {
-      setPreview(await previewPromptContext(conversationId, selector));
+      setPreview(await previewPromptContext(conversationId, { kind: "diff", path: value || null }));
     } catch (cause) {
       setError(errorMessage(cause, t("prompt.unavailable")));
     } finally {
@@ -108,10 +96,7 @@ export default function ComposerPromptSheet({
     }
   }
 
-  const title = sheet.kind === "skill"
-    ? `/${sheet.skill.name}`
-    : sheet.kind === "skills" ? t("prompt.skills")
-      : review ? t("prompt.reviewTitle") : `@${selectorKind}`;
+  const title = sheet.kind === "skill" ? `/${sheet.skill.name}` : t("prompt.reviewTitle");
   const summary = skill?.summary;
 
   return (
@@ -120,23 +105,6 @@ export default function ComposerPromptSheet({
         {showNoShell && <p className="nex-prompt-sheet-note">{t("prompt.noShell")}</p>}
         {loading && <p role="status">{t("common.loading")}</p>}
         {error && <p role="alert">{error}</p>}
-        {sheet.kind === "skills" && (
-          <>
-            {state.skillError && <p role="alert">{t("prompt.unavailable")}</p>}
-            {state.skillsLoading && <p role="status">{t("common.loading")}</p>}
-            {!state.skillsLoading && !state.skillError && state.skills.length === 0 && <p>{t("prompt.noSkills")}</p>}
-            <ul className="nex-prompt-skills">
-              {state.skills.map((item) => (
-                <li key={item.reference.source_id}>
-                  <Button variant="quiet" onClick={() => state.setSheet({ kind: "skill", skill: item })}>
-                    <code>/{item.name}</code>
-                  </Button>
-                  <span>{t(item.scope === "personal" ? "prompt.personal" : "prompt.project")}</span>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
         {summary && skill && (
           <>
             <p>{summary.description}</p>
@@ -171,66 +139,49 @@ export default function ComposerPromptSheet({
                 </label>
               )}
               <Button variant="primary" disabled={busy || !summary.enabled || !summary.trusted}
-                onClick={() => { state.includeSkill(summary); onUseSkill(summary.name); }}>
+                onClick={() => { state.includeSkill(summary); onUseSkill(summary); }}>
                 {t("prompt.include")}
               </Button>
             </div>
           </>
         )}
-        {review && <p>{t("prompt.reviewScope")}</p>}
-        {contextMode && (
-          <form className="nex-prompt-form" onSubmit={(event) => {
-            event.preventDefault();
-            void previewContext();
-          }}>
-            <label>
-              {t(selectorKind === "diff" ? "prompt.diffPath" : "prompt.path")}
-              <input className="nex-prompt-sheet-field" value={path} disabled={busy || loading}
-                maxLength={1024}
-                onChange={(event) => { setPath(event.currentTarget.value); setPreview(null); }} />
-            </label>
-            {selectorKind === "symbol" && (
+        {review && (
+          <>
+            <p>{t("prompt.reviewScope")}</p>
+            <form className="nex-prompt-form" onSubmit={(event) => {
+              event.preventDefault();
+              void previewReviewDiff();
+            }}>
               <label>
-                {t("prompt.symbol")}
-                <input className="nex-prompt-sheet-field" value={symbol} disabled={busy}
-                  maxLength={96}
-                  onChange={(event) => { setSymbol(event.currentTarget.value); setPreview(null); }} />
+                {t("prompt.diffPath")}
+                <input className="nex-prompt-sheet-field" value={path} disabled={busy || loading}
+                  maxLength={1024}
+                  onChange={(event) => { setPath(event.currentTarget.value); setPreview(null); }} />
               </label>
-            )}
-            <Button type="submit" variant="secondary" loading={busy}
-              disabled={loading || (selectorKind !== "diff" && !path.trim()) || (selectorKind === "symbol" && !symbol.trim())}>
-              {t("prompt.preview")}
-            </Button>
-          </form>
+              <Button type="submit" variant="secondary" loading={busy} disabled={loading}>
+                {t("prompt.preview")}
+              </Button>
+            </form>
+          </>
         )}
-        {preview && (
+        {review && preview && (
           <>
             <p><code>{preview.label}</code></p>
-            {preview.omitted && <p role="status">{t(review ? "prompt.reviewPartial" : "prompt.omitted")}</p>}
+            {preview.omitted && <p role="status">{t("prompt.reviewPartial")}</p>}
             <pre className="nex-prompt-sheet-preview" tabIndex={0}>{preview.text}</pre>
             <div className="nex-prompt-actions">
               <Button variant="primary" loading={busy} onClick={() => {
-                if (!review) {
-                  state.includeContext(preview);
-                  onIncludeContext();
-                  return;
-                }
                 if (!onReview) return;
                 setBusy(true);
                 void onReview(preview).then((sent) => {
                   if (sent) close();
                   else setError(t("prompt.reviewFailed"));
                 }).finally(() => setBusy(false));
-              }}>{t(review ? "prompt.sendReview" : "prompt.include")}</Button>
+              }}>{t("prompt.sendReview")}</Button>
             </div>
           </>
         )}
         <div className="nex-prompt-actions">
-          {sheet.kind === "skill" && (
-            <Button disabled={busy} onClick={() => state.setSheet({ kind: "skills" })}>
-              {t("prompt.skills")}
-            </Button>
-          )}
           <Button disabled={busy} onClick={close}>{t("common.close")}</Button>
         </div>
       </div>

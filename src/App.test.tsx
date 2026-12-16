@@ -20,7 +20,7 @@ import {
 
 import App, { buildConnectionGroups, mergeConnectionModels } from "./App";
 import { rememberSession } from "./lib/lastSession";
-import type { ConnectionModelCapabilities, ContextSelector } from "./lib/tauri";
+import type { ConnectionModelCapabilities, ContextSelector, PromptSkill } from "./lib/tauri";
 import type { ProviderStatus } from "./lib/useProviders";
 
 const { mockInvoke, mockListen, state } = vi.hoisted(() => {
@@ -53,6 +53,7 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
       ["provider.model", "gpt-5.2"],
     ]),
     capabilities: [] as ConnectionModelCapabilities[],
+    promptSkills: [] as PromptSkill[],
     pendingTurn: null as Promise<void> | null,
     pendingRevert: null as Promise<void> | null,
     undoFixture: false,
@@ -189,10 +190,11 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
           return [];
         case "list_run_questions":
         case "list_work_queue":
-        case "list_prompt_skills":
         case "git_branches":
         case "git_stash_list":
           return [];
+        case "list_prompt_skills":
+          return state.promptSkills;
         case "git_info":
           return {
             branch: "main",
@@ -286,6 +288,7 @@ beforeEach(() => {
   mockListen.mockClear();
   state.pendingTurn = null;
   state.pendingRevert = null;
+  state.promptSkills = [];
   state.undoFixture = false;
   state.extraConversations = [];
   state.nextConversationId = 100;
@@ -600,9 +603,34 @@ describe("App — Stage5 PR5A shell integration", () => {
     { mode: "Agent", command: "start_agent_run", edit: true },
     { mode: "Chat", command: "send_message", edit: true },
   ])("reconciles accepted $mode draft after unmount (concurrent edit: $edit)", async ({ mode, command, edit }) => {
+    const sentSkill: PromptSkill = {
+      name: "sent-skill",
+      description: "Sent skill",
+      scope: "personal",
+      path: "sent-skill/SKILL.md",
+      reference: { source_id: "sent-skill-id", revision: "sent-rev" },
+      sha256: "hash-sent",
+      commit: null,
+      enabled: true,
+      trusted: true,
+      auto_select: false,
+    };
+    const newSkill: PromptSkill = {
+      name: "new-skill",
+      description: "New skill",
+      scope: "personal",
+      path: "new-skill/SKILL.md",
+      reference: { source_id: "new-skill-id", revision: "new-rev" },
+      sha256: "hash-new",
+      commit: null,
+      enabled: true,
+      trusted: true,
+      auto_select: false,
+    };
+    state.promptSkills = [sentSkill, newSkill];
     let accept!: () => void;
     state.pendingTurn = new Promise((resolve) => { accept = resolve; });
-    render(<App />);
+    const { container } = render(<App />);
     const firstField = await screen.findByRole("textbox", { name: "Message" });
     if (mode === "Chat") {
       fireEvent.click(screen.getByRole("button", { name: "Add" }));
@@ -610,21 +638,17 @@ describe("App — Stage5 PR5A shell integration", () => {
       fireEvent.click(screen.getByRole("option", { name: /\/chat/ }));
     }
 
-    async function stageFile(field: HTMLElement, path: string, text: string) {
-      fireEvent.change(field, { target: { value: `${text} @file` } });
+    async function stageSkill(field: HTMLElement, skillName: string, text: string) {
+      fireEvent.change(field, { target: { value: `${text} /${skillName}` } });
+      await screen.findByRole("option", { name: new RegExp(`/${skillName}`) });
       fireEvent.keyDown(field, { key: "Enter" });
-      const dialog = await screen.findByRole("dialog", { name: "@file" });
-      fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: path } });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
-      await within(dialog).findByText(`Preview of ${path}`);
-      fireEvent.click(within(dialog).getByRole("button", { name: "Include in message" }));
     }
 
-    await stageFile(firstField, "sent.txt", "Submitted");
+    await stageSkill(firstField, "sent-skill", "Submitted");
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith(command,
-      expect.objectContaining({ promptReferences: expect.objectContaining({ contexts: [
-        { selector: { kind: "file", path: "sent.txt" }, revision: "sent.txt" },
+      expect.objectContaining({ promptReferences: expect.objectContaining({ skills: [
+        sentSkill.reference,
       ] }) })));
     fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
     fireEvent.click(await screen.findByText("Inactive session"));
@@ -634,13 +658,23 @@ describe("App — Stage5 PR5A shell integration", () => {
     if (edit) {
       fireEvent.click(originalTab);
       const nextField = await screen.findByRole("textbox", { name: "Message" });
-      await stageFile(nextField, "new.txt", "Revised");
+      await stageSkill(nextField, "new-skill", "Revised");
     }
     await act(async () => { accept(); });
     if (!edit) fireEvent.click(originalTab);
-    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(edit ? "Revised " : "");
-    expect(screen.queryByRole("button", { name: "Remove sent.txt from this message" })).toBeNull();
-    if (edit) expect(screen.getByRole("button", { name: "Remove new.txt from this message" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(edit ? "Revised /new-skill " : "");
+    expect(container.querySelector('[data-token-canonical="/sent-skill"]')).toBeNull();
+    if (edit) {
+      expect(container.querySelector('[data-token-canonical="/new-skill"]')).not.toBeNull();
+      state.pendingTurn = null;
+      mockInvoke.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith(
+        "start_agent_run",
+        expect.objectContaining({ promptReferences: expect.objectContaining({ skills: [
+          newSkill.reference,
+        ] }) })));
+    }
   });
 
   it("keeps a pending review send with its tab across conversation remounts", async () => {

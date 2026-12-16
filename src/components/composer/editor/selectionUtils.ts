@@ -1,6 +1,7 @@
 import {
   $createLineBreakNode,
   $createParagraphNode,
+  $createRangeSelection,
   $createTextNode,
   $getRoot,
   $getSelection,
@@ -10,6 +11,7 @@ import {
   $isParagraphNode,
   $isRangeSelection,
   $isTextNode,
+  $setSelection,
   type LexicalNode,
   type ParagraphNode,
 } from "lexical";
@@ -44,7 +46,8 @@ export function $getCanonicalCaretOffset(): number {
     if (!target) return 0;
     let offset = 0;
     for (let pIdx = 0; pIdx < paragraphs.length; pIdx += 1) {
-      if (pIdx > 0) offset += 1;
+      // Lexical's ElementNode.getTextContent() joins paragraphs with DOUBLE_LINE_BREAK ('\n\n').
+      if (pIdx > 0) offset += 2;
       const para = paragraphs[pIdx]!;
       if ($isElementNode(para)) {
         for (const child of para.getChildren()) {
@@ -72,7 +75,8 @@ export function $getCanonicalCaretOffset(): number {
     let offset = 0;
     const limit = Math.min(anchor.offset, paragraphs.length);
     for (let i = 0; i < limit; i += 1) {
-      if (i > 0) offset += 1;
+      // Lexical's ElementNode.getTextContent() joins paragraphs with DOUBLE_LINE_BREAK ('\n\n').
+      if (i > 0) offset += 2;
       offset += paragraphs[i]!.getTextContentSize();
     }
     return offset;
@@ -80,7 +84,8 @@ export function $getCanonicalCaretOffset(): number {
 
   let offset = 0;
   for (let pIdx = 0; pIdx < paragraphs.length; pIdx += 1) {
-    if (pIdx > 0) offset += 1;
+    // Lexical's ElementNode.getTextContent() joins paragraphs with DOUBLE_LINE_BREAK ('\n\n').
+    if (pIdx > 0) offset += 2;
     const para = paragraphs[pIdx]!;
 
     if (anchor.type === "element" && anchorKey === para.getKey()) {
@@ -149,8 +154,16 @@ export function $setSelectionAtCanonicalOffset(targetOffset: number): number {
         current.selectStart();
         return clamped;
       }
+      // Lexical's ElementNode.getTextContent() joins paragraphs with DOUBLE_LINE_BREAK ('\n\n').
       if (pIdx < paragraphs.length - 1) {
-        remaining -= 1;
+        remaining -= 2;
+        if (remaining <= 0) {
+          const nextPara = paragraphs[pIdx + 1];
+          if ($isElementNode(nextPara)) {
+            nextPara.selectStart();
+            return clamped;
+          }
+        }
       }
       continue;
     }
@@ -186,9 +199,9 @@ export function $setSelectionAtCanonicalOffset(targetOffset: number): number {
       current.selectEnd();
       return clamped;
     }
-    // Account for paragraph separator newline
+    // Account for Lexical's DOUBLE_LINE_BREAK ('\n\n') paragraph separator.
     if (pIdx < paragraphs.length - 1) {
-      remaining -= 1;
+      remaining -= 2;
       if (remaining <= 0) {
         const nextPara = paragraphs[pIdx + 1];
         if ($isElementNode(nextPara)) {
@@ -207,9 +220,38 @@ export function $setSelectionAtCanonicalOffset(targetOffset: number): number {
 }
 
 /**
- * Rebuilds the root's single PlainText paragraph from a canonical string,
- * converting recognized inline `/skill` and `@mention` tokens into `TokenNode`s
- * and `\n` into `LineBreakNode`s.
+ * Selects the canonical character range `[startOffset, endOffset]` as a
+ * Lexical `RangeSelection`. Collapses to `startOffset` when `endOffset <= startOffset`.
+ */
+export function $setRangeSelectionAtCanonicalOffsets(
+  startOffset: number,
+  endOffset: number
+): void {
+  const start = Math.min(startOffset, endOffset);
+  const end = Math.max(startOffset, endOffset);
+  $setSelectionAtCanonicalOffset(start);
+  if (end <= start) return;
+  const startSel = $getSelection();
+  if (!$isRangeSelection(startSel)) return;
+  const anchorKey = startSel.anchor.key;
+  const anchorOffset = startSel.anchor.offset;
+  const anchorType = startSel.anchor.type;
+
+  $setSelectionAtCanonicalOffset(end);
+  const endSel = $getSelection();
+  if (!$isRangeSelection(endSel)) return;
+
+  const range = $createRangeSelection();
+  range.anchor.set(anchorKey, anchorOffset, anchorType);
+  range.focus.set(endSel.focus.key, endSel.focus.offset, endSel.focus.type);
+  $setSelection(range);
+}
+
+/**
+ * Rebuilds the root paragraphs from a canonical string, splitting on `\n\n`
+ * (matching Lexical's `DOUBLE_LINE_BREAK` from `ElementNode.getTextContent()`),
+ * converting single `\n` within a paragraph into `LineBreakNode`s and
+ * recognized inline `/skill` and `@mention` tokens into `TokenNode`s.
  */
 export function $populateRootFromDraft(
   draft: string,
@@ -217,47 +259,60 @@ export function $populateRootFromDraft(
 ): ParagraphNode {
   const root = $getRoot();
   root.clear();
-  const paragraph = $createParagraphNode();
-  root.append(paragraph);
 
   if (draft.length === 0) {
+    const paragraph = $createParagraphNode();
+    root.append(paragraph);
     return paragraph;
   }
 
-  const lines = draft.split("\n");
+  const paragraphChunks = draft.split(/\n\n/);
+  let firstParagraph: ParagraphNode | null = null;
   let runningOffset = 0;
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
-    if (lineIdx > 0) {
-      paragraph.append($createLineBreakNode());
-      runningOffset += 1;
+  for (let pIdx = 0; pIdx < paragraphChunks.length; pIdx += 1) {
+    if (pIdx > 0) {
+      // Account for the `\n\n` separator between paragraphs.
+      runningOffset += 2;
     }
-    const line = lines[lineIdx] ?? "";
-    if (line.length > 0) {
-      const localCaret =
-        options.activeCaret !== undefined && options.activeCaret !== null
-          ? options.activeCaret - runningOffset
-          : null;
-      const segments = parseInlineTokens(line, {
-        catalog: options.catalog,
-        activeCaret:
-          localCaret !== null && localCaret >= 0 && localCaret <= line.length
-            ? localCaret
-            : null,
-        preserveActiveQuery: options.preserveActiveQuery,
-      });
-      for (const segment of segments) {
-        if (segment.type === "text") {
-          paragraph.append($createTextNode(segment.text));
-        } else {
-          paragraph.append($createTokenNode(segment.payload));
-        }
+    const paragraph = $createParagraphNode();
+    root.append(paragraph);
+    if (!firstParagraph) firstParagraph = paragraph;
+
+    const chunk = paragraphChunks[pIdx] ?? "";
+    const lines = chunk.split("\n");
+    for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+      if (lineIdx > 0) {
+        paragraph.append($createLineBreakNode());
+        runningOffset += 1;
       }
-      runningOffset += line.length;
+      const line = lines[lineIdx] ?? "";
+      if (line.length > 0) {
+        const localCaret =
+          options.activeCaret !== undefined && options.activeCaret !== null
+            ? options.activeCaret - runningOffset
+            : null;
+        const segments = parseInlineTokens(line, {
+          catalog: options.catalog,
+          activeCaret:
+            localCaret !== null && localCaret >= 0 && localCaret <= line.length
+              ? localCaret
+              : null,
+          preserveActiveQuery: options.preserveActiveQuery,
+        });
+        for (const segment of segments) {
+          if (segment.type === "text") {
+            paragraph.append($createTextNode(segment.text));
+          } else {
+            paragraph.append($createTokenNode(segment.payload));
+          }
+        }
+        runningOffset += line.length;
+      }
     }
   }
 
-  return paragraph;
+  return firstParagraph!;
 }
 
 /**

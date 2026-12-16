@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -35,6 +36,8 @@ function clampHorizontal(left: number): number {
 export interface TooltipProps {
   /** One-line clarification, mirrored by the trigger's accessible name. */
   label: string;
+  /** Optional rich bubble content (replaces `label` and default pill chrome). */
+  content?: ReactNode;
   children: ReactElement;
   /** Render the bubble in a body portal (for scroll containers). */
   portal?: boolean;
@@ -42,6 +45,8 @@ export interface TooltipProps {
   side?: "top" | "bottom" | "right";
   /** Horizontal alignment for top/bottom tooltips (defaults to "center"). */
   align?: "center" | "start" | "end";
+  /** Hover open delay in ms (defaults to 300ms; pass 0 for instant). */
+  delayMs?: number;
 }
 
 interface BubblePosition {
@@ -51,10 +56,12 @@ interface BubblePosition {
 
 export default function Tooltip({
   label,
+  content,
   children,
   portal = false,
   side = "bottom",
   align = "center",
+  delayMs = INITIAL_DELAY_MS,
 }: TooltipProps) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const bubbleRef = useRef<HTMLSpanElement>(null);
@@ -120,14 +127,14 @@ export default function Tooltip({
 
   const handleMouseEnter = () => {
     clearPendingDelay();
-    if (isTooltipWarm()) {
+    if (delayMs <= 0 || isTooltipWarm()) {
       openNow(true);
       return;
     }
     delayRef.current = window.setTimeout(() => {
       delayRef.current = null;
       openNow(false);
-    }, INITIAL_DELAY_MS);
+    }, delayMs);
   };
 
   const handleFocus = () => {
@@ -210,7 +217,9 @@ export default function Tooltip({
                       ? "-translate-x-full"
                       : "-translate-x-1/2"
                 ),
-            "rounded-md border border-border bg-popover px-2 py-1 text-xs whitespace-nowrap text-popover-foreground shadow-[var(--nex-sys-elevation-level1)]",
+            content !== undefined
+              ? ""
+              : "rounded-md border border-border bg-popover px-2 py-1 text-xs whitespace-nowrap text-popover-foreground shadow-[var(--nex-sys-elevation-level1)]",
             position === null ? "hidden" : "block"
           )}
           style={
@@ -220,7 +229,7 @@ export default function Tooltip({
           }
           aria-hidden="true"
         >
-          {label}
+          {content ?? label}
         </span>,
         document.body
       )}
