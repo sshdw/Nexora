@@ -18,6 +18,7 @@ import {
   PaperclipIcon,
   SlidersIcon,
 } from "../../icons";
+import Tooltip from "../../Tooltip";
 import type { TokenIconName, TokenPayload } from "./types";
 
 export type SerializedTokenNode = Spread<
@@ -57,7 +58,7 @@ function TokenChipView({
   const [isSelected, setSelected, clearSelection] =
     useLexicalNodeSelection(nodeKey);
 
-  return (
+  const chip = (
     <span
       className={
         "nex-composer-token" + (isSelected ? " is-selected" : "")
@@ -80,6 +81,37 @@ function TokenChipView({
       </span>
       <span className="nex-composer-token-label">{payload.label}</span>
     </span>
+  );
+
+  if (payload.kind === "skill") {
+    return (
+      <Tooltip
+        portal
+        side="top"
+        align="start"
+        delayMs={0}
+        label={payload.label}
+        content={
+          <div
+            className="nex-token-preview"
+            onMouseDown={(event) => event.preventDefault()}
+          >
+            <span className="nex-token-preview-title">{payload.label}</span>
+            {payload.description && (
+              <p className="nex-token-preview-body">{payload.description}</p>
+            )}
+          </div>
+        }
+      >
+        {chip}
+      </Tooltip>
+    );
+  }
+
+  return (
+    <Tooltip portal side="top" delayMs={0} label={payload.canonical}>
+      {chip}
+    </Tooltip>
   );
 }
 

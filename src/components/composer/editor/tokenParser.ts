@@ -96,12 +96,11 @@ export function parseInlineTokens(
         const isKnownSkill = catalog?.skillNames.has(nameLower) ?? false;
         const precededByWhitespace = leading.length > 0;
         const followedByWhitespace = nextChar !== undefined && /\s/.test(nextChar);
-        // Bare `/foo` at start-of-draft with no trailing whitespace stays plain text
-        // while typing so slash command filtering/Enter stays unbroken; mid-prompt
-        // `/swarm` or completed `/swarm ` becomes an inline skill token.
+        // Only tokenize known catalog skills when bounded by whitespace;
+        // bare `/foo` at start-of-draft with no trailing whitespace stays plain text
+        // while typing so slash command filtering/Enter stays unbroken.
         const shouldTokenizeSkill =
-          (isKnownSkill && (precededByWhitespace || followedByWhitespace)) ||
-          (precededByWhitespace && (followedByWhitespace || !preserveActiveQuery));
+          isKnownSkill && (precededByWhitespace || followedByWhitespace);
         if (shouldTokenizeSkill) {
           payload = {
             kind: "skill",

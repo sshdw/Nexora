@@ -38,6 +38,7 @@ import {
   $findAdjacentTokenNode,
   $getCanonicalCaretOffset,
   $populateRootFromDraft,
+  $setRangeSelectionAtCanonicalOffsets,
   $setSelectionAtCanonicalOffset,
 } from "./selectionUtils";
 import { parseInlineTokens } from "./tokenParser";
@@ -562,7 +563,12 @@ export interface ControlledSyncPluginProps {
   rootElementRef: RefObject<HTMLDivElement | null>;
   editorHandleRef: RefObject<ComposerEditorHandle | null> | ((instance: ComposerEditorHandle | null) => void) | null;
   onDraftInput: (value: string, caretOffset: number) => void;
-  onSelectionChange?: (caretOffset: number, collapsed: boolean) => void;
+  onSelectionChange?: (
+    caretOffset: number,
+    collapsed: boolean,
+    text: string
+  ) => void;
+  onTokensChange?: (tokens: TokenPayload[]) => void;
   onAutoGrow?: (element: HTMLElement) => void;
 }
 
@@ -588,10 +594,14 @@ export function ControlledSyncPlugin({
   editorHandleRef,
   onDraftInput,
   onSelectionChange,
+  onTokensChange,
   onAutoGrow,
 }: ControlledSyncPluginProps): null {
   const [editor] = useLexicalComposerContext();
   const prevConversationIdRef = useRef(conversationId);
+  const lastTokenIdsSigRef = useRef<string | null>(null);
+  const onTokensChangeRef = useRef(onTokensChange);
+  onTokensChangeRef.current = onTokensChange;
 
   // Keep Lexical editability in sync with disabled prop.
   useEffect(() => {
@@ -602,8 +612,21 @@ export function ControlledSyncPlugin({
   useEffect(() => {
     if (prevConversationIdRef.current !== conversationId) {
       prevConversationIdRef.current = conversationId;
+      lastTokenIdsSigRef.current = null;
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
     }
+  }, [conversationId, editor]);
+
+  // Seed initial token baseline on mount and whenever conversationId resets so
+  // tokens present in `initialConfig.editorState` are tracked before the first
+  // Backspace/Delete.
+  useEffect(() => {
+    const notifyTokens = onTokensChangeRef.current;
+    if (!notifyTokens) return;
+    const tokens = extractEditorTokens(editor);
+    const sig = tokens.map((token) => token.id).join("\0");
+    lastTokenIdsSigRef.current = sig;
+    notifyTokens(tokens);
   }, [conversationId, editor]);
 
   // Synchronize external `draft` prop changes into Lexical without infinite loops.
@@ -682,6 +705,15 @@ export function ControlledSyncPlugin({
   useEffect(() => {
     const removeUpdate = editor.registerUpdateListener(
       ({ editorState, tags }) => {
+        const notifyTokens = onTokensChangeRef.current;
+        if (notifyTokens) {
+          const tokens = extractEditorTokens(editor);
+          const sig = tokens.map((token) => token.id).join("\0");
+          if (sig !== lastTokenIdsSigRef.current) {
+            lastTokenIdsSigRef.current = sig;
+            notifyTokens(tokens);
+          }
+        }
         if (tags.has(EXTERNAL_SYNC_TAG)) return;
         let nextText = "";
         let nextCaret = 0;
@@ -707,13 +739,15 @@ export function ControlledSyncPlugin({
     const removeSelection = editor.registerCommand(
       SELECTION_CHANGE_COMMAND,
       () => {
+        const nextText = $getRoot().getTextContent();
         const nextCaret = $getCanonicalCaretOffset();
         const selection = $getSelection();
         const collapsed = $isRangeSelection(selection)
           ? selection.isCollapsed()
           : true;
+        canonicalTextRef.current = nextText;
         caretOffsetRef.current = nextCaret;
-        onSelectionChange?.(nextCaret, collapsed);
+        onSelectionChange?.(nextCaret, collapsed, nextText);
         return false;
       },
       COMMAND_PRIORITY_HIGH
@@ -765,11 +799,11 @@ export function ControlledSyncPlugin({
         insertTokenIntoEditor(
           editor,
           payload,
-          catalogRef.current,
           canonicalTextRef,
           caretOffsetRef,
           lastEmittedDraftRef,
           suppressAutoTokenRef,
+          rootElementRef,
           onDraftInput,
           replaceRange,
           trailingSpace
@@ -801,69 +835,54 @@ export function ControlledSyncPlugin({
 function insertTokenIntoEditor(
   editor: LexicalEditor,
   payload: TokenPayload,
-  catalog: TokenCatalog,
   canonicalTextRef: MutableRefObject<string>,
   caretOffsetRef: MutableRefObject<number>,
   lastEmittedDraftRef: MutableRefObject<string>,
   suppressAutoTokenRef: MutableRefObject<boolean>,
+  rootElementRef: RefObject<HTMLDivElement | null>,
   onDraftInput: (value: string, caretOffset: number) => void,
   replaceRange?: { start: number; end: number },
   trailingSpace = true
 ): void {
-  const current = canonicalTextRef.current;
-  const suffix = trailingSpace ? " " : "";
-  let before: string;
-  let after: string;
-
-  if (replaceRange) {
-    before = current.slice(0, replaceRange.start);
-    after = current.slice(replaceRange.end);
-  } else if (current.length === 0 || /\s$/.test(current)) {
-    before = current;
-    after = "";
-  } else {
-    before = `${current} `;
-    after = "";
-  }
-
-  const effectiveSuffix = after.length > 0 ? "" : suffix;
-  const nextText = `${before}${payload.canonical}${effectiveSuffix}${after}`;
-  const nextCaret = before.length + payload.canonical.length + effectiveSuffix.length;
+  let nextText = canonicalTextRef.current;
+  let nextCaret = caretOffsetRef.current;
 
   suppressAutoTokenRef.current = true;
   try {
     editor.update(
       () => {
-        const root = $getRoot();
-        root.clear();
-        const paragraph = $createParagraphNode();
-        root.append(paragraph);
-
-        const appendWithTokens = (chunk: string) => {
-          const lines = chunk.split("\n");
-          for (let i = 0; i < lines.length; i += 1) {
-            if (i > 0) paragraph.append($createLineBreakNode());
-            const line = lines[i] ?? "";
-            if (line.length === 0) continue;
-            for (const segment of parseInlineTokens(line, {
-              catalog,
-              preserveActiveQuery: false,
-            })) {
-              if (segment.type === "text") {
-                paragraph.append($createTextNode(segment.text));
-              } else {
-                paragraph.append($createTokenNode(segment.payload));
-              }
-            }
+        if (replaceRange) {
+          $setRangeSelectionAtCanonicalOffsets(
+            replaceRange.start,
+            replaceRange.end
+          );
+        } else {
+          const existing = $getSelection();
+          if (!$isRangeSelection(existing)) {
+            $setSelectionAtCanonicalOffset(caretOffsetRef.current);
           }
-        };
+        }
 
-        if (before.length > 0) appendWithTokens(before);
-        paragraph.append($createTokenNode(payload));
-        const tailText = `${effectiveSuffix}${after}`;
-        if (tailText.length > 0) appendWithTokens(tailText);
+        let sel = $getSelection();
+        if (!$isRangeSelection(sel)) {
+          const root = $getRoot();
+          let para = root.getFirstChild();
+          if (!para || !$isParagraphNode(para)) {
+            para = $createParagraphNode();
+            root.append(para);
+          }
+          para.selectEnd();
+          sel = $getSelection();
+        }
+        if (!$isRangeSelection(sel)) return;
 
-        caretOffsetRef.current = $setSelectionAtCanonicalOffset(nextCaret);
+        const nodesToInsert = trailingSpace
+          ? [$createTokenNode(payload), $createTextNode(" ")]
+          : [$createTokenNode(payload)];
+        sel.insertNodes(nodesToInsert);
+
+        nextText = $getRoot().getTextContent();
+        nextCaret = $getCanonicalCaretOffset();
       },
       { discrete: true, tag: EXTERNAL_SYNC_TAG }
     );
@@ -874,6 +893,11 @@ function insertTokenIntoEditor(
   canonicalTextRef.current = nextText;
   caretOffsetRef.current = nextCaret;
   lastEmittedDraftRef.current = nextText;
+  const el = rootElementRef.current;
+  if (el) {
+    el.dataset.empty = nextText.length === 0 ? "true" : "false";
+    adjustHeight(el);
+  }
   onDraftInput(nextText, nextCaret);
 }
 

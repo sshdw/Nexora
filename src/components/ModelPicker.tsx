@@ -91,7 +91,7 @@ export default function ModelPicker({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const layout = useComposerPopoverLayout();
+  const layout = useComposerPopoverLayout(open);
   const listId = useId();
   const optionId = (index: number): string => `${listId}-option-${index}`;
 

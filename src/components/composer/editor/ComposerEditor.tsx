@@ -21,7 +21,7 @@ import {
   TokenEditingPlugin,
 } from "./plugins";
 import { $populateRootFromDraft } from "./selectionUtils";
-import type { ComposerEditorHandle, TokenCatalog } from "./types";
+import type { ComposerEditorHandle, TokenCatalog, TokenPayload } from "./types";
 
 export interface ComposerEditorProps {
   draft: string;
@@ -35,7 +35,12 @@ export interface ComposerEditorProps {
   canAttach: boolean;
   catalog: TokenCatalog;
   onDraftInput: (value: string, caretOffset: number) => void;
-  onSelectionChange?: (caretOffset: number, collapsed: boolean) => void;
+  onSelectionChange?: (
+    caretOffset: number,
+    collapsed: boolean,
+    text: string
+  ) => void;
+  onTokensChange?: (tokens: TokenPayload[]) => void;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   onFocus?: FocusEventHandler<HTMLDivElement>;
   onClick?: MouseEventHandler<HTMLDivElement>;
@@ -101,6 +106,7 @@ const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(
       catalog,
       onDraftInput,
       onSelectionChange,
+      onTokensChange,
       onKeyDown,
       onFocus,
       onClick,
@@ -234,6 +240,7 @@ const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(
           editorHandleRef={ref}
           onDraftInput={onDraftInput}
           onSelectionChange={onSelectionChange}
+          onTokensChange={onTokensChange}
         />
       </LexicalComposer>
     );

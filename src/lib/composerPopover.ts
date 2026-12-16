@@ -24,7 +24,7 @@
 //! jsdom measures no layout, so the pure functions below are unit-tested
 //! with the real captured numbers; the hook only supplies the rectangles.
 
-import { useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 /** The visible gap between the popover and the card's border. */
 export const COMPOSER_POPOVER_GAP = 8;
@@ -163,13 +163,15 @@ export interface ComposerPopoverLayout {
  * Measure the static anchor wrapper against the composer card on open. The
  * card is the nearest `.nex-composer-shell`; popovers in this row share it.
  */
-export function useComposerPopoverLayout(): ComposerPopoverLayout {
+export function useComposerPopoverLayout(
+  active = false
+): ComposerPopoverLayout {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const [side, setSide] = useState<ComposerPopoverSide>("top");
   const [sideOffset, setSideOffset] = useState<number>(COMPOSER_POPOVER_GAP);
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
 
-  const measure = () => {
+  const measure = useCallback(() => {
     const anchor = anchorRef.current;
     if (anchor === null) return;
     const card = anchor.closest<HTMLElement>(".nex-composer-shell");
@@ -195,7 +197,27 @@ export function useComposerPopoverLayout(): ComposerPopoverLayout {
     setSide(placement.side);
     setSideOffset(placement.sideOffset);
     setMaxHeight(placement.maxHeight);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    measure();
+    window.addEventListener("resize", measure);
+    const anchor = anchorRef.current;
+    const card = anchor?.closest<HTMLElement>(".nex-composer-shell") ?? null;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && anchor !== null) {
+      observer = new ResizeObserver(() => measure());
+      observer.observe(anchor);
+      if (card !== null && card !== anchor) {
+        observer.observe(card);
+      }
+    }
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [active, measure]);
 
   return { anchorRef, side, sideOffset, maxHeight, measure };
 }

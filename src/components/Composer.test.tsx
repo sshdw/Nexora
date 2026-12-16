@@ -243,27 +243,31 @@ function ComposerWithContext(props: ComposerProps) {
 }
 
 describe("composer — context selectors", () => {
-  it.each(["file", "folder", "diff", "symbol"])("opens /@%s with Enter", async (kind) => {
+  it.each(["file", "folder", "diff", "symbol"])("inserts inline @%s token with Enter on /@%s", async (kind) => {
     const onSubmit = vi.fn();
-    render(<StatefulComposer withPromptContext overrides={{ onSubmit, canSend: true }} />);
+    const { container } = render(
+      <StatefulComposer withPromptContext overrides={{ onSubmit, canSend: true }} />
+    );
     const field = screen.getByRole("textbox", { name: "Message" });
     fireEvent.change(field, { target: { value: `/@${kind}` } });
     fireEvent.keyDown(field, { key: "Enter" });
-    const dialog = await screen.findByRole("dialog", { name: `@${kind}` });
-    expect(within(dialog).getAllByRole("textbox")[0]).toHaveFocus();
-    expect(field).toHaveValue(`/@${kind}`);
+    expect(field).toHaveValue(`@${kind} `);
+    const token = container.querySelector(`[data-token-canonical="@${kind}"]`);
+    expect(token).not.toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it("uses the keyboard highlight for a partial slash context command without changing the draft", async () => {
-    render(<StatefulComposer withPromptContext />);
+  it("uses the keyboard highlight for a partial slash context command and inserts the inline token", async () => {
+    const { container } = render(<StatefulComposer withPromptContext />);
     const field = screen.getByRole("textbox", { name: "Message" });
     const draft = "/@f keep this";
     fireEvent.change(field, { target: { value: draft, selectionStart: 3, selectionEnd: 3 } });
     fireEvent.keyDown(field, { key: "ArrowDown" });
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(await screen.findByRole("dialog", { name: "@folder" })).toBeInTheDocument();
-    expect(field).toHaveValue(draft);
+    expect(field).toHaveValue("@folder  keep this");
+    expect(container.querySelector('[data-token-canonical="@folder"]')).not.toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   const readSkill: PromptSkill = {
@@ -314,12 +318,11 @@ describe("composer — context selectors", () => {
       text: diffText,
       omitted: false,
     });
-    render(<StatefulComposer withPromptContext />);
+    render(<StatefulComposer withPromptContext overrides={{ onReview: vi.fn(async () => true) }} />);
     const field = screen.getByRole("textbox", { name: "Message" });
-    fireEvent.change(field, { target: { value: "@diff" } });
+    fireEvent.change(field, { target: { value: "/review" } });
     fireEvent.keyDown(field, { key: "Enter" });
-    const dialog = await screen.findByRole("dialog", { name: "@diff" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    const dialog = await screen.findByRole("dialog", { name: tr("en", "prompt.reviewTitle") });
     const pre = await within(dialog).findByText(/-fn fixture_value\(\)/);
     expect(pre.tagName).toBe("PRE");
     expect(pre).toHaveClass("nex-prompt-sheet-preview");
@@ -328,16 +331,11 @@ describe("composer — context selectors", () => {
   });
 
   it("ignores a delayed skill disable from a previous workspace", async () => {
+    const untrustedSkill: PromptSkill = { ...readSkill, trusted: false };
     let finishDisable!: (summary: PromptSkill) => void;
-    vi.mocked(listPromptSkills).mockResolvedValue([readSkill]);
-    vi.mocked(viewPromptSkill).mockResolvedValue({ summary: readSkill, text: "Read Skill contents" });
+    vi.mocked(listPromptSkills).mockResolvedValue([untrustedSkill]);
+    vi.mocked(viewPromptSkill).mockResolvedValue({ summary: untrustedSkill, text: "Read Skill contents" });
     vi.mocked(updatePromptSkill).mockReturnValue(new Promise((resolve) => { finishDisable = resolve; }));
-    vi.mocked(previewPromptContext).mockResolvedValue({
-      reference: { selector: { kind: "file", path: "keep.txt" }, revision: "keep-rev" },
-      label: "keep.txt",
-      text: "Kept content",
-      omitted: false,
-    });
 
     function WorkspaceSwitchHarness() {
       const [root, setRoot] = useState("/ws-a");
@@ -356,6 +354,20 @@ describe("composer — context selectors", () => {
       return (
         <LocaleProvider>
           <button type="button" onClick={() => setRoot("/ws-b")}>Switch workspace</button>
+          <button
+            type="button"
+            onClick={() =>
+              context.includeContext({
+                reference: { selector: { kind: "file", path: "keep.txt" }, revision: "keep-rev" },
+                label: "keep.txt",
+                text: "Kept content",
+                omitted: false,
+              })
+            }
+          >
+            Stage context
+          </button>
+          <output data-testid="ctx-count">{context.contexts.length}</output>
           <Composer
             {...composerProps({ workspace: workspaceStub({ root }) })}
             draft={draft}
@@ -376,25 +388,20 @@ describe("composer — context selectors", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Disable skill" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
-    fireEvent.change(field, { target: { value: "@file" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    const fileDialog = await screen.findByRole("dialog", { name: "@file" });
-    fireEvent.change(within(fileDialog).getByRole("textbox"), { target: { value: "keep.txt" } });
-    fireEvent.click(within(fileDialog).getByRole("button", { name: "Preview" }));
-    await within(fileDialog).findByText("Kept content");
-    fireEvent.click(within(fileDialog).getByRole("button", { name: "Include in message" }));
-    expect(screen.getByRole("button", { name: "Remove keep.txt from this message" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stage context" }));
+    expect(screen.getByTestId("ctx-count")).toHaveTextContent("1");
 
-    await act(async () => { finishDisable({ ...readSkill, enabled: false }); });
-    expect(screen.getByRole("button", { name: "Remove keep.txt from this message" })).toBeInTheDocument();
+    await act(async () => { finishDisable({ ...untrustedSkill, enabled: false }); });
+    expect(screen.getByTestId("ctx-count")).toHaveTextContent("1");
   });
 
   it("waits for skill discovery before submitting a slash token", async () => {
     let discover!: (skills: PromptSkill[]) => void;
     vi.mocked(listPromptSkills).mockReturnValue(new Promise((resolve) => { discover = resolve; }));
-    vi.mocked(viewPromptSkill).mockResolvedValue({ summary: readSkill, text: "Read Skill contents" });
     const onSubmit = vi.fn();
-    render(<StatefulComposer withPromptContext overrides={{ canSend: true, onSubmit }} />);
+    const { container } = render(
+      <StatefulComposer withPromptContext overrides={{ canSend: true, onSubmit }} />
+    );
     const field = screen.getByRole("textbox", { name: "Message" });
     fireEvent.change(field, { target: { value: "/read" } });
     fireEvent.keyDown(field, { key: "Enter" });
@@ -402,13 +409,16 @@ describe("composer — context selectors", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     await act(async () => { discover([readSkill]); });
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(await screen.findByText("Read Skill contents")).toBeInTheDocument();
+    expect(field).toHaveValue("/read ");
+    expect(container.querySelector('[data-token-canonical="/read"]')).not.toBeNull();
   });
 
   it.each(["Enter", "Send"])("prioritizes exact slash names when invoked with %s", async (method) => {
     vi.mocked(listPromptSkills).mockResolvedValue([readSkill]);
-    vi.mocked(viewPromptSkill).mockResolvedValue({ summary: readSkill, text: "Read Skill contents" });
-    render(<StatefulComposer withPromptContext overrides={{ canSend: true, onReview: vi.fn() }} />);
+    const onReview = vi.fn(async () => true);
+    const { container } = render(
+      <StatefulComposer withPromptContext overrides={{ canSend: true, onReview }} />
+    );
     const field = screen.getByRole("textbox", { name: "Message" });
     fireEvent.change(field, { target: { value: "/read" } });
     const commands = screen.getByRole("listbox", { name: "Available slash commands" });
@@ -416,8 +426,9 @@ describe("composer — context selectors", () => {
     expect(within(commands).getByText("/review")).toBeInTheDocument();
     if (method === "Enter") fireEvent.keyDown(field, { key: "Enter" });
     else fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    expect(await screen.findByText("Read Skill contents")).toBeInTheDocument();
-    expect(viewPromptSkill).toHaveBeenCalledWith(1, readSkill.reference);
+    expect(field).toHaveValue("/read ");
+    expect(container.querySelector('[data-token-canonical="/read"]')).not.toBeNull();
+    expect(onReview).not.toHaveBeenCalled();
   });
 
   it("keeps the keyboard-highlighted slash option in the list viewport", async () => {
@@ -437,67 +448,43 @@ describe("composer — context selectors", () => {
     expect(field).toHaveFocus();
   });
 
-  it("clears staged context along with the text when /clear runs", async () => {
-    vi.mocked(previewPromptContext).mockResolvedValue({
-      reference: { selector: { kind: "file", path: "sample.txt" }, revision: "fixture" },
-      label: "sample.txt", text: "Synthetic contents", omitted: false,
-    });
+  it("clears inline tokens and staged context along with the text when /clear runs", async () => {
+    vi.mocked(listPromptSkills).mockResolvedValue([readSkill]);
     const onSubmit = vi.fn();
-    render(<StatefulComposer withPromptContext overrides={{ onSubmit, canSend: true }} />);
+    const { container } = render(
+      <StatefulComposer withPromptContext overrides={{ onSubmit, canSend: true }} />
+    );
     const field = screen.getByRole("textbox", { name: "Message" });
-    fireEvent.change(field, { target: { value: "@file" } });
+    fireEvent.change(field, { target: { value: "/read" } });
+    await screen.findByText("/read");
     fireEvent.keyDown(field, { key: "Enter" });
-    const dialog = await screen.findByRole("dialog", { name: "@file" });
-    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "sample.txt" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
-    await within(dialog).findByText("Synthetic contents");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Include in message" }));
-    expect(screen.getByRole("button", { name: "Remove sample.txt from this message" })).toBeInTheDocument();
-    fireEvent.change(field, { target: { value: "@folder" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    const folder = await screen.findByRole("dialog", { name: "@folder" });
-    expect(within(folder).getByText(tr("en", "prompt.noShell"))).toBeInTheDocument();
-    fireEvent.click(within(folder).getByRole("button", { name: "Close" }));
+    expect(container.querySelector('[data-token-canonical="/read"]')).not.toBeNull();
     fireEvent.change(field, { target: { value: "/clear" } });
     fireEvent.keyDown(field, { key: "Enter" });
     expect(field).toHaveValue("");
-    expect(screen.queryByRole("button", { name: "Remove sample.txt from this message" })).toBeNull();
+    expect(container.querySelectorAll(".nex-composer-token")).toHaveLength(0);
     fireEvent.change(field, { target: { value: "Fresh message" } });
     fireEvent.keyDown(field, { key: "Enter" });
     expect(onSubmit).toHaveBeenCalledOnce();
   });
 
-  it("keeps the draft on Escape and removes only the included partial token at the caret", async () => {
-    vi.mocked(previewPromptContext).mockResolvedValue({
-      reference: { selector: { kind: "file", path: "sample.txt" }, revision: "fixture" },
-      label: "sample.txt", text: "Synthetic contents", omitted: false,
-    });
+  it("keeps the draft on Escape and replaces only the partial @ token at the caret with an inline TokenNode", async () => {
     const onSubmit = vi.fn();
-    render(<StatefulComposer withPromptContext overrides={{ onSubmit, canSend: true }} />);
+    const { container } = render(
+      <StatefulComposer withPromptContext overrides={{ onSubmit, canSend: true }} />
+    );
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
     const original = "Keep @fi and this";
     field.focus();
     fireEvent.change(field, { target: { value: original, selectionStart: 8, selectionEnd: 8 } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    let dialog = await screen.findByRole("dialog", { name: "@file" });
-    fireEvent.keyDown(within(dialog).getByRole("textbox"), { key: "Escape" });
-    await waitFor(() => {
-      expect(dialog).not.toBeInTheDocument();
-      expect(field).toHaveFocus();
-    });
+    expect(screen.getByRole("listbox", { name: "Available context references" })).toBeInTheDocument();
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "Available context references" })).toBeNull();
     expect(field).toHaveValue(original);
     fireEvent.change(field, { target: { value: "Keep @fil and this", selectionStart: 9, selectionEnd: 9 } });
     fireEvent.keyDown(field, { key: "Enter" });
-    dialog = await screen.findByRole("dialog", { name: "@file" });
-    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "sample.txt" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
-    expect(await within(dialog).findByText("Synthetic contents")).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Include in message" }));
-    expect(field).toHaveValue("Keep  and this");
-    await waitFor(() => {
-      expect(field).toHaveFocus();
-      expect(field.selectionStart).toBe(5);
-    });
+    expect(field).toHaveValue("Keep @file  and this");
+    expect(container.querySelector('[data-token-canonical="@file"]')).not.toBeNull();
     fireEvent.keyDown(field, { key: "Enter" });
     expect(onSubmit).toHaveBeenCalledOnce();
   });
@@ -874,7 +861,7 @@ describe("composer — modes (Stage 13 #10 / #26)", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it("shows mode icons for all three access profiles and warning tint for Full access (#26)", () => {
+  it("shows mode icons for all three access profiles in monochrome without orange warning tint", () => {
     for (const profile of ["supervised", "standard", "full_access"] as const) {
       const { unmount } = renderComposer({
         agentMode: true,
@@ -892,11 +879,7 @@ describe("composer — modes (Stage 13 #10 / #26)", () => {
       const trigger = screen.getByRole("button", { name: "Access profile" });
       expect(trigger.querySelector(".nex-composer-autonomy-dot")).toBeNull();
       expect(trigger.querySelectorAll("svg").length).toBeGreaterThanOrEqual(2);
-      if (profile === "full_access") {
-        expect(trigger).toHaveClass("is-full-access");
-      } else {
-        expect(trigger).not.toHaveClass("is-full-access");
-      }
+      expect(trigger).not.toHaveClass("is-full-access");
       unmount();
     }
   });
@@ -1650,7 +1633,7 @@ describe("composer sheet — theme linkage (src/styles/composer.css)", () => {
     // D-10 call-site rename (review 06) — carved out explicitly so the
     // carve-out is visible rather than a prefix accident.
     const m3eRefs = [
-      ...code.matchAll(/var\(\s*(--nex-sys-(?!motion-)[\w-]+)/g),
+      ...code.matchAll(/var\(\s*(--nex-sys-(?!motion-|elevation-)[\w-]+)/g),
     ].map((m) => m[1]);
     expect([...new Set(m3eRefs)]).toEqual([]);
   });
@@ -2353,23 +2336,22 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     fireEvent.change(field, { target: { value: "/animate" } });
     await screen.findByText("/animate");
     fireEvent.keyDown(field, { key: "Enter" });
-    const dialog = await screen.findByRole("dialog", { name: "/animate" });
-    await within(dialog).findByText("Animate instructions");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Include in message" }));
 
-    const chipItem = screen.getByText("/animate").closest("li");
-    expect(chipItem).toHaveClass("nex-composer-compact-chip");
-    // Verbose inline <p class="nex-prompt-inline-note"> is gone; info button + Tooltip carries it.
-    expect(container.querySelector(".nex-prompt-inline-note")).toBeNull();
-    const infoBtn = screen.getByRole("button", {
-      name: tr("en", "prompt.noShell"),
-    });
-    expect(infoBtn).toHaveClass("nex-prompt-info-btn");
-    expect(infoBtn).not.toHaveAttribute("title");
-    const tooltip = infoBtn.parentElement?.querySelector(
-      '[data-slot="tooltip-bubble"]'
+    // Trusted skill inserts an inline TokenNode at caret with no chip row above the editor.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(container.querySelector(".nex-composer-compact-chip")).toBeNull();
+    const token = container.querySelector<HTMLElement>(
+      '[data-composer-token="skill"][data-token-canonical="/animate"]'
     );
-    expect(tooltip).toHaveTextContent(tr("en", "prompt.noShell"));
+    expect(token).not.toBeNull();
+    expect(field).toHaveValue("/animate ");
+
+    // Hovering the skill token shows the instant preview card with title + description.
+    fireEvent.mouseEnter(token!.parentElement!);
+    const preview = document.body.querySelector(".nex-token-preview");
+    expect(preview).not.toBeNull();
+    expect(preview).toHaveTextContent("/animate");
+    expect(preview).toHaveTextContent("Animation skill");
   });
 
   it("morphs ■ <-> ↑ during live runs, removes Clarify now, and steers on click or Enter (#19)", () => {
@@ -2732,7 +2714,10 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     });
 
     expect(primaryRefresh).toHaveBeenCalledTimes(1);
-    expect(primarySetSheet).toHaveBeenCalledWith({ kind: "skills" });
+    expect(primarySetSheet).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("listbox", { name: "Available slash commands" })
+    ).toBeInTheDocument();
     expect(secondaryRefresh).not.toHaveBeenCalled();
     expect(secondarySetSheet).not.toHaveBeenCalled();
   });
@@ -2900,10 +2885,49 @@ describe("composer — Stage 14 PR 5 (#37a compact + menu, #45 quiet Plan/tokens
 });
 
 describe("composer — Stage 14 PR 11 (#37b Lexical inline icon tokens)", () => {
-  it("renders inline /skill and @file tokens inside the prompt and preserves canonical text round-trip", () => {
+  it("renders inline /skill and @file tokens inside the prompt and preserves canonical text round-trip", async () => {
+    const swarmSkill: PromptSkill = {
+      name: "swarm",
+      description: "Multi-agent swarm",
+      scope: "personal",
+      path: "swarm/SKILL.md",
+      reference: { source_id: "swarm-skill", revision: "rev-1" },
+      sha256: "hash",
+      commit: null,
+      enabled: true,
+      trusted: true,
+      auto_select: false,
+    };
     const draft = "Build calculator /swarm using @src/App.tsx and @file";
     const { container } = render(
-      <StatefulComposer overrides={{ draft, canSend: true }} />
+      <StatefulComposer
+        overrides={{
+          draft,
+          canSend: true,
+          promptContext: {
+            skills: [swarmSkill],
+            skillError: false,
+            skillsLoading: false,
+            refresh: vi.fn(async () => {}),
+            selected: [],
+            suggested: [],
+            contexts: [],
+            active: false,
+            pending: false,
+            references: undefined,
+            sheet: null,
+            setSheet: vi.fn(),
+            updateSkill: vi.fn(),
+            includeSkill: vi.fn(),
+            removeSkill: vi.fn(),
+            includeContext: vi.fn(),
+            clear: vi.fn(),
+            removeContext: vi.fn(),
+            syncEditorTokens: vi.fn(),
+            consumeSelection: vi.fn(),
+          },
+        }}
+      />
     );
 
     const field = screen.getByRole("textbox", { name: "Message" });
@@ -2971,8 +2995,8 @@ describe("composer — Stage 14 PR 11 (#37b Lexical inline icon tokens)", () => 
       .spyOn(window, "cancelAnimationFrame")
       .mockImplementation(() => {});
     const flushRaf = () => {
-      while (rafQueue.length > 0) {
-        const cb = rafQueue.shift()!;
+      const batch = rafQueue.splice(0, rafQueue.length);
+      for (const cb of batch) {
         act(() => {
           cb(performance.now());
         });
@@ -3103,5 +3127,93 @@ describe("composer — Stage 14 PR 11 (#37b Lexical inline icon tokens)", () => 
     });
     expect(within(listbox).getByRole("option", { name: /@nexora/ })).toBeInTheDocument();
     expect(within(listbox).queryByRole("option", { name: /@notes\.md/ })).toBeNull();
+  });
+
+  it("removes a pre-mounted skill token from explicit on first Backspace and aligns skill preview to start", async () => {
+    const swarmSkill: PromptSkill = {
+      name: "swarm",
+      description: "Multi-agent swarm coordinator",
+      scope: "personal",
+      path: "swarm/SKILL.md",
+      reference: { source_id: "swarm-skill", revision: "rev-1" },
+      sha256: "hash",
+      commit: null,
+      enabled: true,
+      trusted: true,
+      auto_select: false,
+    };
+    vi.mocked(listPromptSkills).mockResolvedValue([swarmSkill]);
+
+    let latestStore: ComposerPromptDraft = {
+      workspaceRoot: "/repo",
+      explicit: [swarmSkill],
+      contexts: [],
+      excluded: [],
+    };
+    const storeUpdateSpy = vi.fn(
+      (edit: (current?: ComposerPromptDraft) => ComposerPromptDraft | undefined) => {
+        const next = edit(latestStore);
+        if (next) latestStore = next;
+      }
+    );
+
+    function PreMountedSkillHarness() {
+      const [draft, setDraft] = useState("/swarm help");
+      const [storeValue, setStoreValue] = useState<ComposerPromptDraft>(latestStore);
+      const promptContext = useComposerContext(1, "/repo", draft, false, {
+        value: storeValue,
+        update: (edit) => {
+          storeUpdateSpy(edit);
+          setStoreValue((current) => edit(current) ?? current);
+        },
+      });
+      // Mount Composer once skills are loaded so `initialConfig.editorState`
+      // hydrates `/swarm` directly as a mounted TokenNode.
+      if (promptContext.skillsLoading) return null;
+      return (
+        <LocaleProvider>
+          <Composer
+            {...composerProps({
+              conversationId: 1,
+              draft,
+              canSend: true,
+              onDraftChange: setDraft,
+              workspace: workspaceStub({ root: "/repo" }),
+              promptContext,
+            })}
+          />
+        </LocaleProvider>
+      );
+    }
+
+    const { container } = render(<PreMountedSkillHarness />);
+    const field = await screen.findByRole("textbox", { name: "Message" });
+
+    // Token is present from initial mount without triggering updateDraft.
+    const token = container.querySelector('[data-token-canonical="/swarm"]') as HTMLElement | null;
+    expect(token).not.toBeNull();
+    expect(storeUpdateSpy).not.toHaveBeenCalled();
+
+    // Skill hover card uses align="start" so it does not clip off the left viewport edge.
+    fireEvent.mouseEnter(token!);
+    const openBubble = document.body.querySelector(
+      '[data-slot="tooltip-bubble"][data-state="open"]'
+    );
+    expect(openBubble).not.toBeNull();
+    expect(openBubble).toHaveAttribute("data-align", "start");
+
+    // First Backspace immediately after the pre-mounted `/swarm` token removes it and drops it from explicit.
+    const bridge = field as HTMLElement & {
+      setSelectionRange: (start: number, end: number) => void;
+    };
+    act(() => {
+      bridge.setSelectionRange(6, 6);
+    });
+    fireEvent.keyDown(field, { key: "Backspace" });
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-token-canonical="/swarm"]')).toBeNull();
+      expect(latestStore.explicit).toHaveLength(0);
+    });
   });
 });

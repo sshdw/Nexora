@@ -18,6 +18,8 @@ export interface TokenPayload {
   canonical: string;
   /** Monochrome icon identifier resolved through src/components/icons.tsx. */
   icon: TokenIconName;
+  /** Optional description displayed in the hover preview card for skill tokens. */
+  description?: string;
 }
 
 export interface TokenCatalog {

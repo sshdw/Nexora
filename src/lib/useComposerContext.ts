@@ -1,22 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   listPromptSkills,
-  type ContextSelector,
   type PromptContextView,
   type PromptReferences,
   type PromptSkill,
 } from "./tauri";
 
-export interface ContextDraftToken {
-  draft: string;
-  start: number;
-  end: number;
-}
-
 export type PromptSheet =
-  | { kind: "skills" }
   | { kind: "skill"; skill: PromptSkill }
-  | { kind: "context"; selector: ContextSelector["kind"]; token?: ContextDraftToken }
   | { kind: "review" };
 
 type IncludedContext = Pick<PromptContextView, "reference" | "label">;
@@ -61,17 +52,37 @@ export function useComposerContext(
   const skills = currentDiscovery?.skills ?? noSkills;
   const skillError = currentDiscovery?.failed ?? false;
   const skillsLoading = currentDiscovery === null;
+  const storeRef = useRef(store);
+  storeRef.current = store;
   const [local, setLocal] = useState<ComposerPromptDraft>(() => emptyDraft(workspaceRoot));
   const saved = store ? store.value : local;
   const { explicit, contexts, excluded } = saved?.workspaceRoot === workspaceRoot
     ? saved
     : emptyDraft(workspaceRoot);
-  const updateDraft = (edit: (current: ComposerPromptDraft) => ComposerPromptDraft) => {
-    const update = (current?: ComposerPromptDraft) => edit(current?.workspaceRoot === workspaceRoot
-      ? current : emptyDraft(workspaceRoot));
-    if (store) store.update(update);
-    else setLocal(update);
-  };
+  const updateDraft = useCallback(
+    (edit: (current: ComposerPromptDraft) => ComposerPromptDraft) => {
+      const update = (current?: ComposerPromptDraft) =>
+        edit(
+          current?.workspaceRoot === workspaceRoot
+            ? current
+            : emptyDraft(workspaceRoot)
+        );
+      if (storeRef.current) storeRef.current.update(update);
+      else setLocal(update);
+    },
+    [workspaceRoot]
+  );
+  const prevTokenIdsRef = useRef<ReadonlySet<string> | null>(null);
+  const tokenScopeRef = useRef({ conversationId, workspaceRoot });
+  if (
+    tokenScopeRef.current.conversationId !== conversationId ||
+    tokenScopeRef.current.workspaceRoot !== workspaceRoot
+  ) {
+    tokenScopeRef.current = { conversationId, workspaceRoot };
+    prevTokenIdsRef.current = null;
+  }
+  const currentSelectionRef = useRef({ explicit, contexts });
+  currentSelectionRef.current = { explicit, contexts };
   const refreshRevision = useRef(0);
   const [automatic, setAutomatic] = useState<{ draft: string; skills: PromptSkill[] } | null>(null);
   const [sheet, setSheet] = useState<PromptSheet | null>(null);
@@ -178,11 +189,68 @@ export function useComposerContext(
   }
 
   function removeContext(item: IncludedContext) {
+    const selector = JSON.stringify(item.reference.selector);
     updateDraft((current) => ({
       ...current,
-      contexts: current.contexts.filter((view) => view.reference.revision !== item.reference.revision),
+      contexts: current.contexts.filter(
+        (view) => JSON.stringify(view.reference.selector) !== selector
+      ),
     }));
   }
+
+  const syncEditorTokens = useCallback(
+    (tokenIds: ReadonlySet<string>) => {
+      const prev = prevTokenIdsRef.current;
+      prevTokenIdsRef.current = new Set(tokenIds);
+      if (prev === null) return;
+      const removedIds = new Set<string>();
+      for (const id of prev) {
+        if (!tokenIds.has(id)) removedIds.add(id);
+      }
+      if (removedIds.size === 0) return;
+
+      const shouldDropSkill = (skill: PromptSkill) => {
+        const bySource = `skill:${skill.reference.source_id}`;
+        const byName = `skill:${skill.name.toLowerCase()}`;
+        const wasRemoved = removedIds.has(bySource) || removedIds.has(byName);
+        const stillPresent = tokenIds.has(bySource) || tokenIds.has(byName);
+        return wasRemoved && !stillPresent;
+      };
+      const shouldDropContext = (view: IncludedContext) => {
+        const id = `context:${JSON.stringify(view.reference.selector)}`;
+        return removedIds.has(id) && !tokenIds.has(id);
+      };
+
+      const { explicit: curExplicit, contexts: curContexts } = currentSelectionRef.current;
+      if (
+        !curExplicit.some(shouldDropSkill) &&
+        !curContexts.some(shouldDropContext)
+      ) {
+        return;
+      }
+
+      updateDraft((current) => {
+        const nextExplicit = current.explicit.filter(
+          (skill) => !shouldDropSkill(skill)
+        );
+        const nextContexts = current.contexts.filter(
+          (view) => !shouldDropContext(view)
+        );
+        if (
+          nextExplicit.length === current.explicit.length &&
+          nextContexts.length === current.contexts.length
+        ) {
+          return current;
+        }
+        return {
+          ...current,
+          explicit: nextExplicit,
+          contexts: nextContexts,
+        };
+      });
+    },
+    [updateDraft]
+  );
 
   function clear() {
     updateDraft(() => emptyDraft(workspaceRoot));
@@ -207,7 +275,7 @@ export function useComposerContext(
   return {
     skills, skillError, skillsLoading, refresh, selected, suggested, contexts, active, pending, references,
     sheet, setSheet, updateSkill, includeSkill, removeSkill, includeContext, clear,
-    removeContext, consumeSelection,
+    removeContext, syncEditorTokens, consumeSelection,
   };
 }
 

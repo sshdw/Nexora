@@ -32,6 +32,7 @@ function PopoverContent({
   className,
   align = "center",
   sideOffset = 6,
+  updatePositionStrategy = "always",
   instant = false,
   ...props
 }: PopoverContentProps) {
@@ -42,6 +43,7 @@ function PopoverContent({
         data-instant={instant ? "true" : undefined}
         align={align}
         sideOffset={sideOffset}
+        updatePositionStrategy={updatePositionStrategy}
         className={cn(
           "z-[var(--nex-sys-z-popover)] flex origin-(--radix-popover-content-transform-origin) flex-col gap-2.5 rounded-xl border border-border bg-popover p-1.5 text-sm text-popover-foreground shadow-[var(--nex-sys-elevation-level1)] outline-none",
           className

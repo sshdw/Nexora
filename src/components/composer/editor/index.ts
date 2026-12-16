@@ -13,10 +13,12 @@ export {
   type DraftSegment,
   type ParseInlineTokensOptions,
 } from "./tokenParser";
+export { extractEditorTokens } from "./plugins";
 export {
   $findAdjacentTokenNode,
   $getCanonicalCaretOffset,
   $populateRootFromDraft,
+  $setRangeSelectionAtCanonicalOffsets,
   $setSelectionAtCanonicalOffset,
 } from "./selectionUtils";
 export type {

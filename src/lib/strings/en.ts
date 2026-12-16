@@ -21,11 +21,11 @@ export const en = {
   "access.standard": "Auto-approve safe",
   "access.full_access": "Full access",
   "access.hint.supervised":
-    "Workspace reads run automatically. Modifying files, running commands, MCP tools, and internet access ask for approval.",
+    "Reads run automatically. Everything else asks first.",
   "access.hint.standard":
-    "Safe workspace edits (with 1-click checkpoints) and verified-sandbox commands auto-run. Sensitive paths, unsafe commands, MCP tools, and internet access ask.",
+    "Safe edits and sandboxed commands run automatically. Risky actions ask.",
   "access.hint.full_access":
-    "Auto-approves file edits, shell commands, MCP tools, and internet access without prompting. Explicit deny rules and prompt-injection pauses remain active.",
+    "Everything runs without asking. Deny rules and injection pauses still apply.",
   "access.fullAccessConfirmTitle": "Enable Full access?",
   "access.fullAccessConfirmBody":
     "In Full access mode, the agent will edit files, run shell commands, call MCP tools, and access the internet without asking for per-action confirmation. Explicit Deny rules, secret protection, budgets, Stop, and prompt-injection pauses remain active.",

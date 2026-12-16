@@ -134,11 +134,7 @@ export default function AccessProfileControl({
                 aria-describedby={descId}
                 tabIndex={selected ? 0 : -1}
                 disabled={disabled}
-                className={
-                  profile === "full_access"
-                    ? "nex-access-option nex-access-option-warn"
-                    : "nex-access-option"
-                }
+                className="nex-access-option"
                 onClick={() => requestProfile(profile)}
                 onKeyDown={(event) => {
                   if (disabled) return;
