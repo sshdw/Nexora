@@ -158,6 +158,14 @@ export function fadeClass(age: number): string {
      PRESENT: a row never shows a status only as a colour.
    ===================================================================== */
 
+export const SUBAGENT_TOOLS = new Set([
+  "spawn_subagent",
+  "wait_subagent",
+  "list_subagents",
+  "send_subagent_message",
+  "kill_subagent",
+]);
+
 /** tool_name → the past-tense verb for it. The key IS the tool name the
  *  backend persists, so an unknown tool falls through to `agent.actTool`
  *  rather than being dropped. */
@@ -171,6 +179,11 @@ const TOOL_VERBS: Record<string, StringKey> = {
   ask_user_question: "agent.actAskUser",
   web_search: "agent.actWebSearch",
   web_fetch: "agent.actWebFetch",
+  spawn_subagent: "agent.actSpawnSubagent",
+  wait_subagent: "agent.actWaitSubagent",
+  list_subagents: "agent.actListSubagents",
+  send_subagent_message: "agent.actMessageSubagent",
+  kill_subagent: "agent.actStopSubagent",
 };
 
 /** Whether this tool has a verb of its own. An UNKNOWN tool has to keep
@@ -178,14 +191,18 @@ const TOOL_VERBS: Record<string, StringKey> = {
  *  where a bare "Called src/db.rs" says only that something did — which is
  *  the generic, contentless row this grammar exists to replace. */
 export function hasToolVerb(step: AgentStepView): boolean {
-  return step.tool_name !== null && TOOL_VERBS[step.tool_name] !== undefined;
+  return (
+    step.tool_name !== null &&
+    Object.prototype.hasOwnProperty.call(TOOL_VERBS, step.tool_name)
+  );
 }
 
 export function toolVerb(
   step: AgentStepView,
   locale: Locale = getLocale()
 ): string {
-  const key = step.tool_name ? TOOL_VERBS[step.tool_name] : undefined;
+  const key =
+    step.tool_name && hasToolVerb(step) ? TOOL_VERBS[step.tool_name] : undefined;
   return tr(locale, key ?? "agent.actTool");
 }
 
@@ -208,30 +225,35 @@ export function stepTarget(
   step: AgentStepView
 ): { text: string; title: string } | null {
   const args = parseToolArgs(step.arguments);
-  if (args === null) return null;
-  if (step.tool_name === "execute_command") {
-    const command = typeof args.command === "string" ? args.command : null;
-    return command === null
-      ? null
-      : { text: command, title: tr(getLocale(), "agent.commandTitle") };
-  }
-  if (step.tool_name === "ask_user_question") {
-    const question =
-      typeof args.question === "string" ? args.question.trim() : "";
-    return question.length === 0
-      ? null
-      : { text: question, title: tr(getLocale(), "agent.questionTitle") };
-  }
-  const path = typeof args.path === "string" ? args.path : null;
-  if (path !== null)
-    return { text: path, title: tr(getLocale(), "agent.pathTitle") };
-  const query = typeof args.query === "string" ? args.query : null;
-  if (query !== null)
-    return { text: query, title: tr(getLocale(), "agent.queryTitle") };
-  const url = typeof args.url === "string" ? args.url : null;
-  if (url !== null)
-    return { text: url, title: tr(getLocale(), "agent.urlTitle") };
-  return null;
+  if (!args) return null;
+  const target = primaryTarget(step.tool_name, args);
+  return target ? { text: target.text, title: target.title } : null;
+}
+
+function primaryTarget(
+  toolName: string | null,
+  args: Record<string, unknown>
+): { key: string; text: string; title: string } | null {
+  const target = (key: string, label: StringKey, trim = false) => {
+    const value = args[key];
+    if (typeof value !== "string" || (trim && !value.trim())) return null;
+    return {
+      key,
+      text: trim ? value.trim() : value,
+      title: tr(getLocale(), label),
+    };
+  };
+  if (toolName === "execute_command")
+    return target("command", "agent.commandTitle");
+  if (toolName === "ask_user_question")
+    return target("question", "agent.questionTitle", true);
+  if (toolName === "spawn_subagent")
+    return target("title", "agent.subagentTitle", true);
+  return (
+    target("path", "agent.pathTitle") ??
+    target("query", "agent.queryTitle") ??
+    target("url", "agent.urlTitle")
+  );
 }
 
 /** Split a filesystem path into directory part (with trailing separator) and
@@ -387,30 +409,28 @@ function formatArgValue(val: unknown): string {
   return String(val ?? "");
 }
 
-/** Format tool arguments as clean key/value pairs, omitting the primary target
- *  key (`path`, `command`, `query`) when `stepTarget` already surfaces it on
- *  the step header line. */
+/** Format tool arguments as key/value pairs. Match StepLine: approval rows
+ *  and known calls show their target; unknown calls show their tool name. */
 export function formatStepArguments(
   step: AgentStepView,
   includePrimaryTarget = false
 ): Array<{ key: string; value: string }> {
   const args = parseToolArgs(step.arguments);
   if (!args) return [];
+  const displaysTarget =
+    step.kind === "approval" ||
+    (step.kind === "tool_call" && hasToolVerb(step));
   const primaryKey =
-    !includePrimaryTarget && stepTarget(step) !== null
-      ? step.tool_name === "execute_command"
-        ? "command"
-        : typeof args.path === "string"
-          ? "path"
-          : typeof args.query === "string"
-            ? "query"
-            : null
-      : null;
+    !includePrimaryTarget && displaysTarget
+      ? primaryTarget(step.tool_name, args)?.key
+      : undefined;
   const entries: Array<{ key: string; value: string }> = [];
   const skipInternal =
     step.tool_name === "ask_user_question"
       ? new Set(["allow_free_text", "multi_select", "options"])
-      : null;
+      : step.tool_name && SUBAGENT_TOOLS.has(step.tool_name)
+        ? new Set(["subagent_id", "timeout_secs"])
+        : null;
   for (const [key, raw] of Object.entries(args)) {
     if (key === primaryKey) continue;
     if (skipInternal?.has(key)) continue;

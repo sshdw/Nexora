@@ -585,7 +585,7 @@
   text-wrap: pretty;
 }
 
-/* Hover / focus-within action bar below each turn (timestamp + Copy + Retry) */
+/* Assistant actions stay quietly visible; user actions reveal on hover/focus. */
 .nex-message-actions {
   display: inline-flex;
   align-items: center;
@@ -602,6 +602,7 @@
 
 .nex-message-actions-assistant {
   justify-content: flex-start;
+  opacity: var(--opacity-quiet);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -632,6 +633,12 @@
     color var(--motion-duration-hover) var(--ease-hover),
     background-color var(--motion-duration-hover) var(--ease-hover),
     transform var(--motion-duration-press) var(--ease-out);
+}
+
+/* The assistant's idle opacity already softens its ink. Using tertiary
+   text here would dim the timestamp and action icons below readable contrast. */
+.nex-message-actions-assistant :is(.nex-message-time, .nex-message-action-btn) {
+  color: var(--foreground);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1779,6 +1786,31 @@
   gap: var(--space-xs);
 }
 
+.nex-agent-details[hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nex-agent-details {
+    transition:
+      opacity var(--motion-duration-micro) var(--ease-out),
+      transform var(--motion-duration-micro) var(--ease-out),
+      display var(--motion-duration-micro) allow-discrete;
+  }
+
+  .nex-agent-details[hidden] {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--space-xxs)));
+  }
+
+  @starting-style {
+    .nex-agent-details:not([hidden]) {
+      opacity: 0;
+      transform: translateY(calc(-1 * var(--space-xxs)));
+    }
+  }
+}
+
 .nex-agent-question-step {
   display: flex;
   flex-direction: column;
@@ -1882,7 +1914,12 @@
 
 .nex-agent-step-observation {
   margin: 0;
-  padding: var(--space-xs) 0;
+  max-height: var(--observation-max-height);
+  overflow-y: auto;
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
   font-size: var(--type-size-body-small);
   line-height: var(--type-line-height-normal);
   color: var(--color-on-surface);
@@ -1906,16 +1943,6 @@
 .nex-agent-status-paused {
   background: var(--color-surface-container-highest);
   color: var(--state-warn);
-}
-/* The paused dot is `currentColor`, so it takes the pill's warning ink and
-   disappears with the word under reduced motion. Never a second tone. */
-.nex-agent-paused-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--shape-full);
-  background: currentColor;
-  display: inline-block;
-  flex-shrink: 0;
 }
 /* #220 removed the `.nex-agent-autonomy` / `-label` rules that lived
    here: their only consumer is the composer, and composer.css

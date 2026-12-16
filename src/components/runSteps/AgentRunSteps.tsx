@@ -49,7 +49,6 @@ export interface AgentRunStepsProps {
     approved: boolean,
     scope?: "single" | "group"
   ) => void;
-  onCancel: (runId: number) => void;
   onKillSubagent?: (runId: number, subagentId: string) => void;
   /** Optional handler to inspect a subagent in the Right Overview Panel (UI-PR 5). */
   onInspectSubagent?: (runId: number, subagentId: string) => void;
@@ -97,7 +96,6 @@ type RevertTarget =
 function AgentRunSteps({
   run,
   onResolveApproval,
-  onCancel,
   onKillSubagent,
   onInspectSubagent,
   onOpenFile,
@@ -501,10 +499,9 @@ function AgentRunSteps({
       aria-label={t("agent.runAria", { id: run.run_id })}
     >
       <div className="nex-agent-run-line">
-        {/* THE ONE line. Status + step count + real duration, once. The
-            spinner/dot beside the word follow the spine's motion rule: a
-            parked run keeps the persisted `running` status but is waiting on
-            a human, not burning cycles. The line is the disclosure: pressing
+        {/* THE ONE line. Status + step count + real duration, once. A parked
+            run keeps the persisted `running` status but is waiting on a
+            human, not burning cycles. The line is the disclosure: pressing
             it opens the step list in place, with no card around it. An
             unloaded foldable run (AC-102/ADD-08) has no rows to show yet but
             MUST still render as the disclosure — a static line here would
@@ -512,9 +509,6 @@ function AgentRunSteps({
             never lazy-load. */}
         {displayTimelineSteps.length === 0 && !(foldable && !run.steps_loaded) ? (
           <span className="nex-agent-run-disclosure is-static" role="status">
-            {isPaused && (
-              <span className="nex-agent-paused-dot" aria-hidden="true" />
-            )}
             <span
               className={
                 "nex-agent-run-status" + (isRunning && !parked ? " is-live" : "")
@@ -531,9 +525,6 @@ function AgentRunSteps({
             aria-controls={timelineId}
             onClick={handleLineToggle}
           >
-            {isPaused && (
-              <span className="nex-agent-paused-dot" aria-hidden="true" />
-            )}
             <span
               className={
                 "nex-agent-run-status" + (isRunning && !parked ? " is-live" : "")
@@ -547,49 +538,45 @@ function AgentRunSteps({
             </span>
           </button>
         )}
-        <Toolbar
-          label={t("agent.controlsAria", { id: run.run_id })}
-          className="nex-agent-run-actions"
-        >
-          {isRunning && onPause && (
-            <Button
-              variant="quiet"
-              size="sm"
-              onClick={() => onPause(run.run_id)}
-            >
-              {t("agent.pause")}
-            </Button>
-          )}
-          {isPaused && onResume && (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => onResume(run.run_id)}
-            >
-              {t("agent.resume")}
-            </Button>
-          )}
-          {isActive && (
-            <Button
-              variant="quiet"
-              size="sm"
-              onClick={() => onCancel(run.run_id)}
-            >
-              {t("agent.cancel")}
-            </Button>
-          )}
-          {(run.status === "budget_exhausted" || isInterrupted) && (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={isInterrupted && hasActiveRun}
-              title={isInterrupted ? t("agent.continueHint") : undefined}
-              onClick={() => onContinue(run.run_id)}
-            >
-              {t("agent.continue")}
-            </Button>
-          )}
-        </Toolbar>
+        {((isRunning && onPause) ||
+          (isPaused && onResume) ||
+          run.status === "budget_exhausted" ||
+          isInterrupted) && (
+          <Toolbar
+            label={t("agent.controlsAria", { id: run.run_id })}
+            className="nex-agent-run-actions"
+          >
+            {isRunning && onPause && (
+              <Button
+                variant="quiet"
+                size="sm"
+                onClick={() => onPause(run.run_id)}
+              >
+                {t("agent.pause")}
+              </Button>
+            )}
+            {isPaused && onResume && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onResume(run.run_id)}
+              >
+                {t("agent.resume")}
+              </Button>
+            )}
+            {(run.status === "budget_exhausted" || isInterrupted) && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={isInterrupted && hasActiveRun}
+                title={isInterrupted ? t("agent.continueHint") : undefined}
+                onClick={() => onContinue(run.run_id)}
+              >
+                {t("agent.continue")}
+              </Button>
+            )}
+          </Toolbar>
+        )}
       </div>
 
       {/* The error block: what happened / what survived / next action, in
@@ -672,16 +659,14 @@ function AgentRunSteps({
 
       {displayTimelineSteps.length > 0 && (
         <>
-          {/* `hidden` and never a `display` override here: the attribute keeps
-              every row mounted (so expanding restores the same objects, the
-              same order, and each row's own open state) while taking the
-              folded sequence out of sight and out of the a11y tree. The id
-              is what the line's `aria-controls` points at, and is qualified
-              by run id so two runs in one thread never collide. */}
+          {/* Keep rows mounted so their own disclosures survive a fold.
+              `inert` removes the folded timeline from interaction and the
+              a11y tree immediately, even during its exit transition. */}
           <div
-            className="nex-agent-timeline"
+            className="nex-agent-timeline nex-agent-details"
             id={timelineId}
             hidden={collapsed}
+            inert={collapsed}
           >
             <div className="nex-agent-steps">
               {groupSteps(displayTimelineSteps).map((item, idx, all) => {
@@ -702,21 +687,17 @@ function AgentRunSteps({
                   (failed ? " nex-agent-step-slot-failed" : "");
                 const fade =
                   isLast || protectedRow ? "" : fadeClass(all.length - 1 - idx);
-                // #230 P3: "NO model monologue". A `model_turn`'s
-                // observation is the model's own narration, and the old
-                // rule auto-opened the current row — so on a live run the
-                // raw thinking text streamed into the thread, unasked,
-                // ahead of the answer. It now stays folded like every other
-                // row and opens on request. Tool rows keep the auto-open:
-                // a running command's output is the thing the user is
-                // watching, and MAP row 8 asks for it.
+                // Commands have a bounded terminal view and are the only
+                // current output we open automatically. Other outputs can
+                // take over the thread, including raw model narration.
+                const single = isGroup(item)
+                  ? item.steps.length === 1 ? item.steps[0] : undefined
+                  : item;
                 const autoOpen =
                   isLast &&
                   isActive &&
-                  (isGroup(item)
-                    ? true
-                    : item.kind !== "model_turn" &&
-                      item.tool_name !== "spawn_subagent");
+                  single?.kind === "tool_call" &&
+                  single.tool_name === "execute_command";
                 if (!isGroup(item)) {
                   const cp = checkpointForStep(item);
                   return (
@@ -780,7 +761,6 @@ function AgentRunSteps({
                   <div key={`${run.run_id}-${item.id}`} className={slotClass}>
                     <StepGroupSection
                       group={item}
-                      defaultOpen={autoOpen}
                       fade={fade}
                       live={spineLive}
                       runId={run.run_id}

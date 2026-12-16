@@ -2354,7 +2354,7 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     expect(preview).toHaveTextContent("Animation skill");
   });
 
-  it("morphs ■ <-> ↑ during live runs, removes Clarify now, and steers on click or Enter (#19)", () => {
+  it("keeps Stop available while the primary action clarifies or queues a live draft", () => {
     const onStop = vi.fn();
     const onClarifyNow = vi.fn();
     const onQueuePrompt = vi.fn();
@@ -2401,6 +2401,12 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
       "data-visible",
       "false"
     );
+
+    expect(screen.getByRole("button", { name: "Stop agent run" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Stop agent run" }));
+    expect(onStop).toHaveBeenCalledTimes(2);
+    expect(onClarifyNow).not.toHaveBeenCalled();
+    expect(onQueuePrompt).not.toHaveBeenCalled();
 
     fireEvent.click(steerBtn);
     expect(onClarifyNow).toHaveBeenCalledTimes(1);

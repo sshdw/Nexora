@@ -236,6 +236,7 @@ const NON_COLOUR_VARS = new Set([
   "--sidebar-width",
   "--sessions-panel-width",
   "--layout-prose-max",
+  "--observation-max-height",
   "--inspector-width-default",
   "--settings-modal-width",
   "--settings-modal-height",
@@ -249,6 +250,7 @@ const NON_COLOUR_VARS = new Set([
   "--scrollbar-size",
   "--surface-top-highlight",
   "--scrim-blur",
+  "--opacity-quiet",
   /* Legacy bridge tokens & non-colour metrics */
   "--color-error",
   "--color-error-container",
@@ -1249,6 +1251,30 @@ describe("black theme — direction", () => {
       ).toBeGreaterThanOrEqual(4.5);
       expect(
         contrastRatio(lightThemeVar(name), lightThemeVar("--background"))
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("keeps the quiet assistant footer at 4.5:1 on the dark and light canvas", () => {
+    const conversation = readRepoFile("src/styles/conversation.css");
+    expect(conversation).toMatch(
+      /\.nex-message-actions-assistant\s*\{[^}]*opacity:\s*var\(--opacity-quiet\)/
+    );
+    expect(conversation).toMatch(
+      /\.nex-message-actions-assistant :is\(\.nex-message-time, \.nex-message-action-btn\)\s*\{[^}]*color:\s*var\(--foreground\)/
+    );
+    const opacity = Number(resolveVar(darkDefined, "--opacity-quiet", darkDefined));
+    expect(opacity).toBeGreaterThan(0);
+    expect(opacity).toBeLessThan(1);
+    for (const [theme, getColor] of [
+      ["dark", blackThemeVar],
+      ["light", lightThemeVar],
+    ] as const) {
+      const ink = getColor("--foreground");
+      const canvas = getColor("--bg-canvas");
+      expect(
+        contrastOver({ ...ink, a: ink.a * opacity }, canvas),
+        theme
       ).toBeGreaterThanOrEqual(4.5);
     }
   });

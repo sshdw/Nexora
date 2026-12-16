@@ -109,7 +109,6 @@ function mixedSteps(): AgentStepView[] {
 function noopProps(): Omit<AgentRunStepsProps, "run"> {
   return {
     onResolveApproval: vi.fn(),
-    onCancel: vi.fn(),
     onContinue: vi.fn(),
     onPause: vi.fn(),
     onResume: vi.fn(),
@@ -982,6 +981,39 @@ describe("tool group folding (brief 13.33)", () => {
     });
   });
 
+  it("shows a newly failed repeat in a still-collapsed group header", () => {
+    const repeated = (seq: number, overrides: Partial<AgentStepView> = {}) =>
+      stepView({
+        id: seq,
+        seq,
+        arguments: '{"path":"src/repeated.ts"}',
+        ...overrides,
+      });
+    const steps = [repeated(1), repeated(2)];
+    const { rerenderRun } = renderRun(runView({ steps }));
+    const initial = screen.getByRole("button", { name: /Show 2 tool calls/ });
+    expect(initial).toHaveAttribute("aria-expanded", "false");
+    expect(within(initial).getByText("ok")).toBeVisible();
+
+    const observation = "read failed: file unavailable";
+    rerenderRun(runView({
+      steps: [...steps, repeated(3, { status: "failed", observation })],
+    }));
+
+    const failed = screen.getByRole("button", { name: /Show 3 tool calls.*failed/ });
+    expect(failed).toBe(initial);
+    expect(failed).toHaveAttribute("aria-expanded", "false");
+    expect(within(failed).getByText("failed")).toBeVisible();
+    expect(within(failed).queryByText("ok")).not.toBeInTheDocument();
+
+    fireEvent.click(failed);
+    const failedRow = screen.getByRole("button", { name: /^Read.*failed/ });
+    expect(failedRow).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(observation)).not.toBeInTheDocument();
+    fireEvent.click(failedRow);
+    expect(screen.getByText(observation)).toBeVisible();
+  });
+
   it("counts distinct files, not write steps", () => {
     // Writing the same file twice must read as one file changed, not two.
     const { container } = renderRun(
@@ -1110,7 +1142,6 @@ describe("tool group folding (brief 13.33)", () => {
 describe("run-scoped callbacks", () => {
   it("passes the run id to every control the run renders", () => {
     const onResolveApproval = vi.fn();
-    const onCancel = vi.fn();
     const onPause = vi.fn();
     const { container } = renderRun(
       runView({
@@ -1123,13 +1154,12 @@ describe("run-scoped callbacks", () => {
           requested_at: 1000,
         },
       }),
-      { onResolveApproval, onCancel, onPause }
+      { onResolveApproval, onPause }
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     expect(onResolveApproval).toHaveBeenCalledWith(7, "call-3", false);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(onCancel).toHaveBeenCalledWith(7);
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     expect(onPause).toHaveBeenCalledWith(7);
     expect(within(container).queryByText("run 7")).toBeNull();
@@ -1740,7 +1770,12 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     renderRun(
       runView({
         status: "running",
-        steps: [],
+        steps: [
+          stepView({
+            tool_name: "execute_command",
+            arguments: '{"command":"cargo test"}',
+          }),
+        ],
         steps_loaded: true,
         streaming_commands: [
           {
@@ -1789,7 +1824,6 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
 
   it("renders compact clickable subagent rows (#25) with Stop and optional inspector hook", () => {
     localStorage.setItem(LOCALE_KEY, "en");
-    const onCancel = vi.fn();
     const onKillSubagent = vi.fn();
     const onInspectSubagent = vi.fn();
 
@@ -1849,7 +1883,7 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
         steps_loaded: true,
         subagents: subagentList,
       }),
-      { onCancel, onKillSubagent }
+      { onKillSubagent }
     );
 
     expect(screen.getByText("Subagents")).toBeInTheDocument();
@@ -1867,7 +1901,6 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     });
     fireEvent.click(stopBtn);
     expect(onKillSubagent).toHaveBeenCalledWith(7, "sub-1");
-    expect(onCancel).not.toHaveBeenCalled();
 
     // Without onInspectSubagent, clicking expands inline fallback cleanly.
     const sub1Toggle = screen.getByRole("button", {
@@ -1888,7 +1921,7 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
         steps_loaded: true,
         subagents: subagentList,
       }),
-      { onCancel, onKillSubagent, onInspectSubagent }
+      { onKillSubagent, onInspectSubagent }
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Inspect subagent Refactor parser" })
@@ -1932,6 +1965,201 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     expect(body.textContent).not.toContain("selected_options");
   });
 
+  it.each([
+    ["web_fetch", "Fetched web page", { url: "https://example.org/page" }],
+    ["web_search", "Searched web", { query: "example" }],
+    ["read_file", "Read", { path: "large.txt" }],
+  ])("starts %s closed and puts expanded output in a keyboard-scrollable region", (tool, verb, args) => {
+    const observation = "first line\n".repeat(220) + "last line";
+    renderRun(runView({
+      steps: [stepView({ tool_name: tool, arguments: JSON.stringify(args), observation })],
+    }));
+    const step = screen.getByRole("button", { name: new RegExp(verb) });
+    expect(step).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: "Tool output" })).not.toBeInTheDocument();
+
+    fireEvent.click(step);
+    const output = screen.getByRole("region", { name: "Tool output" });
+    expect(output).toHaveClass("nex-agent-step-observation");
+    expect(output).toHaveAttribute("tabindex", "0");
+    expect(output.textContent).toBe(observation);
+    expect(screen.queryByRole("definition")).not.toBeInTheDocument();
+  });
+
+  it("keeps an unknown tool's URL in its expanded arguments", () => {
+    const url = "https://example.org/resource";
+    renderRun(runView({
+      steps: [stepView({
+        tool_name: "mcp_lookup_resource",
+        arguments: JSON.stringify({ url }),
+      })],
+    }));
+
+    const step = screen.getByRole("button", { name: /mcp_lookup_resource/ });
+    expect(step).not.toHaveTextContent(url);
+    fireEvent.click(step);
+    expect(screen.getByText("url")).toBeInTheDocument();
+    expect(screen.getByText(url)).toBeInTheDocument();
+  });
+
+  it("closes the old command when a newer row arrives and never reopens a manually closed command", () => {
+    const command = stepView({ tool_name: "execute_command", arguments: '{"command":"echo hello"}' });
+    const next = stepView({ id: 2, seq: 2, tool_name: "read_file" });
+    const { rerenderRun } = renderRun(runView({ steps: [command] }));
+    const button = () => screen.getByRole("button", { name: /Ran.*echo hello/ });
+    expect(button()).toHaveAttribute("aria-expanded", "true");
+
+    rerenderRun(runView({ steps: [command, next] }));
+    expect(button()).toHaveAttribute("aria-expanded", "false");
+    rerenderRun(runView({ steps: [command] }));
+    expect(button()).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(button());
+    expect(button()).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(button());
+    rerenderRun(runView({ steps: [command, next] }));
+    rerenderRun(runView({ steps: [command] }));
+    expect(button()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it.each([
+    ["wait_subagent", "Waited for subagent"],
+    ["list_subagents", "Listed subagents"],
+    ["send_subagent_message", "Messaged subagent"],
+    ["kill_subagent", "Stopped subagent"],
+  ])("names %s and hides raw snapshot/opaque arguments until requested", (tool, verb) => {
+    const observation = '{"subagents":[{"id":"sub-1","title":"Check tests"}]}';
+    renderRun(runView({
+      steps: [stepView({
+        tool_name: tool,
+        arguments: '{"subagent_id":"sub-1","timeout_secs":60}',
+        observation,
+      })],
+    }));
+    const step = screen.getByRole("button", { name: new RegExp(verb) });
+    expect(step).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(step);
+    expect(screen.queryByText(observation)).not.toBeInTheDocument();
+    expect(screen.queryByText("subagent_id")).not.toBeInTheDocument();
+    expect(screen.queryByText("timeout_secs")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show raw output" }));
+    expect(screen.getByRole("region", { name: "Tool output" })).toHaveTextContent(observation);
+  });
+
+  it.each([
+    {
+      label: "cold-history list",
+      locale: "en",
+      status: "completed",
+      tool: "list_subagents",
+      verb: /Listed subagents/,
+      observation: '{"subagents":[{"id":"sub-1","title":"Check tests"}]}',
+      note: "Subagent tool output",
+      toggle: "Show raw output",
+      output: "Tool output",
+      section: "Subagents",
+    },
+    {
+      label: "empty live wait",
+      locale: "ru",
+      status: "running",
+      tool: "wait_subagent",
+      verb: /Дождался субагента/,
+      observation: '{"subagents":[]}',
+      note: "Вывод по субагентам",
+      toggle: "Показать сырой вывод",
+      output: "Вывод инструмента",
+      section: "Субагенты",
+    },
+  ] as const)("labels a $label without promising absent cards", ({
+    locale, status, tool, verb, observation, note, toggle, output, section,
+  }) => {
+    localStorage.setItem(LOCALE_KEY, locale);
+    renderRun(runView({
+      status,
+      steps: [stepView({ tool_name: tool, observation })],
+      subagents: status === "running" ? [] : undefined,
+    }));
+
+    const step = screen.getByRole("button", { name: verb });
+    expect(step).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(step);
+    expect(screen.getByText(note)).toBeVisible();
+    expect(screen.queryByRole("region", { name: section })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: output })).not.toBeInTheDocument();
+
+    const rawToggle = screen.getByRole("button", { name: toggle });
+    expect(rawToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(rawToggle);
+    expect(screen.getByRole("region", { name: output })).toHaveTextContent(observation);
+  });
+
+  it.each([
+    { active_count: 1, max_concurrency: 4 },
+    { max_concurrency: 4, active_count: 1 },
+  ])("keeps a capped list_subagents result opt-in with counters %j", (counters) => {
+    const json = JSON.stringify({
+      ...counters,
+      subagents: Array.from({ length: 20 }, (_, index) => ({
+        subagent_id: `sub-${index + 1}`,
+        status: index === 0 ? "running" : "completed",
+        title: `Check tests ${index + 1}`,
+        result_summary: index === 0 ? null : "x".repeat(1_800),
+        steps: [],
+      })),
+    });
+    // Backend caps persisted text at 32,768 chars and previews at 2,000.
+    const full = `${json.slice(0, 32_768)}\n[truncated ${json.length - 32_768} of ${json.length} chars]`;
+    const preview = `${full.slice(0, 2_000)}\n[truncated ${full.length - 2_000} of ${full.length} bytes]`;
+    const runWithStep = (overrides: Partial<AgentStepView> = {}) =>
+      runView({
+        status: "completed",
+        steps: [stepView({
+          tool_name: "list_subagents",
+          observation: preview,
+          observation_len: full.length,
+          observation_truncated: true,
+          ...overrides,
+        })],
+      });
+    const onExpandStep = vi.fn();
+    const { rerenderRun } = renderRun(runWithStep(), { onExpandStep });
+    fireEvent.click(screen.getByRole("button", { name: /Listed subagents/ }));
+    const rawButton = () => screen.getByRole("button", { name: "Show raw output" });
+    const output = () => screen.queryByRole("region", { name: "Tool output" });
+    expect(rawButton()).toHaveAttribute("aria-expanded", "false");
+    expect(output()).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Show full output/ }));
+    expect(onExpandStep).toHaveBeenCalledWith(7, 1);
+    rerenderRun(runWithStep({ observation_loading: true }));
+    expect(screen.getByRole("button", { name: "Loading full output…" })).toBeDisabled();
+    expect(output()).not.toBeInTheDocument();
+    rerenderRun(runWithStep({ observation_error: "load failed" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load the full output.");
+    expect(rawButton()).toHaveAttribute("aria-expanded", "false");
+    expect(output()).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onExpandStep).toHaveBeenCalledTimes(2);
+
+    rerenderRun(runWithStep({ observation_full: full }));
+    expect(rawButton()).toHaveAttribute("aria-expanded", "false");
+    expect(output()).not.toBeInTheDocument();
+    fireEvent.click(rawButton());
+    expect(output()?.textContent).toBe(full);
+  });
+
+  it("still shows a human-readable subagent error without a raw toggle", () => {
+    const observation = "Error: unknown subagent 'sub-1'";
+    renderRun(runView({
+      steps: [stepView({ tool_name: "wait_subagent", observation })],
+    }));
+    fireEvent.click(screen.getByRole("button", { name: /Waited for subagent/ }));
+    expect(screen.getByText(observation)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Show raw output" })).not.toBeInTheDocument();
+  });
+
   it("keeps spawn_subagent collapsed during live runs and hides raw subagents JSON by default even when expanded", () => {
     const rawObservation = JSON.stringify({
       subagents: [{ id: "sub-1", title: "Audit auth module", status: "running" }],
@@ -1945,7 +2173,8 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
             seq: 1,
             tool_name: "spawn_subagent",
             arguments: JSON.stringify({
-              subagents: [{ title: "Audit auth module", prompt: "Inspect auth" }],
+              title: "Audit auth module",
+              task: "Inspect auth",
             }),
             observation: rawObservation,
             status: "succeeded",
@@ -1955,18 +2184,14 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     );
 
     // Even as the last step of an active run, spawn_subagent does not auto-open.
-    const stepBtn = screen.getByRole("button", { name: /spawn_subagent/ });
+    const stepBtn = screen.getByRole("button", { name: /Spawned subagent.*Audit auth module/ });
     expect(stepBtn).toHaveAttribute("aria-expanded", "false");
     expect(container.textContent).not.toContain('"subagents":[');
 
     // Expanding shows the clean note + Show raw output toggle, keeping raw JSON hidden by default.
     fireEvent.click(stepBtn);
     expect(stepBtn).toHaveAttribute("aria-expanded", "true");
-    expect(
-      screen.getByText(
-        "Subagent details are shown in the Subagents section below."
-      )
-    ).toBeInTheDocument();
+    expect(screen.getByText("Subagent tool output")).toBeVisible();
     expect(container.textContent).not.toContain('"subagents":[');
 
     // Explicitly clicking Show raw output reveals the raw JSON on demand.

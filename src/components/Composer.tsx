@@ -1997,11 +1997,24 @@ export default function Composer({
                 </Button>
               )}
 
+              {canLiveSteer && (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="shrink-0 rounded-full"
+                  aria-label={t("conv.stopAria")}
+                  onClick={onStop}
+                >
+                  <StopIcon size={16} className="size-2.5" />
+                </Button>
+              )}
+
               {/* Primary action button (Stage 13 #19):
                   idle   muted plate + arrow (no draft, no run)
                   armed  light plate + arrow
                   stop   light plate + filled square (live run, empty draft)
-                  steer  light plate + arrow (live run, non-empty draft -> clarify) */}
+                  steer  light plate + arrow (clarify, with Stop still available beside it) */}
               <Button
                 size="icon"
                 variant="default"
