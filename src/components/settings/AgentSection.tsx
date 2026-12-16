@@ -69,12 +69,12 @@ export default function AgentSection({
         <p className="nex-settings-hint">{t("settings.agentHint")}</p>
       </div>
 
-      <div className="nex-settings-status-row" role="status">
+      <div className="nex-settings-status-row">
         <SandboxStatusBadge workspaceRoot={workspaceRoot} locale={locale} />
       </div>
 
       <div className="nex-settings-group">
-        <div className="nex-settings-row">
+        <div className="nex-settings-row nex-settings-row-stacked">
           <div className="nex-settings-row-info">
             <div className="nex-settings-label-row">
               <span className="nex-settings-row-title">{t("access.label")}</span>

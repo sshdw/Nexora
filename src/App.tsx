@@ -250,9 +250,16 @@ function AppShell() {
   // other immediately (no mirrors, no focus-resync).
   // The lifted store also owns the live persisted access profile shared by both panes and Settings.
   const autonomy = useAutonomy();
-  // E2: apply project-scope theme override at launch / workspace switch.
+  // E2: apply project-scope theme override at launch / workspace switch, and
+  // restore the personal theme when leaving a themed workspace or when the
+  // project has no theme override. Wait for `appearance.loaded` so we never
+  // race `useAppearance`'s startup `getSetting("appearance.theme")`.
   useEffect(() => {
-    if (!workspace.root) return;
+    if (!appearance.loaded) return;
+    if (!workspace.root) {
+      applyTheme(appearance.theme);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
@@ -264,6 +271,8 @@ function AppShell() {
           (themeEntry.value === "dark" || themeEntry.value === "light")
         ) {
           applyTheme(themeEntry.value);
+        } else {
+          applyTheme(appearance.theme);
         }
       } catch {
         // Optional in standalone harnesses that do not mount layered settings IPC.
@@ -272,7 +281,7 @@ function AppShell() {
     return () => {
       cancelled = true;
     };
-  }, [workspace.root]);
+  }, [workspace.root, appearance.theme, appearance.loaded]);
   // Command palette (Ctrl+K): launcher over the registry in lib/commands.ts.
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Shortcuts help dialog (Ctrl+/): grouped table over lib/shortcuts.ts.

@@ -643,10 +643,13 @@ export default function SettingsView({
 
   const persistProjectKey = async (
     key: string,
-    value: string | null
+    value: string | null,
+    options?: { suppressError?: boolean }
   ): Promise<boolean> => {
     if (!hasProjectWorkspace) {
-      setScopedSaveError(t("settings.scopeWorkspaceRequired"));
+      if (!options?.suppressError) {
+        setScopedSaveError(t("settings.scopeWorkspaceRequired"));
+      }
       return false;
     }
     setScopedSaveError(null);
@@ -655,11 +658,13 @@ export default function SettingsView({
       if (updated) setResolvedSettings(updated);
       return true;
     } catch (e) {
-      const msg =
-        typeof e === "object" && e !== null && "message" in e
-          ? String((e as { message: unknown }).message)
-          : tr(getLocale(), "settings.scopeWorkspaceRequired");
-      setScopedSaveError(msg);
+      if (!options?.suppressError) {
+        const msg =
+          typeof e === "object" && e !== null && "message" in e
+            ? String((e as { message: unknown }).message)
+            : tr(getLocale(), "settings.scopeWorkspaceRequired");
+        setScopedSaveError(msg);
+      }
       return false;
     }
   };

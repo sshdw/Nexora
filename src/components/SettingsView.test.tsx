@@ -326,6 +326,16 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
                 "project config cannot elevate access profile above personal ceiling",
             };
           }
+          if (
+            scope === "project" &&
+            key === "agent.web.enabled" &&
+            value === "true"
+          ) {
+            throw {
+              kind: "permissionDenied",
+              message: "project config can only restrict web access",
+            };
+          }
           const target =
             scope === "project" ? state.projectSettings : state.settings;
           if (value === null) target.delete(key);
@@ -1311,5 +1321,41 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
         sessionOverrides: null,
       })
     );
+  });
+
+  it("shows a single clear alert when enabling web access in Project scope is denied (restrict-only)", async () => {
+    state.workspaceRootOverride = "/tmp/workspace";
+    renderSettings({ workspaceRoot: "/tmp/workspace" });
+    const scopeGroup = await screen.findByRole("radiogroup", {
+      name: "Save to",
+    });
+    fireEvent.click(
+      within(scopeGroup).getByRole("radio", { name: "Project (.nexora)" })
+    );
+    fireEvent.click(railButton("Agent & budgets"));
+
+    const webToggle = await screen.findByRole("switch", {
+      name: "Web access",
+    });
+    await waitFor(() => expect(webToggle).not.toBeDisabled());
+    fireEvent.click(webToggle);
+
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("save_scoped_setting", {
+        scope: "project",
+        key: "agent.web.enabled",
+        value: "true",
+        sessionOverrides: null,
+      })
+    );
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toHaveTextContent(
+        "A project can turn web access off, but only your personal settings can turn it on."
+      );
+      expect(alerts[0].closest(".nex-settings-pane-head")).toBeNull();
+    });
   });
 });

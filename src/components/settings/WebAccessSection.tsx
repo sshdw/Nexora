@@ -66,7 +66,11 @@ export interface WebAccessSectionProps {
   resolvedEntries?: Record<string, ResolvedSettingEntry> | null;
   onSettingsChanged?: () => void;
   saveScope?: SettingScope;
-  persistProjectKey?: (key: string, value: string | null) => Promise<boolean>;
+  persistProjectKey?: (
+    key: string,
+    value: string | null,
+    options?: { suppressError?: boolean }
+  ) => Promise<boolean>;
 }
 
 export default function WebAccessSection({
@@ -112,11 +116,17 @@ export default function WebAccessSection({
     setStatusNote(null);
     const useProjectScope =
       !options?.personalOnly && saveScope === "project" && persistProjectKey;
+    const isProjectWebEnableAttempt =
+      Boolean(useProjectScope) && key === WEB_ENABLED_KEY && value === "true";
     try {
       if (useProjectScope) {
-        const ok = await persistProjectKey(key, value);
+        const ok = await persistProjectKey(
+          key,
+          value,
+          isProjectWebEnableAttempt ? { suppressError: true } : undefined
+        );
         if (!ok) {
-          if (key === WEB_ENABLED_KEY && value === "true") {
+          if (isProjectWebEnableAttempt) {
             setError(t("settings.webProjectCannotEnable"));
           }
           return;
@@ -127,7 +137,7 @@ export default function WebAccessSection({
       await loadConfig();
       onSettingsChanged?.();
     } catch (err) {
-      if (useProjectScope && key === WEB_ENABLED_KEY && value === "true") {
+      if (isProjectWebEnableAttempt) {
         setError(t("settings.webProjectCannotEnable"));
       } else {
         setError(formatIpcError(err));

@@ -14,11 +14,10 @@
 //! container's padding box) and publishes `--seg-indicator-x` /
 //! `--seg-indicator-w` on the container, so no `left`/`width` is
 //! animated from JS; the pill moves on `transform` at
-//! `--motion-duration-short4`. The rects are exact, never
-//! `offsetLeft`/`offsetWidth`: those round to whole pixels, and the
-//! `1fr` tracks are fractional, so the rounded pair left the pill a
-//! fraction of a pixel off its seat and (at the last seat) flush against
-//! the track's end padding — the "stuck to one end" read in Phase C.
+//! `--motion-duration-short4`. Geometry uses layout coordinates
+//! (`offsetLeft` / `offsetWidth`), which are transform-invariant so
+//! ancestor transforms (such as `ModalShell` `@starting-style`
+//! `scale(0.96)`) and button `active:scale(...)` never skew the pill.
 //! The component adds NO inset of its own: the pill's ring is the
 //! container's padding on the ends and `--space-xxxs` top/bottom, both
 //! declared once in `styles/components.css`. `data-ready="false"` until
