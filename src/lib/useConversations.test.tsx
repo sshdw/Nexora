@@ -5,9 +5,9 @@
 //! (the backend owns sorting), `create` persists the locale default title and
 //! reloads, every rename/archive/restore runs its command and refreshes the
 //! list resolving `true`, and the destructive `remove` goes through the
-//! backend's native confirmation mint (`request_confirmation` bound to
-//! `delete_conversation`) — a cancel at that prompt resolves `false` and
-//! deletes nothing. Failures land in `error` and resolve `false`; the list
+//! backend's row-bound in-app confirmation mint (`confirm_delete_conversation`)
+//! before `delete_conversation_permanently` — a refused mint resolves `false`
+//! and deletes nothing. Failures land in `error` and resolve `false`; the list
 //! load failure empties the list.
 
 import { act, render, renderHook, waitFor, within } from "@testing-library/react";
@@ -84,7 +84,7 @@ const { mockInvoke, mockListen, eventListeners, failNext, state } = vi.hoisted((
         case "archive_conversation":
         case "restore_conversation":
           return null;
-        case "request_confirmation":
+        case "confirm_delete_conversation":
           return "confirm-id-1";
         case "delete_conversation_permanently":
           return null;
@@ -201,7 +201,7 @@ describe("useConversations — create and manage", () => {
   });
 });
 
-describe("useConversations — permanent delete (native confirm gate)", () => {
+describe("useConversations — permanent delete (in-app confirm gate)", () => {
   it("mints the row-bound confirmation, deletes, and reloads", async () => {
     const { result } = renderHook(() => useConversations());
     await waitFor(() => expect(result.current.loading).toBe(false));
@@ -214,16 +214,16 @@ describe("useConversations — permanent delete (native confirm gate)", () => {
       ok = await result.current.remove(2);
     });
     expect(ok).toBe(true);
-    expect(mockInvoke).toHaveBeenCalledWith("request_confirmation", {
-      scope: "data_management",
-      operation: "delete_conversation",
-      cwd: null,
-      targetId: 2,
+    expect(mockInvoke).toHaveBeenCalledWith("confirm_delete_conversation", {
+      id: 2,
     });
     expect(mockInvoke).toHaveBeenCalledWith("delete_conversation_permanently", {
       id: 2,
       confirmationId: "confirm-id-1",
     });
+    expect(
+      mockInvoke.mock.calls.some(([command]) => command === "request_confirmation")
+    ).toBe(false);
     expect(
       mockInvoke.mock.calls.filter(
         ([command]) => command === "list_conversations"
@@ -231,12 +231,12 @@ describe("useConversations — permanent delete (native confirm gate)", () => {
     ).toBeGreaterThan(lists);
   });
 
-  it("deletes nothing when the native prompt is cancelled", async () => {
+  it("deletes nothing when the confirmation mint rejects", async () => {
     const { result } = renderHook(() => useConversations());
     await waitFor(() => expect(result.current.loading).toBe(false));
     // Exactly one call happens next — the confirmation mint, which rejects.
     mockInvoke.mockImplementationOnce(async (command: string) => {
-      if (command === "request_confirmation") {
+      if (command === "confirm_delete_conversation") {
         throw { kind: "confirmationRequired", message: "cancelled" };
       }
       throw new Error(`unexpected command ${command}`);

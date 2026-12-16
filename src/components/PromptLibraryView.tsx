@@ -11,6 +11,7 @@
 import { useEffect, useState } from "react";
 
 import Button from "./Button";
+import ConfirmDialog from "./ConfirmDialog";
 import IconButton from "./IconButton";
 import Toolbar from "./Toolbar";
 import ModalShell from "./Modal";
@@ -55,6 +56,7 @@ export default function PromptLibraryView({
   const store = usePrompts();
   const [query, setQuery] = useState("");
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<Prompt | null>(null);
   // Remember the prompt already opened through `initialEditId` so the effect
   // below runs once per requested id and cannot re-open the editor on unrelated
   // re-renders (list reloads, typing, Cancel, etc.).
@@ -100,20 +102,14 @@ export default function PromptLibraryView({
     }
   };
 
-  // NEX-SEC-004: there is NO in-app confirm dialog here. `deletePrompt`
-  // raises a blocking NATIVE OS confirmation prompt showing the exact row,
-  // and mints a single-use id bound to that row only if the user accepts.
-  //
-  // A cancel at that prompt is reported honestly and distinctly: the backend
-  // rejects with `confirmationRequired`, which is rendered below as a calm
-  // status line (not the error panel), the library stays on screen, and
-  // nothing was deleted. Derived from `store.error` rather than from a local
-  // flag set in the click handler, so it cannot go stale against the store's
-  // own async state; the next operation clears it with the error.
+  // Stage 15 #52: prompt deletion confirms through the in-app `ConfirmDialog`
+  // before `deletePrompt` mints a row-bound single-use id via
+  // `confirm_delete_prompt` and invokes `delete_prompt_permanently`.
+  // Cancelling at the dialog never reaches IPC.
   const deleteCancelled = store.error?.kind === "confirmationRequired";
 
   const handleDelete = (prompt: Prompt) => {
-    void store.remove(prompt.id);
+    setPendingDelete(prompt);
   };
 
   const handleUse = (prompt: Prompt) => {
@@ -293,6 +289,22 @@ export default function PromptLibraryView({
           }
           onSave={() => void saveEditor()}
           onCancel={closeEditor}
+        />
+      )}
+
+      {pendingDelete !== null && (
+        <ConfirmDialog
+          title={t("prompts.deleteTitle")}
+          body={t("prompts.deleteBody", { title: pendingDelete.title })}
+          confirmLabel={t("prompts.deleteConfirm")}
+          danger
+          busy={saving}
+          onConfirm={() => {
+            const id = pendingDelete.id;
+            setPendingDelete(null);
+            void store.remove(id);
+          }}
+          onCancel={() => setPendingDelete(null)}
         />
       )}
     </div>

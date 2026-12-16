@@ -365,6 +365,35 @@ impl ConfirmationRegistry {
         Ok(id)
     }
 
+    /// Mint a single-use confirmation id for an in-app-confirmed
+    /// data-management row delete (Stage 15 #52).
+    ///
+    /// Strictly restricted to `(SCOPE_DATA_MANAGEMENT, OP_DELETE_CONVERSATION)`
+    /// and `(SCOPE_DATA_MANAGEMENT, OP_DELETE_PROMPT)`. Every other scope or
+    /// operation returns [`ConfirmationError::InvalidScope`] so the command
+    /// layer cannot widen this path to terminal, git, clear-all, or any other
+    /// destructive scope.
+    ///
+    /// The returned id preserves single-use consumption, row/operation binding,
+    /// TTL expiry, and the pending-map cap identically to [`Self::request`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfirmationError::InvalidScope`] for any `(scope, operation)`
+    /// pair outside the two row-delete operations above.
+    pub(crate) fn request_inapp(
+        &self,
+        scope: &str,
+        target: &ConfirmationTarget<'_>,
+    ) -> Result<String, ConfirmationError> {
+        match (scope, target.operation) {
+            (SCOPE_DATA_MANAGEMENT, OP_DELETE_CONVERSATION | OP_DELETE_PROMPT) => {
+                self.request(scope, target)
+            }
+            _ => Err(ConfirmationError::InvalidScope),
+        }
+    }
+
     /// Atomically consume the id for `target` in `scope`: returns `true` (and
     /// removes the id so it can never be reused) only for a known, unexpired
     /// id minted for this exact scope *and* this exact operation binding.
@@ -536,39 +565,39 @@ pub(crate) fn prompt_body(scope: &str, target: &ConfirmationTarget<'_>) -> Strin
 }
 
 // ---------------------------------------------------------------------------
-// Coverage (NEX-SEC-004 — read this before claiming or denying coverage)
+// Coverage (NEX-SEC-004 / Stage 15 #52 — read before claiming or denying)
 // ---------------------------------------------------------------------------
 //
-// Rust-verified today (minted only after the native prompt is accepted, bound
-// to the exact scope + operation (+ target row where one exists), consumed
-// atomically once):
+// 1. Native OS MessageBox (`request_confirmation`, minted only after the
+//    blocking native OS dialog is accepted, bound to scope + operation +
+//    optional cwd/target row, consumed atomically once):
 //
-// - `terminal_run` (scope `terminal`, operation = the literal command text)
-// - `delete_conversation_permanently` — the ONLY conversation-delete command:
-//   the ungated `delete_conversation` sibling was removed, so the live sidebar
-//   path (`useConversations.remove`) mints through the native prompt first.
-// - `delete_prompt_permanently` — the ONLY prompt-delete command: the ungated
-//   `delete_prompt` sibling was removed, so the live library path mints
-//   through the native prompt first.
-// - `clear_application_data`
-// - `git_stage` / `git_unstage` / `git_commit` / `git_push` (scope
-//   `version_control`, operations [`OP_GIT_STAGE`] / [`OP_GIT_UNSTAGE`] /
-//   [`OP_GIT_COMMIT`] / [`OP_GIT_PUSH`])
-// - `refactor_apply` (scope `refactor`, operation [`OP_REFACTOR_APPLY`])
-// - `privacy_wipe` (scope `privacy`, operation [`OP_PRIVACY_WIPE`])
-// - `create_issue_for_finding` (scope `release`, operation
-//   [`OP_CREATE_ISSUE`])
-// - the four export commands (scope `export`): `export_conversation`
-//   ([`OP_EXPORT_CONVERSATION`]), `export_conversation_to_file`
-//   ([`OP_EXPORT_CONVERSATION_TO_FILE`], bound to the conversation row),
-//   `export_setup` ([`OP_EXPORT_SETUP`]), `export_setup_to_file`
-//   ([`OP_EXPORT_SETUP_TO_FILE`])
+//    - `terminal_run` (scope `terminal`, operation = the literal command text)
+//    - `clear_application_data` (scope `data_management`, [`OP_CLEAR_ALL_DATA`])
+//    - `git_stage` / `git_unstage` / `git_commit` / `git_push` and sibling git
+//      writes (scope `version_control`)
+//    - `refactor_apply` (scope `refactor`, operation [`OP_REFACTOR_APPLY`])
+//    - `privacy_wipe` (scope `privacy`, operation [`OP_PRIVACY_WIPE`])
+//    - `create_issue_for_finding` (scope `release`, operation [`OP_CREATE_ISSUE`])
+//    - text-returning exports (`export_conversation`, `export_setup`) and
+//      legacy path-taking file exports (`export_conversation_to_file`,
+//      `export_setup_to_file`) in scope `export`
 //
-// Frontend mint contract (work-package 2): the renderer mints each of the
-// operations above by passing the exact scope string and operation identity
-// (plus `target_id` = the conversation id for the two conversation exports)
-// to `request_confirmation`. The backend consumes each id against the same
-// constants, so any drift fails closed (the id is refused) rather than open.
+// 2. Rust-side native OS save dialog (Stage 15 #52 — the OS save dialog is
+//    itself the user-presence proof bound to the picked path, no extra
+//    MessageBox):
+//
+//    - `export_conversation_via_dialog`
+//    - `export_setup_via_dialog`
+//
+// 3. In-app `ConfirmDialog` + row-bound single-use id (`request_inapp`,
+//    Stage 15 #52 — restricted strictly to `OP_DELETE_CONVERSATION` and
+//    `OP_DELETE_PROMPT` in `SCOPE_DATA_MANAGEMENT`):
+//
+//    - `delete_conversation_permanently` (minted via `confirm_delete_conversation`
+//      after the user confirms in `SessionsPanel`'s `ConfirmDialog`)
+//    - `delete_prompt_permanently` (minted via `confirm_delete_prompt` after
+//      the user confirms in `PromptLibraryView`'s `ConfirmDialog`)
 //
 // Other destructive commands without any gate (`delete_task`,
 // `remove_attachment`, `delete_setting`, `remove_provider`,
@@ -914,5 +943,66 @@ mod tests {
             !registry.consume(SCOPE_TERMINAL, &id, &b),
             "display truncation must not merge distinct operation bindings"
         );
+    }
+
+    #[test]
+    fn request_inapp_allows_only_conversation_and_prompt_deletes() {
+        let registry = ConfirmationRegistry::new();
+
+        let conv_target = ConfirmationTarget::for_target(OP_DELETE_CONVERSATION, 42);
+        let conv_id = registry
+            .request_inapp(SCOPE_DATA_MANAGEMENT, &conv_target)
+            .expect("delete_conversation must be mintable via request_inapp");
+        assert!(
+            !registry.consume(
+                SCOPE_DATA_MANAGEMENT,
+                &conv_id,
+                &ConfirmationTarget::for_target(OP_DELETE_CONVERSATION, 43),
+            ),
+            "row-bound in-app id must not authorize another conversation row"
+        );
+        let conv_id2 = registry
+            .request_inapp(SCOPE_DATA_MANAGEMENT, &conv_target)
+            .expect("second mint succeeds");
+        assert!(
+            registry.consume(SCOPE_DATA_MANAGEMENT, &conv_id2, &conv_target),
+            "matching row-bound conversation delete id must consume once"
+        );
+        assert!(
+            !registry.consume(SCOPE_DATA_MANAGEMENT, &conv_id2, &conv_target),
+            "in-app id must stay single-use"
+        );
+
+        let prompt_target = ConfirmationTarget::for_target(OP_DELETE_PROMPT, 7);
+        let prompt_id = registry
+            .request_inapp(SCOPE_DATA_MANAGEMENT, &prompt_target)
+            .expect("delete_prompt must be mintable via request_inapp");
+        assert!(
+            registry.consume(SCOPE_DATA_MANAGEMENT, &prompt_id, &prompt_target),
+            "matching row-bound prompt delete id must consume once"
+        );
+
+        // Every other scope or operation must be refused with InvalidScope.
+        for (scope, target) in [
+            (
+                SCOPE_DATA_MANAGEMENT,
+                ConfirmationTarget::new(OP_CLEAR_ALL_DATA),
+            ),
+            (SCOPE_TERMINAL, ConfirmationTarget::new("rm -rf /")),
+            (SCOPE_VERSION_CONTROL, ConfirmationTarget::new(OP_GIT_PUSH)),
+            (SCOPE_EXPORT, ConfirmationTarget::new(OP_EXPORT_SETUP)),
+            (SCOPE_REFACTOR, ConfirmationTarget::new(OP_REFACTOR_APPLY)),
+            (SCOPE_PRIVACY, ConfirmationTarget::new(OP_PRIVACY_WIPE)),
+            (SCOPE_RELEASE, ConfirmationTarget::new(OP_CREATE_ISSUE)),
+            (
+                "unknown_scope",
+                ConfirmationTarget::for_target(OP_DELETE_CONVERSATION, 1),
+            ),
+        ] {
+            let err = registry
+                .request_inapp(scope, &target)
+                .expect_err("non-whitelisted scope/op must be rejected");
+            assert_eq!(err, ConfirmationError::InvalidScope);
+        }
     }
 }

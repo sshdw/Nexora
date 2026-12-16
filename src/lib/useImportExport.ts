@@ -1,23 +1,24 @@
 //! Conversation import/export orchestration (FR-010, FR-011).
 //!
 //! Thin frontend integration over the existing backend commands
-//! (`export_conversation_to_file`, `import_conversation`) and the native
-//! Tauri file dialogs (`@tauri-apps/plugin-dialog`). The backend remains the
-//! source of truth: export is read-only against the database and import is
-//! atomic (all inserts in one transaction), so no partial state can exist on
-//! failure. Import reads the picked document BACKEND-side (SEC-01): the
-//! renderer forwards the dialog-picked path only and holds no `fs` plugin
-//! grant to read file content itself. Every failure path surfaces the
-//! backend's classified [`CommandError`] and never leaves a busy state
-//! behind. Fully local — no network access is involved.
+//! (`export_conversation_via_dialog`, `import_conversation`) and the native
+//! Tauri file open dialog (`@tauri-apps/plugin-dialog`). The backend remains
+//! the source of truth: export opens a Rust-side OS save dialog and writes
+//! read-only from the database, and import is atomic (all inserts in one
+//! transaction), so no partial state can exist on failure. Import reads the
+//! picked document BACKEND-side (SEC-01): the renderer forwards the
+//! dialog-picked path only and holds no `fs` plugin grant to read file
+//! content itself. Every failure path surfaces the backend's classified
+//! [`CommandError`] and never leaves a busy state behind. Fully local — no
+//! network access is involved.
 
 import { useCallback, useMemo, useState } from "react";
 
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 
 import {
   type CommandError,
-  exportConversationToFile,
+  exportConversationViaDialog,
   importConversation,
 } from "./tauri";
 import { getLocale, tr } from "./strings";
@@ -50,29 +51,15 @@ export function useImportExport(): ImportExportStore {
     async (conversationId: number, title: string): Promise<boolean> => {
       setError(null);
       setExportSucceeded(false);
-      let path: string | null = null;
-      try {
-        // Native OS save dialog; local file only, no upload path exists.
-        path = await save({
-          title: tr(getLocale(), "io.dlgExportTitle"),
-          defaultPath: suggestedFileName(title),
-          filters: [
-            {
-              name: tr(getLocale(), "io.dlgExportFilter"),
-              extensions: ["json"],
-            },
-          ],
-        });
-      } catch (e) {
-        setError(toCommandError(e));
-        return false;
-      }
-      // Cancellation is a normal outcome — nothing was written.
-      if (path === null) return false;
-
       setBusy(true);
       try {
-        await exportConversationToFile(conversationId, path);
+        // Rust-side OS save dialog; local file only, no upload path exists.
+        // Cancellation returns `false` without writing anything.
+        const exported = await exportConversationViaDialog(
+          conversationId,
+          suggestedFileName(title)
+        );
+        if (!exported) return false;
         setExportSucceeded(true);
         return true;
       } catch (e) {

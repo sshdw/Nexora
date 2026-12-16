@@ -1217,6 +1217,9 @@ export const en = {
   "prompts.toolsAria": "Tools for {title}",
   "prompts.editAria": "Edit {title}",
   "prompts.deleteAria": "Delete {title}",
+  "prompts.deleteTitle": "Delete prompt",
+  "prompts.deleteBody": "Delete “{title}” permanently? This cannot be undone.",
+  "prompts.deleteConfirm": "Delete",
   "prompts.deleteCancelled":
     "Cancelled at the system confirmation prompt — the prompt was not deleted.",
   "prompts.editorNew": "New prompt",

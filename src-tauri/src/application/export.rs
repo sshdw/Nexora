@@ -285,9 +285,9 @@ impl<'a> ExportService<'a> {
     }
 
     /// Build and serialize the document for `conversation_id` without the
-    /// confirmation gate — the gate lives in the public entry points, which
-    /// consume the id exactly once per operation.
-    fn rendered_document(&self, conversation_id: i64) -> Result<String> {
+    /// confirmation gate — used by both the confirmation-gated entry points
+    /// and the OS-save-dialog command (`export_conversation_via_dialog`).
+    pub(crate) fn rendered_document(&self, conversation_id: i64) -> Result<String> {
         let export = self.build(conversation_id)?;
         serde_json::to_string_pretty(&export).map_err(ExportError::Serialization)
     }
@@ -319,7 +319,7 @@ impl<'a> ExportService<'a> {
 ///
 /// Shared by the conversation file export and the setup file export (WS-E.2):
 /// both validate their destination through [`validate_export_path`] first.
-fn write_export_file(target: &PathBuf, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_export_file(target: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -441,9 +441,9 @@ impl<'a> SetupExportService<'a> {
     }
 
     /// Build and serialize the setup document without the confirmation gate —
-    /// the gate lives in the public entry points, which consume the id
-    /// exactly once per operation.
-    fn rendered_setup(&self) -> Result<String> {
+    /// used by both the confirmation-gated entry points and the OS-save-dialog
+    /// command (`export_setup_via_dialog`).
+    pub(crate) fn rendered_setup(&self) -> Result<String> {
         let export = SetupExport {
             format: SETUP_FORMAT.to_string(),
             version: SETUP_VERSION,
@@ -548,7 +548,7 @@ fn require_export_confirmation(
 ///
 /// Every failure is [`ExportError::InvalidPath`] with a static reason that
 /// never contains the path or file content.
-fn validate_export_path(path: &Path) -> Result<PathBuf> {
+pub(crate) fn validate_export_path(path: &Path) -> Result<PathBuf> {
     let text = path.to_string_lossy();
     if text.trim().is_empty() {
         return Err(ExportError::InvalidPath {

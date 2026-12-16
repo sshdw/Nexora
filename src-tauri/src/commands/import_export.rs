@@ -5,18 +5,18 @@
 //! the existing application-layer export / import services (FR-010, FR-011)
 //! and converts their classified errors into safe [`CommandError`] values.
 //!
-//! # Confirmation coverage (complete — SEC-03)
+//! # Confirmation coverage (SEC-03; Stage 15 #52)
 //!
-//! All four export commands here (`export_conversation`,
-//! `export_conversation_to_file`, `export_setup`, `export_setup_to_file`)
-//! require a live single-use `confirmation_id` minted in the `export` scope
-//! by `request_confirmation` — which only mints after the user accepts a
-//! blocking native OS dialog — and bound to the exact export operation (the
-//! two conversation operations additionally bind to the conversation row).
-//! The application-layer export services consume the id atomically before
-//! any read or write; forged, expired, reused, cross-scope, and
-//! different-operation ids refuse with `ConfirmationRequired`. This closes
-//! the former renderer-attested gap (open audit item #137 / SEC-005).
+//! File exports from the UI (`export_conversation_via_dialog`,
+//! `export_setup_via_dialog`) present a Rust-side blocking native OS save
+//! dialog (`tauri-plugin-dialog`) — the OS save dialog is itself the
+//! user-presence proof bound to the destination the user picked, so no extra
+//! `MessageBox` runs in front of it. The text-returning export commands
+//! (`export_conversation`, `export_setup`) and legacy path-taking file
+//! commands (`export_conversation_to_file`, `export_setup_to_file`) have no
+//! OS save dialog in front of them, so they still require a live single-use
+//! `confirmation_id` minted in the `export` scope by `request_confirmation`
+//! (blocking native OS dialog).
 //!
 //! NEX-SEC-005 backstop (same item): an existing destination is never
 //! overwritten — the export services refuse it (`destination already exists`)
@@ -37,13 +37,52 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::application::confirmations::ManagedConfirmations;
-use crate::application::export::{ExportService, SetupExportService};
+use crate::application::export::{
+    validate_export_path, write_export_file, ExportService, SetupExportService,
+};
 use crate::application::import::{ImportService, SetupImportReport, SetupImportService};
 use crate::infrastructure::database::Database;
 
 use super::error::{CommandError, ErrorKind};
+
+/// Maximum character length of a sanitized export filename stem before the
+/// `.json` extension (Stage 15 #52; mirrors `suggestedFileName` in
+/// `src/lib/useImportExport.ts`).
+const MAX_SUGGESTED_NAME_CHARS: usize = 80;
+
+/// Sanitize a caller-supplied export filename suggestion into a safe `.json`
+/// filename for the native OS save dialog.
+///
+/// Strips Windows/POSIX path and wildcard metacharacters
+/// (`\ / : * ? " < > |`) and control characters, collapses whitespace runs,
+/// clamps the stem to [`MAX_SUGGESTED_NAME_CHARS`] characters, falls back to
+/// `fallback` when empty or dots-only, and ensures a single `.json` suffix.
+fn sanitize_export_filename(suggested: &str, fallback: &str) -> String {
+    let trimmed = suggested.trim();
+    let without_ext = trimmed
+        .len()
+        .checked_sub(5)
+        .filter(|&split| trimmed.as_bytes()[split..].eq_ignore_ascii_case(b".json"))
+        .map_or(trimmed, |split| &trimmed[..split]);
+    let filtered: String = without_ext
+        .chars()
+        .filter(|ch| {
+            !ch.is_control() && !matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clamped: String = collapsed.chars().take(MAX_SUGGESTED_NAME_CHARS).collect();
+    let stem = clamped.trim().trim_end_matches('.');
+    let base = if stem.is_empty() || stem.chars().all(|ch| ch == '.') {
+        fallback
+    } else {
+        stem
+    };
+    format!("{base}.json")
+}
 
 /// Export one conversation to its JSON document (returns the document text).
 ///
@@ -122,6 +161,116 @@ pub(crate) async fn export_conversation_to_file(
             Err(CommandError::new(
                 ErrorKind::Io,
                 "the exported conversation could not be written to disk",
+            ))
+        }
+    }
+}
+
+/// Export one conversation via a Rust-side native OS save dialog (Stage 15 #52).
+///
+/// The OS save dialog itself is the Rust-side user-presence proof bound to the
+/// path the user picked, replacing the separate native `MessageBox`. Cancelling
+/// at the dialog returns `Ok(false)` without reading or writing; completing
+/// the write through `rendered_document` + `validate_export_path` +
+/// `write_export_file` returns `Ok(true)`.
+///
+/// Runs on the blocking pool like [`export_conversation`] so the native save
+/// dialog and `SQLite`/file I/O never block the main thread.
+#[tauri::command]
+pub(crate) async fn export_conversation_via_dialog(
+    conversation_id: i64,
+    suggested_name: String,
+    app: AppHandle,
+) -> Result<bool, CommandError> {
+    let handle = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let name = sanitize_export_filename(&suggested_name, "conversation");
+        let Some(picked) = handle
+            .dialog()
+            .file()
+            .set_title("Nexora")
+            .set_file_name(&name)
+            .add_filter("JSON", &["json"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = picked.into_path().map_err(|_| {
+            CommandError::new(
+                ErrorKind::InvalidInput,
+                "the export path is invalid: unsupported file path",
+            )
+        })?;
+        let db = handle.state::<Database>();
+        let json = ExportService::new(db.inner())
+            .rendered_document(conversation_id)
+            .map_err(CommandError::from)?;
+        let target = validate_export_path(&path).map_err(CommandError::from)?;
+        write_export_file(&target, json.as_bytes()).map_err(CommandError::from)?;
+        Ok(true)
+    })
+    .await;
+    match outcome {
+        Ok(result) => result,
+        Err(err) => {
+            log::error!("export_conversation_via_dialog blocking task failed: {err}");
+            Err(CommandError::new(
+                ErrorKind::Io,
+                "the exported conversation could not be written to disk",
+            ))
+        }
+    }
+}
+
+/// Export the current Nexora setup via a Rust-side native OS save dialog
+/// (Stage 15 #52; WS-E.2).
+///
+/// Same OS-save-dialog user-presence model as [`export_conversation_via_dialog`]:
+/// cancelling returns `Ok(false)`, and a completed write through
+/// `rendered_setup` + `validate_export_path` + `write_export_file` returns
+/// `Ok(true)`.
+///
+/// Runs on the blocking pool like [`export_conversation`].
+#[tauri::command]
+pub(crate) async fn export_setup_via_dialog(
+    suggested_name: String,
+    app: AppHandle,
+) -> Result<bool, CommandError> {
+    let handle = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let name = sanitize_export_filename(&suggested_name, "setup");
+        let Some(picked) = handle
+            .dialog()
+            .file()
+            .set_title("Nexora")
+            .set_file_name(&name)
+            .add_filter("JSON", &["json"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = picked.into_path().map_err(|_| {
+            CommandError::new(
+                ErrorKind::InvalidInput,
+                "the export path is invalid: unsupported file path",
+            )
+        })?;
+        let db = handle.state::<Database>();
+        let json = SetupExportService::new(db.inner())
+            .rendered_setup()
+            .map_err(CommandError::from)?;
+        let target = validate_export_path(&path).map_err(CommandError::from)?;
+        write_export_file(&target, json.as_bytes()).map_err(CommandError::from)?;
+        Ok(true)
+    })
+    .await;
+    match outcome {
+        Ok(result) => result,
+        Err(err) => {
+            log::error!("export_setup_via_dialog blocking task failed: {err}");
+            Err(CommandError::new(
+                ErrorKind::Io,
+                "the exported setup could not be written to disk",
             ))
         }
     }
@@ -412,11 +561,13 @@ mod tests {
         for name in [
             "export_conversation",
             "export_conversation_to_file",
+            "export_conversation_via_dialog",
             "import_conversation",
             "import_vscode_settings",
             "import_mcp_servers",
             "export_setup",
             "export_setup_to_file",
+            "export_setup_via_dialog",
             "import_setup",
         ] {
             assert!(
@@ -684,5 +835,33 @@ mod tests {
             "the exported file is a setup document"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sanitize_export_filename_strips_forbidden_chars_clamps_and_falls_back() {
+        assert_eq!(
+            sanitize_export_filename("Project: Q1/Q2 *draft*?", "conversation"),
+            "Project Q1Q2 draft.json"
+        );
+        assert_eq!(
+            sanitize_export_filename("already-named.json", "conversation"),
+            "already-named.json"
+        );
+        assert_eq!(
+            sanitize_export_filename("  \\/:*?\"<>|  ", "conversation"),
+            "conversation.json"
+        );
+        assert_eq!(sanitize_export_filename("...", "setup"), "setup.json");
+        assert_eq!(
+            sanitize_export_filename("Привет мир", "conversation"),
+            "Привет мир.json"
+        );
+        assert_eq!(
+            sanitize_export_filename("Привет.JSON", "conversation"),
+            "Привет.json"
+        );
+        let long = "a".repeat(120);
+        let sanitized = sanitize_export_filename(&long, "conversation");
+        assert_eq!(sanitized, format!("{}.json", "a".repeat(80)));
     }
 }

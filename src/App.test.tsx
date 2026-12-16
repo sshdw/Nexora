@@ -18,8 +18,6 @@ import {
   vi,
 } from "vitest";
 
-import { save } from "@tauri-apps/plugin-dialog";
-
 import App, { buildConnectionGroups, mergeConnectionModels } from "./App";
 import { rememberSession } from "./lib/lastSession";
 import type { ConnectionModelCapabilities, ContextSelector } from "./lib/tauri";
@@ -165,6 +163,8 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
         }
         case "request_confirmation":
           return "export-confirmation";
+        case "export_conversation_via_dialog":
+          return true;
         case "conversation_history":
           return [];
         case "list_conversation_runs":
@@ -734,24 +734,22 @@ describe("App — Stage5 PR5A shell integration", () => {
         screen.getByRole("tab", { name: "Test conversation" })
       ).toHaveAttribute("aria-selected", "true");
       expect(screen.getAllByRole("tab")).toHaveLength(1);
-      vi.mocked(save).mockResolvedValueOnce("D:\\exports\\session.json");
       clickWithPointer(
         within(dialog).getByRole("button", { name: "Choose location" })
       );
       expect(exportButton.isConnected).toBe(true);
       await waitFor(() =>
-        expect(mockInvoke).toHaveBeenCalledWith("export_conversation_to_file", {
-          conversationId: id,
-          path: "D:\\exports\\session.json",
-          confirmationId: "export-confirmation",
-        })
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "export_conversation_via_dialog",
+          {
+            conversationId: id,
+            suggestedName: `${title}.json`,
+          }
+        )
       );
-      expect(mockInvoke).toHaveBeenCalledWith("request_confirmation", {
-        scope: "export",
-        operation: "export_conversation_to_file",
-        cwd: null,
-        targetId: id,
-      });
+      expect(
+        mockInvoke.mock.calls.some(([cmd]) => cmd === "request_confirmation")
+      ).toBe(false);
       expect(
         mockInvoke.mock.calls.some(([cmd]) =>
           /^(create|rename|archive|restore|delete)_conversation$/.test(cmd)
@@ -803,7 +801,7 @@ describe("App — Stage5 PR5A shell integration", () => {
         within(actions).getByRole("button", { name: "Export conversation" })
       ).toBe(exportButton);
       expect(mockInvoke).not.toHaveBeenCalledWith(
-        "export_conversation_to_file",
+        "export_conversation_via_dialog",
         expect.anything()
       );
       // Modal ownership is temporary: normal outside pointer dismissal resumes.
