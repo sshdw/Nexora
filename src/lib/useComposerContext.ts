@@ -52,6 +52,8 @@ export function useComposerContext(
   const skills = currentDiscovery?.skills ?? noSkills;
   const skillError = currentDiscovery?.failed ?? false;
   const skillsLoading = currentDiscovery === null;
+  const storeRef = useRef(store);
+  storeRef.current = store;
   const [local, setLocal] = useState<ComposerPromptDraft>(() => emptyDraft(workspaceRoot));
   const saved = store ? store.value : local;
   const { explicit, contexts, excluded } = saved?.workspaceRoot === workspaceRoot
@@ -65,10 +67,10 @@ export function useComposerContext(
             ? current
             : emptyDraft(workspaceRoot)
         );
-      if (store) store.update(update);
+      if (storeRef.current) storeRef.current.update(update);
       else setLocal(update);
     },
-    [store, workspaceRoot]
+    [workspaceRoot]
   );
   const prevTokenIdsRef = useRef<ReadonlySet<string> | null>(null);
   const tokenScopeRef = useRef({ conversationId, workspaceRoot });

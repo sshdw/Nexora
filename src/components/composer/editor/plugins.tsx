@@ -600,6 +600,8 @@ export function ControlledSyncPlugin({
   const [editor] = useLexicalComposerContext();
   const prevConversationIdRef = useRef(conversationId);
   const lastTokenIdsSigRef = useRef<string | null>(null);
+  const onTokensChangeRef = useRef(onTokensChange);
+  onTokensChangeRef.current = onTokensChange;
 
   // Keep Lexical editability in sync with disabled prop.
   useEffect(() => {
@@ -615,16 +617,17 @@ export function ControlledSyncPlugin({
     }
   }, [conversationId, editor]);
 
-  // Seed initial token baseline on mount and whenever conversationId/callback
-  // resets so tokens present in `initialConfig.editorState` are tracked before
-  // the first Backspace/Delete.
+  // Seed initial token baseline on mount and whenever conversationId resets so
+  // tokens present in `initialConfig.editorState` are tracked before the first
+  // Backspace/Delete.
   useEffect(() => {
-    if (!onTokensChange) return;
+    const notifyTokens = onTokensChangeRef.current;
+    if (!notifyTokens) return;
     const tokens = extractEditorTokens(editor);
     const sig = tokens.map((token) => token.id).join("\0");
     lastTokenIdsSigRef.current = sig;
-    onTokensChange(tokens);
-  }, [conversationId, editor, onTokensChange]);
+    notifyTokens(tokens);
+  }, [conversationId, editor]);
 
   // Synchronize external `draft` prop changes into Lexical without infinite loops.
   useLayoutEffect(() => {
@@ -702,12 +705,13 @@ export function ControlledSyncPlugin({
   useEffect(() => {
     const removeUpdate = editor.registerUpdateListener(
       ({ editorState, tags }) => {
-        if (onTokensChange) {
+        const notifyTokens = onTokensChangeRef.current;
+        if (notifyTokens) {
           const tokens = extractEditorTokens(editor);
           const sig = tokens.map((token) => token.id).join("\0");
           if (sig !== lastTokenIdsSigRef.current) {
             lastTokenIdsSigRef.current = sig;
-            onTokensChange(tokens);
+            notifyTokens(tokens);
           }
         }
         if (tags.has(EXTERNAL_SYNC_TAG)) return;
@@ -762,7 +766,6 @@ export function ControlledSyncPlugin({
     onAutoGrow,
     onDraftInput,
     onSelectionChange,
-    onTokensChange,
     rootElementRef,
   ]);
 
