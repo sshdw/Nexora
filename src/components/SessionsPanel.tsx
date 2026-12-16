@@ -20,7 +20,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import IconButton from "./IconButton";
 import Toolbar from "./Toolbar";
 import Tooltip from "./Tooltip";
-import { Spinner } from "./ui/spinner";
+import { MatrixLoader } from "./MatrixLoader";
 import {
   ArchiveIcon,
   ChevronRightIcon,
@@ -391,7 +391,7 @@ export default function SessionsPanel({
             >
               {liveStatus === "running" ? (
                 <Tooltip portal side="top" label={t("dock.sessionsRunning")}>
-                  <Spinner
+                  <MatrixLoader
                     className="size-3 nex-sessions-status-spinner"
                     role="img"
                     aria-hidden={undefined}

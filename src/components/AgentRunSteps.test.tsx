@@ -240,8 +240,11 @@ describe("Agent Activity Spine", () => {
     // Stage 13 UI-PR 4 (#9): noisy vertical spine bars are removed.
     expect(rail(container)).toBeNull();
     expect(pulse(container)).toBeNull();
-    // A working run keeps its spinner on the one-line header.
-    expect(container.querySelector(".nex-spinner")).not.toBeNull();
+    // A working run shows live shimmer text on the one-line header.
+    expect(container.querySelector(".nex-spinner")).toBeNull();
+    expect(
+      container.querySelector(".nex-agent-run-status.is-live")
+    ).not.toBeNull();
     expect(container.querySelector(".nex-agent-run")?.className).toContain(
       "nex-agent-run-state-running"
     );
@@ -296,6 +299,7 @@ describe("Agent Activity Spine", () => {
     expect(connectors(container)).toHaveLength(5);
     expect(pulse(container)).toBeNull();
     expect(container.querySelector(".nex-spinner")).toBeNull();
+    expect(container.querySelector(".nex-agent-run-status.is-live")).toBeNull();
     expect(container.querySelector(".nex-agent-run")?.className).toContain(
       "nex-agent-run-parked"
     );
@@ -668,7 +672,10 @@ describe("tool group folding (brief 13.33)", () => {
       runView({ status: "running", steps: longRun().steps })
     );
     expect(screen.queryByRole("button", { name: /tool calls/ })).toBeNull();
-    expect(live.container.querySelector(".nex-spinner")).not.toBeNull();
+    expect(live.container.querySelector(".nex-spinner")).toBeNull();
+    expect(
+      live.container.querySelector(".nex-agent-run-status.is-live")
+    ).not.toBeNull();
   });
 
   it("never folds a call that failed, was denied, or was cancelled", () => {
@@ -1206,8 +1213,51 @@ describe("unloaded rehydrated runs (AC-102/ADD-08 lazy steps)", () => {
       })
     );
     // Rehydrated mid-run (frames not yet arrived): the persisted count
-    // stands in for "Starting…", which would deny the steps that ran.
-    expect(screen.getByRole("status")).toHaveTextContent("Working… · 4 steps");
+    // keeps the live header at "Working…" rather than "Starting…".
+    expect(screen.getByRole("status")).toHaveTextContent("Working…");
+    expect(screen.getByRole("status").textContent).not.toContain("Starting…");
+  });
+
+  it("shows Thinking… when latest live step is model_turn and Working… otherwise", () => {
+    const { rerenderRun } = renderRun(
+      runView({
+        status: "running",
+        finished_at: null,
+        steps: [
+          stepView({
+            id: 1,
+            seq: 1,
+            kind: "model_turn",
+            tool_name: null,
+            observation: "reasoning",
+          }),
+        ],
+      })
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Thinking…");
+
+    rerenderRun(
+      runView({
+        status: "running",
+        finished_at: null,
+        steps: [
+          stepView({
+            id: 1,
+            seq: 1,
+            kind: "model_turn",
+            tool_name: null,
+            observation: "reasoning",
+          }),
+          stepView({
+            id: 2,
+            seq: 2,
+            kind: "tool_call",
+            tool_name: "read_file",
+          }),
+        ],
+      })
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Working…");
   });
 
   it("an unloaded cancelled run with recorded steps never claims 'nothing ran'", () => {

@@ -1358,6 +1358,27 @@ input[type="number"] {
   }
 }
 
+.nex-matrix-cell {
+  opacity: 0.25;
+  animation: nex-matrix-ripple var(--motion-loop-spinner) var(--ease-in-out)
+    infinite;
+}
+@keyframes nex-matrix-ripple {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nex-matrix-cell {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
 /* ============================================================
    M3E COMPONENT LIBRARY (task/m3-components)
    React primitives in src/components/M3*.tsx, styled purely by
