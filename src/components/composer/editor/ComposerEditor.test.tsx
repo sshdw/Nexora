@@ -399,4 +399,66 @@ describe("ComposerEditor — Lexical inline icon tokens & editing contracts", ()
         .querySelector('[data-token-canonical="@notes.md"]')
     ).not.toBeNull();
   });
+
+  it("focuses the editor and selects a token on mouseDown when unfocused, and is a no-op when disabled", async () => {
+    const onDraftChange = vi.fn();
+    const { container, rerender } = render(
+      <div>
+        <button type="button">Outside</button>
+        <EditorHarness
+          initialDraft="Run /swarm now"
+          onDraftChange={onDraftChange}
+        />
+      </div>
+    );
+
+    const outside = screen.getByRole("button", { name: "Outside" });
+    const field = screen.getByRole("textbox", { name: "Message" });
+    const token = container.querySelector<HTMLElement>(".nex-composer-token");
+    expect(token).not.toBeNull();
+
+    // Start with focus outside the editor.
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+
+    // Clicking the token focuses the Lexical root and selects the node.
+    fireEvent.mouseDown(token!);
+    expect(document.activeElement).toBe(field);
+    await waitFor(() => {
+      expect(token).toHaveClass("is-selected");
+    });
+
+    // Pressing Backspace immediately removes the selected token atomically.
+    fireEvent.keyDown(field, { key: "Backspace" });
+    await waitFor(() => {
+      expect(container.querySelectorAll(".nex-composer-token")).toHaveLength(0);
+      expect(field).toHaveValue("Run  now");
+    });
+    expect(onDraftChange).toHaveBeenLastCalledWith("Run  now");
+
+    // Disabled / non-editable editor: mouseDown on a token is a strict no-op.
+    rerender(
+      <div>
+        <button type="button">Outside</button>
+        <EditorHarness
+          key="disabled-instance"
+          initialDraft="Check /swarm locked"
+          disabled
+        />
+      </div>
+    );
+    const disabledField = screen.getByRole("textbox", { name: "Message" });
+    const disabledToken = container.querySelector<HTMLElement>(
+      ".nex-composer-token"
+    );
+    expect(disabledToken).not.toBeNull();
+
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+
+    fireEvent.mouseDown(disabledToken!);
+    expect(document.activeElement).toBe(outside);
+    expect(document.activeElement).not.toBe(disabledField);
+    expect(disabledToken).not.toHaveClass("is-selected");
+  });
 });

@@ -895,57 +895,54 @@
 
 .nex-composer-token {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--space-xxs);
   max-width: 100%;
-  padding: 0 var(--space-1-5);
-  margin-inline: 1px;
-  border: 1px solid var(--hairline-soft);
+  padding: 0 var(--space-xxs);
   border-radius: var(--radius-xs);
-  background: var(--bg-surface-2);
+  background: var(--state-hover);
   color: var(--foreground);
-  font-family: var(--font-sans);
-  font-size: var(--type-size-body-small);
+  font-family: inherit;
+  font-size: inherit;
   font-weight: var(--type-weight-medium);
-  line-height: 1.35;
+  line-height: inherit;
   vertical-align: baseline;
   user-select: none;
   cursor: default;
   transition:
     background-color var(--nex-sys-motion-duration-hover)
       var(--nex-sys-motion-easing-standard),
-    border-color var(--nex-sys-motion-duration-hover)
+    outline-color var(--nex-sys-motion-duration-hover)
       var(--nex-sys-motion-easing-standard);
 }
 
 .nex-composer-token:hover {
-  background: var(--accent);
-  border-color: var(--border);
+  background: var(--state-selected);
 }
 
 .nex-composer-token.is-selected {
-  background: var(--accent);
-  border-color: var(--ring);
+  background: var(--state-pressed);
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
 }
 
 .nex-composer-token-icon-slot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  align-self: center;
   flex-shrink: 0;
-  color: var(--text-3);
+  color: var(--muted-foreground);
 }
 
 .nex-composer-token-icon {
-  width: 14px;
-  height: 14px;
+  width: 1em;
+  height: 1em;
   flex-shrink: 0;
 }
 
 .nex-composer-token-label {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--foreground);
 }

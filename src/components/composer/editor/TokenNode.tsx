@@ -8,6 +8,7 @@ import {
   type SerializedLexicalNode,
   type Spread,
 } from "lexical";
+import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { useLexicalNodeSelection } from "@lexical/react/useLexicalNodeSelection";
 import {
   BranchIcon,
@@ -52,6 +53,7 @@ function TokenChipView({
   nodeKey: NodeKey;
   payload: TokenPayload;
 }): ReactElement {
+  const [editor] = useLexicalComposerContext();
   const [isSelected, setSelected, clearSelection] =
     useLexicalNodeSelection(nodeKey);
 
@@ -66,7 +68,9 @@ function TokenChipView({
       data-token-canonical={payload.canonical}
       contentEditable={false}
       onMouseDown={(event) => {
+        if (!editor.isEditable()) return;
         event.preventDefault();
+        editor.getRootElement()?.focus({ preventScroll: true });
         clearSelection();
         setSelected(true);
       }}
