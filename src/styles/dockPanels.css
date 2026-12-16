@@ -27,8 +27,46 @@
   user-select: none;
 }
 
+@keyframes nex-sidebar-expand-in {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nex-sidebar-collapse-in {
+  from {
+    opacity: 0;
+    transform: translateX(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nex-sidebar-overlay-in {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 .nex-sidebar.is-expanded {
   width: var(--sidebar-width);
+}
+
+.nex-sidebar.is-expanded[data-sidebar-transition="true"] {
+  animation: nex-sidebar-expand-in var(--nex-sys-motion-panel-enter-duration)
+    var(--ease-out) both;
 }
 
 .nex-sidebar.is-collapsed {
@@ -37,6 +75,11 @@
   justify-content: space-between;
   padding-block: var(--space-xxxs) var(--space-sm);
   padding-inline: 7px 8px;
+}
+
+.nex-sidebar.is-collapsed[data-sidebar-transition="true"] {
+  animation: nex-sidebar-collapse-in var(--motion-duration-micro)
+    var(--ease-out) both;
 }
 
 /* Narrow (< 1180px) expanded overlay drawer: GPU transform + opacity only */
@@ -50,18 +93,8 @@
   border-radius: var(--workspace-radius);
   box-shadow: var(--nex-sys-elevation-level1);
   transform-origin: left center;
-  opacity: 1;
-  transform: translateX(0);
-  transition:
-    opacity var(--nex-sys-motion-panel-enter-duration) var(--ease-out),
-    transform var(--nex-sys-motion-panel-enter-duration) var(--ease-out);
-}
-
-@starting-style {
-  .nex-sidebar.is-overlay {
-    opacity: 0;
-    transform: translateX(-16px);
-  }
+  animation: nex-sidebar-overlay-in var(--nex-sys-motion-panel-enter-duration)
+    var(--ease-out) both;
 }
 
 /* ---- Expanded Top Header (40px, aligns with ConversationTabs) ---- */
@@ -936,11 +969,6 @@
   font-family: inherit;
   font-size: var(--type-size-body-small);
   font-weight: var(--type-weight-regular);
-}
-
-.nex-sessions-rename-input:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
 }
 
 /* Shared helper kept for ActivityPanel tests */

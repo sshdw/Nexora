@@ -205,6 +205,7 @@
   --shell-gap: 0px;
   --workspace-radius: var(--radius-lg);
   --chrome-height: 40px;
+  --chrome-control-width: 46px;
   --pane-header-height: 32px;
   --dock-width: 52px;
   --sidebar-width: 256px;
@@ -221,6 +222,9 @@
   --control-h-compact: 28px;
   --control-h-std: 32px;
   --control-h-tall: 36px;
+  --control-w-select: 240px;
+  --control-w-num: 120px;
+  --control-w-num-wide: 168px;
 
   /* Typography */
   --font-sans:
@@ -231,6 +235,7 @@
     "SF Mono", Menlo, monospace;
 
   /* Scrollbar */
+  --scrollbar-size: 6px;
   --scrollbar-thumb: rgba(255, 255, 255, 0.3);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.45);
 
@@ -394,6 +399,7 @@
   --state-inverse-pressed: rgba(250, 250, 250, 0.12);
 
   /* Scrollbar */
+  --scrollbar-size: 6px;
   --scrollbar-thumb: rgba(0, 0, 0, 0.45);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.6);
 
@@ -438,6 +444,7 @@
   --state-selected: rgba(255, 255, 255, 0.18);
   --state-pressed: rgba(255, 255, 255, 0.16);
 
+  --scrollbar-size: 6px;
   --scrollbar-thumb: rgba(255, 255, 255, 0.35);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.5);
 
@@ -468,9 +475,14 @@
    SCROLLBARS — WebView2/Chromium webkit bar from theme tokens.
    ============================================================ */
 @layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+
   *::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: var(--scrollbar-size);
+    height: var(--scrollbar-size);
   }
 
   *::-webkit-scrollbar-button {
@@ -487,7 +499,7 @@
 
   *::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
-    border-radius: var(--radius);
+    border-radius: var(--radius-full);
   }
 
   *::-webkit-scrollbar-thumb:hover {

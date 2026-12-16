@@ -77,6 +77,9 @@ export const en = {
   "common.workspaceUnreachable": "Unable to reach the workspace folder.",
 
   // ---- app shell (App.tsx) -----------------------------------------------
+  "window.minimize": "Minimize",
+  "window.maximize": "Maximize",
+  "window.close": "Close",
   "app.skipLink": "Skip to main content",
   "app.noConversationTitle": "No conversation selected",
   "app.noConversationText":

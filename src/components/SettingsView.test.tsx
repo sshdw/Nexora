@@ -1019,8 +1019,11 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
       })
     );
 
-    const backendSelect = screen.getByLabelText(/Search backend/i);
-    fireEvent.change(backendSelect, { target: { value: "tavily" } });
+    const backendSelect = screen.getByRole("combobox", {
+      name: /Search backend/i,
+    });
+    fireEvent.click(backendSelect);
+    fireEvent.click(screen.getByRole("option", { name: /Tavily/i }));
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("set_setting", {
         key: "agent.web.search_backend",

@@ -188,6 +188,13 @@ export function LeftSidebar({
   const asideRef = useRef<HTMLElement>(null);
   const expanded =
     expandedProp !== undefined ? expandedProp : activePanel === "sessions";
+  const prevExpandedRef = useRef(expanded);
+  const hasToggledRef = useRef(false);
+  if (prevExpandedRef.current !== expanded) {
+    prevExpandedRef.current = expanded;
+    hasToggledRef.current = true;
+  }
+  const transitionAttr = hasToggledRef.current ? "true" : undefined;
   const settingsActive =
     settingsActiveProp !== undefined
       ? settingsActiveProp
@@ -275,6 +282,7 @@ export function LeftSidebar({
         ref={asideRef}
         aria-label={t("dock.aria")}
         data-sidebar-state="collapsed"
+        data-sidebar-transition={transitionAttr}
         className="nex-sidebar nex-dock is-collapsed bg-[var(--bg-surface-1)] pl-[7px] pr-[8px]"
       >
         <div className="flex flex-col items-center gap-[var(--space-1-5)]">
@@ -347,6 +355,7 @@ export function LeftSidebar({
       ref={asideRef}
       aria-label={t("dock.aria")}
       data-sidebar-state={overlay ? "overlay" : "expanded"}
+      data-sidebar-transition={overlay ? undefined : transitionAttr}
       className={cn(
         "nex-sidebar nex-dock is-expanded bg-[var(--bg-surface-1)]",
         overlay && "is-overlay"

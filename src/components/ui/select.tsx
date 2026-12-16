@@ -168,10 +168,9 @@ export function Select({
               onKeyDown={handleKeyDown}
               data-slot="select-trigger"
               className={cn(
-                "inline-flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-card px-2.5 py-1 text-left text-sm text-foreground outline-none",
+                "inline-flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-card px-2.5 py-1 text-left text-sm text-foreground",
                 "transition-[border-color,background-color,color,transform] duration-[var(--nex-sys-motion-duration-hover)] ease-[var(--nex-sys-motion-easing-standard)] motion-reduce:transition-none",
                 "hover:border-foreground/30 hover:bg-accent/40 active:scale-[var(--nex-sys-motion-scale-press)] motion-reduce:active:scale-none",
-                "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                 "disabled:cursor-not-allowed disabled:opacity-50",
                 className
               )}

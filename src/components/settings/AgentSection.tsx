@@ -133,7 +133,7 @@ export default function AgentSection({
           <div className="nex-settings-row-control">
             <input
               id="spend-limit"
-              className="nex-input nex-settings-num-lg"
+              className="nex-input nex-settings-num-lg nex-settings-num-wide"
               type="text"
               value={spendValue}
               placeholder={t("settings.spendPh")}

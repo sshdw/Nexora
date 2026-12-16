@@ -23,6 +23,7 @@ import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
 import IconButton from "../IconButton";
 import { TrashIcon } from "../icons";
+import { Select } from "../ui/select";
 import { Switch } from "../ui/switch";
 import SettingSourceBadge from "./SettingSourceBadge";
 
@@ -230,21 +231,20 @@ export default function WebAccessSection({
             <p className="nex-settings-row-desc">{t("settings.webBackendHint")}</p>
           </div>
           <div className="nex-settings-row-control">
-            <select
+            <Select
               id="web-search-backend"
-              className="nex-input nex-settings-select-compact"
+              className="nex-settings-select-compact"
               value={currentBackend}
               disabled={saving || config === null}
-              onChange={(event) =>
-                handleBackendChange(event.target.value as WebSearchBackend)
+              options={BACKEND_OPTIONS.map((backend) => ({
+                value: backend,
+                label: t(`settings.webBackend.${backend}`),
+              }))}
+              onChange={(value) =>
+                handleBackendChange(value as WebSearchBackend)
               }
-            >
-              {BACKEND_OPTIONS.map((backend) => (
-                <option key={backend} value={backend}>
-                  {t(`settings.webBackend.${backend}`)}
-                </option>
-              ))}
-            </select>
+              aria-label={t("settings.webBackendLabel")}
+            />
           </div>
         </div>
 

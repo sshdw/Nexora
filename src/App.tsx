@@ -36,6 +36,7 @@ import ShortcutsDialog from "./components/ShortcutsDialog";
 import { SnackbarProvider } from "./components/SnackbarHost";
 import TaskPanel from "./components/TaskPanel";
 import VersionControlPanel from "./components/VersionControlPanel";
+import WindowChrome from "./components/WindowChrome";
 import { buildCommands, recordUse, type PaletteCommand } from "./lib/commands";
 import {
   COMBO_HELP_F1,
@@ -1515,6 +1516,7 @@ function AppShell() {
           </NavigationProvider>
         )}
         <div className="nex-shell-body">
+          <WindowChrome />
           {!showFullOverlays && (
             <ConversationTabs
               tabs={tabs.openIds.map(resolveTab)}

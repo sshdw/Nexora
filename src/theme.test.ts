@@ -230,6 +230,7 @@ const NON_COLOUR_VARS = new Set([
   "--shell-gap",
   "--workspace-radius",
   "--chrome-height",
+  "--chrome-control-width",
   "--pane-header-height",
   "--dock-width",
   "--sidebar-width",
@@ -242,6 +243,10 @@ const NON_COLOUR_VARS = new Set([
   "--control-h-compact",
   "--control-h-std",
   "--control-h-tall",
+  "--control-w-select",
+  "--control-w-num",
+  "--control-w-num-wide",
+  "--scrollbar-size",
   "--surface-top-highlight",
   "--scrim-blur",
   /* Legacy bridge tokens & non-colour metrics */
@@ -1018,7 +1023,9 @@ describe("cascade — the merged sheets load inside a layer", () => {
     expect(rule).not.toMatch(/scrollbar-width\s*:/);
     expect(rule).not.toMatch(/scrollbar-color\s*:/);
 
-    expect(block).toMatch(/\*::-webkit-scrollbar\s*\{[^}]*width:\s*10px/);
+    expect(block).toMatch(
+      /\*::-webkit-scrollbar\s*\{[^}]*width:\s*var\(--scrollbar-size\)/
+    );
     expect(block).toMatch(
       /\*::-webkit-scrollbar-button\s*\{\s*display:\s*none;\s*\}/
     );

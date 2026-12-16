@@ -325,7 +325,7 @@
 }
 
 .nex-settings-select-compact {
-  width: 180px;
+  width: var(--control-w-select);
   height: var(--control-h-std);
   min-height: var(--control-h-std);
   padding: 0 var(--space-xs);
@@ -341,33 +341,37 @@
 }
 
 .nex-settings-num-sm {
-  width: 80px;
+  width: var(--control-w-num);
   height: var(--control-h-std);
   min-height: var(--control-h-std);
   padding: 0 var(--space-xs);
   font-size: 13px;
-  text-align: right;
+  text-align: start;
   font-variant-numeric: tabular-nums;
 }
 
 .nex-settings-num-md {
-  width: 100px;
+  width: var(--control-w-num);
   height: var(--control-h-std);
   min-height: var(--control-h-std);
   padding: 0 var(--space-xs);
   font-size: 13px;
-  text-align: right;
+  text-align: start;
   font-variant-numeric: tabular-nums;
 }
 
 .nex-settings-num-lg {
-  width: 132px;
+  width: var(--control-w-num);
   height: var(--control-h-std);
   min-height: var(--control-h-std);
   padding: 0 var(--space-xs);
   font-size: 13px;
-  text-align: right;
+  text-align: start;
   font-variant-numeric: tabular-nums;
+}
+
+.nex-settings-num-wide {
+  width: var(--control-w-num-wide);
 }
 
 .nex-settings-field {
@@ -985,7 +989,7 @@
 
 .nex-mcp-textarea {
   min-height: 72px;
-  resize: vertical;
+  resize: none;
   font-family: var(--font-mono);
 }
 

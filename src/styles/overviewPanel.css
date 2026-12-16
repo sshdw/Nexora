@@ -23,8 +23,64 @@
   overflow: hidden;
 }
 
+@keyframes nex-inspector-docked-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nex-inspector-docked-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+@keyframes nex-inspector-overlay-in {
+  from {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nex-inspector-overlay-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+
 .nex-inspector.is-docked {
   width: var(--inspector-width-default);
+  will-change: transform, opacity;
+}
+
+.nex-inspector.is-docked[data-state="open"] {
+  animation: nex-inspector-docked-in var(--nex-sys-motion-panel-enter-duration)
+    var(--ease-out) both;
+}
+
+.nex-inspector.is-docked[data-state="closed"] {
+  animation: nex-inspector-docked-out var(--nex-sys-motion-panel-exit-duration)
+    var(--ease-out) both;
+  pointer-events: none;
 }
 
 .nex-inspector.is-overlay {
@@ -37,18 +93,18 @@
   z-index: var(--nex-sys-z-popover);
   box-shadow: var(--nex-sys-elevation-level1);
   transform-origin: right center;
-  opacity: 1;
-  transform: translateX(0);
-  transition:
-    opacity var(--motion-duration-modal) var(--ease-drawer),
-    transform var(--motion-duration-modal) var(--ease-drawer);
+  will-change: transform, opacity;
 }
 
-@starting-style {
-  .nex-inspector.is-overlay {
-    opacity: 0;
-    transform: translateX(100%);
-  }
+.nex-inspector.is-overlay[data-state="open"] {
+  animation: nex-inspector-overlay-in var(--nex-sys-motion-panel-enter-duration)
+    var(--ease-drawer) both;
+}
+
+.nex-inspector.is-overlay[data-state="closed"] {
+  animation: nex-inspector-overlay-out var(--nex-sys-motion-panel-exit-duration)
+    var(--ease-out) both;
+  pointer-events: none;
 }
 
 .nex-inspector.is-resizing {

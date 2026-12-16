@@ -79,6 +79,9 @@ export const ru: Record<StringKey, string> = {
   "common.spendInvalid": "Лимит трат должен быть неотрицательным целым числом.",
   "common.workspaceUnreachable": "Не удалось обратиться к рабочей папке.",
 
+  "window.minimize": "Свернуть",
+  "window.maximize": "Развернуть",
+  "window.close": "Закрыть",
   "app.skipLink": "Перейти к основному содержимому",
   "app.noConversationTitle": "Разговор не выбран",
   "app.noConversationText":

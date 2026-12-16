@@ -8,6 +8,49 @@
    and aligned trailing `[Split]` + `[Overview]` controls.
    ============================================================ */
 
+.nex-window-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--chrome-height);
+  flex-shrink: 0;
+  background: var(--bg-surface-1);
+}
+
+.nex-window-chrome-controls {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+}
+
+.nex-window-chrome-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--chrome-control-width);
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.nex-window-chrome-btn:hover {
+  background: var(--state-hover);
+  color: var(--foreground);
+}
+
+.nex-window-chrome-btn.is-close:hover {
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+}
+
+.nex-window-chrome-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
 .nex-tabstrip {
   display: flex;
   align-items: center;
@@ -28,7 +71,6 @@
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: thin;
 }
 
 .nex-tabstrip-actions {
