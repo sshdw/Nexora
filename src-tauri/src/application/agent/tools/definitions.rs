@@ -126,11 +126,12 @@ impl ToolRegistry {
         )
     }
 
-    /// Complete tool definition assembly including opt-in native web tools
-    /// (`Stage 12 PR 6`).
+    /// Complete tool definition assembly including native web tools
+    /// (`Stage 12 PR 6`, default-on since Stage 15).
     ///
-    /// Web tools (`web_search`, `web_fetch`) are default-off (`include_web = false`)
-    /// and are NEVER exposed when `is_plan == true` or when `capability` denies them.
+    /// Web tools (`web_search`, `web_fetch`) are default-on (`agent.web.enabled = true`,
+    /// gated per run via `include_web`) and are NEVER exposed when `is_plan == true`
+    /// or when `capability` denies them.
     pub(crate) fn definitions_for_run_complete(
         preset: RunPreset,
         is_plan: bool,

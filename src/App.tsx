@@ -70,11 +70,14 @@ import {
   markSetupSkillsViewed,
   useSetupChecklist,
 } from "./lib/useSetupChecklist";
+import { autonomyModeForProfile } from "./lib/accessProfileMode";
 import { readLastSession, rememberSession } from "./lib/lastSession";
 import { useOverlayRouter } from "./lib/useOverlayRouter";
 import {
+  agentSetMode,
   attachFile,
   getResolvedSettings,
+  type AccessProfile,
   type ConnectionModelCapabilities,
 } from "./lib/tauri";
 import {
@@ -1312,6 +1315,26 @@ function AppShell() {
     [activeSnapshotLoadSteps]
   );
 
+  const handleSettingsAccessProfileApplied = useCallback(
+    (profile: AccessProfile) => {
+      if (
+        !activeRunsSnapshot ||
+        activeRunsSnapshot.conversationId !== tabs.activeId
+      ) {
+        return;
+      }
+      const mode = autonomyModeForProfile(profile);
+      for (const run of activeRunsSnapshot.runs) {
+        if (run.status === "running" || run.status === "paused") {
+          void agentSetMode(run.run_id, mode).catch(() => {
+            // Best-effort live switch: the run may have completed concurrently.
+          });
+        }
+      }
+    },
+    [activeRunsSnapshot, tabs.activeId]
+  );
+
   const leftDockedWidth =
     !narrowViewport && sidebarExpanded
       ? SIDEBAR_EXPANDED_WIDTH
@@ -1687,6 +1710,7 @@ function AppShell() {
                 initialSection={router.settingsSection}
                 onOpenImport={() => setImportOpen(true)}
                 onExportActive={exportActiveConversation}
+                onAccessProfileApplied={handleSettingsAccessProfileApplied}
               />
             )}
           </ModalShell>

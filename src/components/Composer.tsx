@@ -73,9 +73,11 @@ import { useComposerPopoverLayout } from "../lib/composerPopover";
 import { formatBytes } from "../lib/format";
 import {
   openExternalUrl,
+  type AccessProfile,
   type Attachment,
   type ConnectionModelCapabilities,
 } from "../lib/tauri";
+import type { SetAccessProfileOptions } from "../lib/useAccessProfile";
 import type { AutonomyStore } from "../lib/useAutonomy";
 import { CHATGPT_PLAN_PROVIDER } from "../lib/useProviders";
 import type { WorkspaceStore } from "../lib/useWorkspace";
@@ -152,6 +154,11 @@ export interface ComposerProps {
   onPlanModeChange?: (planMode: boolean) => void;
   /** Lifted autonomy store — owns the shared access profile store. */
   autonomy: AutonomyStore;
+  /** Optional profile-change handler (persists + live-switches active runs). */
+  onAccessProfileChange?: (
+    profile: AccessProfile,
+    options?: SetAccessProfileOptions
+  ) => Promise<string | null>;
   /** Selected model, or null when none is configured. */
   selectedModel: string | null;
   /** Models offered by the selected provider (empty until a
@@ -297,6 +304,7 @@ export default function Composer({
   planMode,
   onPlanModeChange,
   autonomy,
+  onAccessProfileChange,
   selectedModel,
   models,
   onSelectModel,
@@ -1914,6 +1922,7 @@ export default function Composer({
                   >
                     <AccessProfileControl
                       store={autonomy.access}
+                      onProfileChange={onAccessProfileChange}
                       showLabel={false}
                       variant="list"
                     />

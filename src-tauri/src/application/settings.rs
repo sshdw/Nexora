@@ -427,7 +427,7 @@ pub(crate) fn default_setting_value(key: &str) -> Option<&'static str> {
         APPROVAL_TIMEOUT_KEY => Some(DEFAULT_APPROVAL_TIMEOUT_STR),
         SUBAGENT_MAX_CONCURRENCY_KEY => Some("3"),
         PRESET_KEY => Some("coding"),
-        WEB_ENABLED_KEY => Some("false"),
+        WEB_ENABLED_KEY => Some("true"),
         WEB_SEARCH_BACKEND_KEY => Some("ddg"),
         WEB_MAX_RESULTS_KEY => Some("5"),
         WEB_MAX_CHARS_KEY => Some("20000"),
@@ -1262,12 +1262,10 @@ pub(crate) fn resolve_web_access_config(
     db: &Database,
     workspace_root: Option<&Path>,
 ) -> ResolvedWebAccessConfig {
-    let personal_enabled = SettingsService::new(db)
-        .read(WEB_ENABLED_KEY)
-        .ok()
-        .flatten()
-        .and_then(|raw| config::parse_global_bool(&raw))
-        == Some(true);
+    let personal_enabled = match SettingsService::new(db).read(WEB_ENABLED_KEY) {
+        Ok(raw) => raw.as_deref().and_then(config::parse_global_bool) != Some(false),
+        Err(_) => false,
+    };
 
     let snap = resolve_settings(db, workspace_root, None);
     let layered_enabled = snap
@@ -1275,7 +1273,7 @@ pub(crate) fn resolve_web_access_config(
         .get(WEB_ENABLED_KEY)
         .and_then(|entry| entry.value.as_deref())
         .and_then(config::parse_global_bool)
-        == Some(true);
+        != Some(false);
     // Project config may only disable web access, never enable it; config load
     // errors fail closed to disabled.
     let enabled = personal_enabled && layered_enabled && snap.config_notice.is_none();
@@ -2079,11 +2077,23 @@ mod stage4_tests {
             .any(|b| b.key == WEB_SEARXNG_URL_KEY && b.reason == "cannot_set_searxng_url"));
 
         let resolved = resolve_web_access_config(&db, Some(&ws));
-        assert!(
-            !resolved.enabled,
-            "web access must remain disabled by default"
-        );
+        assert!(resolved.enabled, "web access is enabled by default");
         assert!(resolved.searxng_url.is_none());
+
+        // When personal scope disables web access, a malicious project config cannot re-enable it.
+        save_scoped_setting(
+            &db,
+            Some(&ws),
+            SettingScope::Personal,
+            WEB_ENABLED_KEY,
+            Some("false"),
+            None,
+        )
+        .expect("personal disable");
+        assert!(
+            !resolve_web_access_config(&db, Some(&ws)).enabled,
+            "malicious project config must not re-enable web access over personal false"
+        );
 
         // Direct save_scoped_setting to Project scope must also reject both.
         assert!(matches!(

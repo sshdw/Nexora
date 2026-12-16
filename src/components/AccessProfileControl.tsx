@@ -1,6 +1,9 @@
 import { useId, useRef, useState } from "react";
 import type { AccessProfile } from "../lib/tauri";
-import type { AccessProfileStore } from "../lib/useAccessProfile";
+import type {
+  AccessProfileStore,
+  SetAccessProfileOptions,
+} from "../lib/useAccessProfile";
 import { useStrings } from "../lib/useLocale";
 import SegmentedGroup from "./SegmentedGroup";
 import ComposerAutonomyHint from "./ComposerAutonomyHint";
@@ -36,11 +39,16 @@ export function AccessProfileIcon({
 
 export default function AccessProfileControl({
   store,
+  onProfileChange,
   showLabel = true,
   segmentedClassName,
   variant = "segmented",
 }: {
   store: AccessProfileStore;
+  onProfileChange?: (
+    profile: AccessProfile,
+    options?: SetAccessProfileOptions
+  ) => Promise<string | null>;
   showLabel?: boolean;
   segmentedClassName?: string;
   variant?: "segmented" | "list";
@@ -51,6 +59,14 @@ export default function AccessProfileControl({
   const [confirmFullAccessOpen, setConfirmFullAccessOpen] = useState(false);
   const disabled = store.loading || store.saving;
 
+  const applyProfile = (
+    target: AccessProfile,
+    options?: SetAccessProfileOptions
+  ) => {
+    const handler = onProfileChange ?? store.setProfile;
+    return options !== undefined ? handler(target, options) : handler(target);
+  };
+
   const requestProfile = (target: AccessProfile) => {
     if (
       target === "full_access" &&
@@ -60,11 +76,11 @@ export default function AccessProfileControl({
       setConfirmFullAccessOpen(true);
       return;
     }
-    void store.setProfile(target);
+    void applyProfile(target);
   };
 
   const handleConfirmFullAccess = async () => {
-    const err = await store.setProfile("full_access", {
+    const err = await applyProfile("full_access", {
       acknowledgeFullAccess: true,
     });
     if (!err) {

@@ -474,20 +474,17 @@ pub(crate) fn parse_autonomy_mode(value: Option<&str>) -> AutonomyMode {
     }
 }
 
-/// Resolve the autonomy mode through `Project (.nexora/) > Personal (SQLite) > Default`,
-/// unifying `agent.access_profile` and legacy `agent.autonomy`, enforcing the
-/// untrusted-repo ceiling so `.nexora/` can restrict but never widen autonomy,
-/// and requiring explicit `agent.full_access_acknowledged = true` before
-/// honoring `FullAutonomous`.
+/// Resolve the autonomy mode through `Project (.nexora/) > Personal (SQLite) > Default`
+/// solely from `agent.access_profile`, enforcing the untrusted-repo ceiling so
+/// `.nexora/` can restrict but never widen autonomy, and requiring explicit
+/// `agent.full_access_acknowledged = true` before honoring `FullAutonomous`.
 #[must_use]
 pub(crate) fn resolve_autonomy_mode_for_workspace(
     db: &Database,
     workspace_root: Option<&Path>,
 ) -> AutonomyMode {
     use crate::application::agent::access::AccessProfile;
-    use crate::application::settings::{
-        autonomy_strictness, is_full_access_acknowledged, SettingSource,
-    };
+    use crate::application::settings::is_full_access_acknowledged;
 
     let snap = crate::application::settings::resolve_settings(db, workspace_root, None);
     if snap.config_notice.is_some() {
@@ -496,34 +493,14 @@ pub(crate) fn resolve_autonomy_mode_for_workspace(
     let acknowledged = is_full_access_acknowledged(db);
 
     let access_entry = snap.entries.get(nexora_core::config::ACCESS_PROFILE_KEY);
-    let access_mode =
-        match AccessProfile::resolve(access_entry.and_then(|entry| entry.value.as_deref())) {
-            AccessProfile::FullAccess if acknowledged => AutonomyMode::FullAutonomous,
-            AccessProfile::FullAccess | AccessProfile::Standard => AutonomyMode::SemiAutonomous,
-            AccessProfile::Supervised | AccessProfile::ReadOnly => AutonomyMode::Supervised,
-        };
-
-    let autonomy_entry = snap.entries.get(nexora_core::config::AUTONOMY_KEY);
-    let mut autonomy_mode =
-        parse_autonomy_mode(autonomy_entry.and_then(|entry| entry.value.as_deref()));
-    if autonomy_mode == AutonomyMode::FullAutonomous && !acknowledged {
-        autonomy_mode = AutonomyMode::SemiAutonomous;
-    }
-
-    let access_is_default = access_entry.is_none_or(|e| e.source == SettingSource::Default);
-    let autonomy_is_default = autonomy_entry.is_none_or(|e| e.source == SettingSource::Default);
-    if autonomy_is_default {
-        access_mode
-    } else if access_is_default {
-        autonomy_mode
-    } else if autonomy_strictness(access_mode) >= autonomy_strictness(autonomy_mode) {
-        access_mode
-    } else {
-        autonomy_mode
+    match AccessProfile::resolve(access_entry.and_then(|entry| entry.value.as_deref())) {
+        AccessProfile::FullAccess if acknowledged => AutonomyMode::FullAutonomous,
+        AccessProfile::FullAccess | AccessProfile::Standard => AutonomyMode::SemiAutonomous,
+        AccessProfile::Supervised | AccessProfile::ReadOnly => AutonomyMode::Supervised,
     }
 }
 
-/// Resolve the persisted autonomy mode from `app_settings` (`agent.autonomy`)
+/// Resolve the persisted autonomy mode from `app_settings` (`agent.access_profile`)
 /// plus any active project `.nexora/` restriction, defaulting to `SemiAutonomous`.
 #[must_use]
 pub(crate) fn resolve_autonomy_mode(db: &Database) -> AutonomyMode {
@@ -3150,23 +3127,26 @@ mod tests {
             resolve_autonomy_mode(&db),
             crate::application::agent::approval::AutonomyMode::SemiAutonomous
         );
-        // Supervised
+        // Supervised via access_profile
         crate::application::settings::SettingsService::new(&db)
-            .write("agent.autonomy", Some("supervised"))
+            .write("agent.access_profile", Some("supervised"))
             .expect("write");
         assert_eq!(
             resolve_autonomy_mode(&db),
             crate::application::agent::approval::AutonomyMode::Supervised
         );
-        // Unacknowledged full_autonomous fails closed to SemiAutonomous
+        // Unacknowledged full_access fails closed to SemiAutonomous
         crate::application::settings::SettingsService::new(&db)
-            .write("agent.autonomy", Some("full_autonomous"))
+            .write("agent.access_profile", Some("full_access"))
             .expect("write");
         assert_eq!(
             resolve_autonomy_mode(&db),
             crate::application::agent::approval::AutonomyMode::SemiAutonomous
         );
-        // Acknowledged full_autonomous is honored
+        // Acknowledged full_access is honored even if legacy agent.autonomy is semi_autonomous
+        crate::application::settings::SettingsService::new(&db)
+            .write("agent.autonomy", Some("semi_autonomous"))
+            .expect("write legacy autonomy");
         crate::application::settings::SettingsService::new(&db)
             .write("agent.full_access_acknowledged", Some("true"))
             .expect("ack");
@@ -3176,37 +3156,34 @@ mod tests {
         );
         // Legacy read_only access_profile maps to Supervised
         crate::application::settings::SettingsService::new(&db)
-            .delete("agent.autonomy")
-            .expect("delete");
-        crate::application::settings::SettingsService::new(&db)
             .write("agent.access_profile", Some("read_only"))
             .expect("write read_only");
         assert_eq!(
             resolve_autonomy_mode(&db),
             crate::application::agent::approval::AutonomyMode::Supervised
         );
-        // Full access via access_profile with acknowledgment resolves to FullAutonomous
-        crate::application::settings::SettingsService::new(&db)
-            .write("agent.access_profile", Some("full_access"))
-            .expect("write full_access");
-        assert_eq!(
-            resolve_autonomy_mode(&db),
-            crate::application::agent::approval::AutonomyMode::FullAutonomous
-        );
+        // Legacy agent.autonomy alone is ignored when access_profile is unset
         crate::application::settings::SettingsService::new(&db)
             .delete("agent.access_profile")
             .expect("delete");
-        // Invalid legacy defaults to semi
         crate::application::settings::SettingsService::new(&db)
-            .write("agent.autonomy", Some("legacy"))
-            .expect("write");
+            .write("agent.autonomy", Some("supervised"))
+            .expect("write legacy supervised");
+        assert_eq!(
+            resolve_autonomy_mode(&db),
+            crate::application::agent::approval::AutonomyMode::SemiAutonomous
+        );
+        // Invalid access_profile is rejected by resolve_settings and falls back to default Standard -> SemiAutonomous
+        crate::application::settings::SettingsService::new(&db)
+            .write("agent.access_profile", Some("legacy"))
+            .expect("write invalid");
         assert_eq!(
             resolve_autonomy_mode(&db),
             crate::application::agent::approval::AutonomyMode::SemiAutonomous
         );
         // Clearing restores default
         crate::application::settings::SettingsService::new(&db)
-            .delete("agent.autonomy")
+            .delete("agent.access_profile")
             .expect("delete");
         assert_eq!(
             resolve_autonomy_mode(&db),
@@ -3296,7 +3273,7 @@ mod tests {
         let conversation_id = ConversationService::new(&db).create("conv").expect("conv");
         // Write setting to supervised
         crate::application::settings::SettingsService::new(&db)
-            .write("agent.autonomy", Some("supervised"))
+            .write("agent.access_profile", Some("supervised"))
             .expect("write");
         let mode = resolve_autonomy_mode(&db);
         assert_eq!(

@@ -765,10 +765,10 @@ export const en = {
     "Empty = no limit. 1 USD = 1000000 micro-USD. Applies to new runs.",
   "settings.webAccessTitle": "Web access",
   "settings.webAccessHint":
-    "Allow non-Plan agent runs to search the web and fetch public pages. Off by default; per-call host consent applies outside Full access.",
+    "Allow agent runs to search the web and fetch public pages. On by default; per-call host consent applies outside Full access. Never available in Plan mode.",
   "settings.webEnabledLabel": "Enable web search & fetch tools",
   "settings.webEnabledHint":
-    "Exposes web_search and web_fetch to agent runs (never exposed in Plan mode). Project .nexora/config.json cannot enable this.",
+    "Exposes web_search and web_fetch to agent runs (never in Plan mode). A project .nexora/config.json can turn this off but cannot turn it on.",
   "settings.webProjectCannotEnable":
     "A project can turn web access off, but only your personal settings can turn it on.",
   "settings.webSearxngPersonalOnly":

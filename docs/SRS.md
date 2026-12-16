@@ -617,7 +617,7 @@ These requirements amend §17 where noted and specify Stage 12 capabilities.
 
 ## 19.2 Web Search & Fetch Tools
 
-- Provide native `web_search` and `web_fetch` agent tools, **default-off** (`agent.web.enabled = false`), hidden in `Plan`/read-only runs and offline mode.
+- Provide native `web_search` and `web_fetch` agent tools, **default-on** (`agent.web.enabled = true`), disableable per user or per project, hidden in `Plan`/read-only runs and offline mode.
 - Under Modes 1–2, `ExternalWebRead` requires per-call host-bound consent (never eligible for sticky groups or persistent allow rules); under `Full access`, web tools auto-run while preserving injection-marker pause on `scan_observation` hits.
 - Default search backend is keyless DuckDuckGo, with optional keyed Tavily, Brave, and Exa (API keys stored exclusively in the OS keyring) and optional SearXNG (HTTPS or validated loopback).
 - `web_fetch` enforces fail-closed SSRF protection (public-routable IP checks, DNS pinning, redirects disabled), streaming/decompression byte caps, untrusted-content sanitization, and an explicit `[truncated]` marker when truncated.
@@ -644,7 +644,7 @@ These requirements record CLI-PR 0. They define the target behavior for the
   personal acknowledgement in §19.1. CLI flags and project settings cannot
   supply that acknowledgement or exceed the effective access ceiling.
 - CLI shall support Stage 12 Web Search and Web Fetch under §19.2. Both are
-  default-off and unavailable in Plan or offline mode. In Ask permissions and
+  default-on and disableable and unavailable in Plan or offline mode. In Ask permissions and
   Auto-approve safe, `ExternalWebRead` requires one-time consent bound to the
   requested host. Full access retains the runtime's safety checks and
   injection-marker confirmation. Batch execution shall fail closed if a

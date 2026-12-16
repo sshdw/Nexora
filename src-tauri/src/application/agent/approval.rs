@@ -695,31 +695,21 @@ impl ApprovalGate {
         self.signal.notify_all();
     }
 
-    /// True when acknowledged `Full access` (`AccessProfile::FullAccess` +
-    /// `AutonomyMode::FullAutonomous`) is actively governing this gate.
+    /// True when acknowledged `Full access` (`AccessProfile::FullAccess`) is
+    /// actively governing this gate.
     #[must_use]
     pub(crate) fn is_full_access_active(&self) -> bool {
         self.access.profile() == AccessProfile::FullAccess
-            && self.mode() == AutonomyMode::FullAutonomous
     }
 
-    /// Unified 3-mode effective posture combining live [`AccessProfile`]
-    /// ceiling with [`AutonomyMode`]: always selects the more restrictive of
-    /// the two so live profile or mode downgrades take effect immediately.
+    /// Unified 3-mode effective posture derived directly from live
+    /// [`AccessProfile`].
     #[must_use]
     fn effective_mode(&self) -> AutonomyMode {
-        let profile_mode = match self.access.profile() {
+        match self.access.profile() {
             AccessProfile::FullAccess => AutonomyMode::FullAutonomous,
             AccessProfile::Standard => AutonomyMode::SemiAutonomous,
             AccessProfile::Supervised | AccessProfile::ReadOnly => AutonomyMode::Supervised,
-        };
-        let gate_mode = self.mode();
-        if crate::application::settings::autonomy_strictness(profile_mode)
-            >= crate::application::settings::autonomy_strictness(gate_mode)
-        {
-            profile_mode
-        } else {
-            gate_mode
         }
     }
 
@@ -1169,33 +1159,39 @@ mod tests {
     #[test]
     fn full_mode_x_risk_matrix_all_six_behaviors() {
         // Mode 1 (Ask permissions / Supervised): workspace reads auto-run;
-        // mutations, shell, and MCP always ask.
-        let sup = ApprovalGate::new(AutonomyMode::Supervised);
+        // mutations, shell, MCP, and web always ask.
+        let sup = ApprovalGate::new(AutonomyMode::Supervised)
+            .with_access(AccessContext::fixed(AccessProfile::Supervised));
         assert!(!sup.needs_approval(&tool_call("1", "read_file")));
         assert!(!sup.needs_approval(&tool_call("2", "list_directory")));
         assert!(sup.needs_approval(&tool_call("3", "write_file")));
         assert!(sup.needs_approval(&tool_call("4", "execute_command")));
         assert!(sup.needs_approval(&tool_call("5", "mcp__demo__ping")));
+        assert!(sup.needs_approval(&tool_call("6", "web_fetch")));
 
-        // Mode 2 (Auto-approve safe / SemiAutonomous without checkpoints/sandbox):
-        // reads auto; uncheckpointed writes, unverified shell, and MCP ask.
+        // Mode 2 (Auto-approve safe / Standard without checkpoints/sandbox):
+        // reads auto; uncheckpointed writes, unverified shell, MCP, and web ask.
         let semi = ApprovalGate::new(AutonomyMode::SemiAutonomous);
         assert!(!semi.needs_approval(&tool_call("1", "read_file")));
         assert!(!semi.needs_approval(&tool_call("2", "list_directory")));
         assert!(semi.needs_approval(&tool_call("3", "write_file")));
         assert!(semi.needs_approval(&tool_call("4", "execute_command")));
         assert!(semi.needs_approval(&tool_call("5", "mcp__demo__ping")));
+        assert!(semi.needs_approval(&tool_call("6", "web_fetch")));
 
         // FullAutonomous under default Standard access ceiling stays bounded to Auto-approve safe.
         let full_capped = ApprovalGate::new(AutonomyMode::FullAutonomous);
+        assert!(!full_capped.is_full_access_active());
         assert!(!full_capped.needs_approval(&tool_call("1", "read_file")));
         assert!(!full_capped.needs_approval(&tool_call("2", "list_directory")));
         assert!(full_capped.needs_approval(&tool_call("3", "write_file")));
         assert!(full_capped.needs_approval(&tool_call("4", "execute_command")));
         assert!(full_capped.needs_approval(&tool_call("5", "mcp__demo__ping")));
+        assert!(full_capped.needs_approval(&tool_call("6", "web_fetch")));
 
-        // Mode 3 (Full access): auto-approves all tool categories without exceptions.
-        let full = ApprovalGate::new(AutonomyMode::FullAutonomous)
+        // Mode 3 (Full access): auto-approves all tool categories without exceptions,
+        // even if the gate's internal mode was initialized to SemiAutonomous.
+        let full = ApprovalGate::new(AutonomyMode::SemiAutonomous)
             .with_access(AccessContext::fixed(AccessProfile::FullAccess));
         assert!(full.is_full_access_active());
         assert!(!full.needs_approval(&tool_call("1", "read_file")));
@@ -1203,6 +1199,7 @@ mod tests {
         assert!(!full.needs_approval(&tool_call("3", "write_file")));
         assert!(!full.needs_approval(&tool_call("4", "execute_command")));
         assert!(!full.needs_approval(&tool_call("5", "mcp__demo__ping")));
+        assert!(!full.needs_approval(&tool_call("6", "web_fetch")));
     }
 
     #[test]
@@ -1401,21 +1398,44 @@ mod tests {
 
     #[test]
     fn runtime_mode_switch_changes_next_decision() {
-        let gate = ApprovalGate::new(AutonomyMode::Supervised)
-            .with_access(AccessContext::fixed(AccessProfile::FullAccess));
+        use crate::application::agent::access::{FULL_ACCESS_ACKNOWLEDGED_KEY, PROFILE_KEY};
+        use crate::application::settings::SettingsService;
+        use crate::infrastructure::database::in_memory_database;
+
+        let db = in_memory_database();
+        let settings = SettingsService::new(&db);
+        settings
+            .write(FULL_ACCESS_ACKNOWLEDGED_KEY, Some("true"))
+            .unwrap();
+        settings.write(PROFILE_KEY, Some("supervised")).unwrap();
+
+        let gate =
+            ApprovalGate::new(AutonomyMode::Supervised).with_access(AccessContext::root(&db));
         let write = tool_call("w1", "write_file");
         assert!(gate.needs_approval(&write));
+
+        // AccessProfile decides live; switching profile to full_access removes approval.
+        settings.write(PROFILE_KEY, Some("full_access")).unwrap();
         gate.set_mode(AutonomyMode::FullAutonomous);
         assert!(!gate.needs_approval(&write));
+
+        // Gate mode alone cannot override AccessProfile::FullAccess.
+        gate.set_mode(AutonomyMode::Supervised);
+        assert!(!gate.needs_approval(&write));
+
+        // Downgrading AccessProfile takes effect on the next decision.
+        settings.write(PROFILE_KEY, Some("standard")).unwrap();
         gate.set_mode(AutonomyMode::SemiAutonomous);
         assert!(gate.needs_approval(&write));
-        // Already-parked request is not auto-resolved by mode switch.
+
+        // Already-parked request is not auto-resolved by a live profile/mode switch.
         let gate2 = gate.clone();
+        settings.write(PROFILE_KEY, Some("supervised")).unwrap();
         gate.set_mode(AutonomyMode::Supervised);
         let call = tool_call("park", "write_file");
         let handle = thread::spawn(move || gate2.request_approval(&call).expect("approved"));
         wait_until_parked(&gate, "park");
-        // Switch mode while parked: should not resolve pending.
+        settings.write(PROFILE_KEY, Some("full_access")).unwrap();
         gate.set_mode(AutonomyMode::FullAutonomous);
         assert!(!handle.is_finished(), "mode switch must not auto-resolve");
         assert!(gate.has_pending_for("park"));
@@ -1747,12 +1767,12 @@ mod tests {
         gate.set_mode(AutonomyMode::FullAutonomous);
         assert!(!gate.needs_approval(&general));
 
-        // Supervised autonomy mode still requires consent even under Standard + Verified.
+        // AccessProfile decides: legacy gate.mode() does not override Standard + Verified.
         gate.set_mode(AutonomyMode::Supervised);
-        assert!(gate.needs_approval(&general));
+        assert!(!gate.needs_approval(&general));
         gate.set_mode(AutonomyMode::SemiAutonomous);
 
-        // Supervised profile still requires consent even under SemiAutonomous + Verified.
+        // Supervised profile still requires consent even under Verified sandbox.
         SettingsService::new(&db)
             .write(PROFILE_KEY, Some("supervised"))
             .unwrap();
