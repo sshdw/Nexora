@@ -69,6 +69,7 @@ export interface SegmentedGroupProps<T extends string> {
    * visible heading id (e.g. the Settings theme label). */
   label?: string;
   labelledBy?: string;
+  "aria-busy"?: boolean;
   options: readonly SegmentOption<T>[];
   value: T | null;
   onChange: (value: T) => void;
@@ -114,6 +115,7 @@ function cancelFrame(handle: number): void {
 export default function SegmentedGroup<T extends string>({
   label,
   labelledBy,
+  "aria-busy": ariaBusy,
   options,
   value,
   onChange,
@@ -349,6 +351,7 @@ export default function SegmentedGroup<T extends string>({
       role={isTabs ? "tablist" : "radiogroup"}
       aria-label={label}
       aria-labelledby={labelledBy}
+      aria-busy={ariaBusy}
     >
       {hasIndicator && hasSelection ? (
         <span className="nex-seg-indicator" aria-hidden="true" />

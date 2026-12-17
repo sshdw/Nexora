@@ -468,10 +468,14 @@ export default function SettingsView({
   const currentReadProblem = resolvedReadProblem?.scope === resolvedScope ? resolvedReadProblem : null;
   const [scopedSaveError, setScopedSaveError] = useState<string | null>(null);
   const accessWriteRef = useRef(false);
-  const [accessWriteInFlight, setAccessWriteInFlight] = useState(false);
+  const activeAccessScope = saveScope === "personal" ? "personal" : resolvedScope;
+  const [accessWriteScope, setAccessWriteScope] =
+    useState<typeof activeAccessScope | null>(null);
+  const [accessSuccess, setAccessSuccess] =
+    useState<{ scope: typeof activeAccessScope } | null>(null);
+  const exposedAccessSuccess = useRef<typeof accessSuccess>(null);
   const [projectAccessWrite, setProjectAccessWrite] = useState<{
     scope: typeof resolvedScope;
-    saving: boolean;
     error: string | null;
   } | null>(null);
   const projectAccessFeedback = projectAccessWrite?.scope === resolvedScope
@@ -688,6 +692,17 @@ export default function SettingsView({
   // Empty query shows structure (single-section view); a query stacks every
   // matching group so matched keys are visible without navigating.
   const visibleSections: SettingsSectionId[] = matches ?? [section];
+  const accessSuccessVisible =
+    accessSuccess?.scope === activeAccessScope && visibleSections.includes("agent");
+  useEffect(() => {
+    if (accessSuccessVisible) {
+      exposedAccessSuccess.current = accessSuccess;
+    } else if (accessSuccess && exposedAccessSuccess.current === accessSuccess) {
+      // A result that settled away can be shown on return, but a completion
+      // that was already shown must not be re-announced on scope re-entry.
+      setAccessSuccess((latest) => latest === accessSuccess ? null : latest);
+    }
+  }, [accessSuccess, accessSuccessVisible]);
 
   const hasScopedProvider = scopedProvider !== undefined && scopedProvider !== null;
   const providerScopeReadFailed = !workspaceLoading && (!workspaceScopeKnown || currentReadProblem !== null);
@@ -837,11 +852,12 @@ export default function SettingsView({
       return tr(getLocale(), "access.saving");
     }
     accessWriteRef.current = true;
-    setAccessWriteInFlight(true);
+    setAccessWriteScope(activeAccessScope);
+    setAccessSuccess(null);
     try {
       setScopedSaveError(null);
       if (saveScope === "project") {
-        const pending = { scope: resolvedScope, saving: true, error: null };
+        const pending = { scope: resolvedScope, error: null };
         setProjectAccessWrite(pending);
         let denial = tr(getLocale(), "access.saveFailed");
         const ok = await persistProjectKey("agent.access_profile", profile, {
@@ -849,18 +865,20 @@ export default function SettingsView({
         });
         const error = ok ? null : denial;
         setProjectAccessWrite((latest) => latest === pending
-          ? { ...pending, saving: false, error } : latest);
+          ? { ...pending, error } : latest);
+        if (ok) setAccessSuccess({ scope: resolvedScope });
         return error;
       }
       const err = await autonomy.access.setProfile(profile, options);
       await refreshResolvedSettings();
       if (err === null) {
+        setAccessSuccess({ scope: "personal" });
         onAccessProfileApplied?.(profile);
       }
       return err;
     } finally {
       accessWriteRef.current = false;
-      setAccessWriteInFlight(false);
+      setAccessWriteScope(null);
     }
   };
 
@@ -1135,11 +1153,16 @@ export default function SettingsView({
               spendValue={spendValue}
               onSpendDraftChange={setSpendDraft}
               onSpendCommit={commitSpendLimit}
-              accessWriteLocked={accessWriteInFlight || autonomy.access.saving}
-              accessFeedback={saveScope === "project" ? {
-                saving: !!projectAccessFeedback?.saving,
-                error: projectAccessFeedback?.error ?? null,
-              } : undefined}
+              accessWriteLocked={accessWriteScope !== null || autonomy.access.saving}
+              accessFeedback={{
+                scope: activeAccessScope,
+                saving: accessWriteScope === activeAccessScope ||
+                  (saveScope === "personal" && autonomy.access.saving),
+                error: saveScope === "project"
+                  ? projectAccessFeedback?.error ?? null
+                  : autonomy.access.error,
+                saved: accessSuccessVisible,
+              }}
               effectiveAccessProfile={effectiveAccessProfile}
               onAccessProfileChange={(profile, options) =>
                 handleAccessProfileChange(profile, options)

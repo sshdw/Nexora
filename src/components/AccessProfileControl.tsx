@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { AccessProfile } from "../lib/tauri";
 import type {
   AccessProfileStore,
@@ -42,6 +42,8 @@ export default function AccessProfileControl({
   showLabel = true,
   segmentedClassName,
   activationLocked = false,
+  saveCompleted = false,
+  feedbackScope,
   variant = "segmented",
 }: {
   store: AccessProfileStore;
@@ -52,12 +54,27 @@ export default function AccessProfileControl({
   showLabel?: boolean;
   segmentedClassName?: string;
   activationLocked?: boolean;
+  saveCompleted?: boolean;
+  feedbackScope?: string | object;
   variant?: "segmented" | "list";
 }) {
   const { t } = useStrings();
   const baseId = useId();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [confirmFullAccessOpen, setConfirmFullAccessOpen] = useState(false);
+  const [confirmationFailure, setConfirmationFailure] = useState<{
+    scope: typeof feedbackScope;
+    message: string;
+    visible: boolean;
+  } | null>(null);
+  const scopedConfirmationFailure = confirmationFailure?.scope === feedbackScope
+    ? confirmationFailure : null;
+  const [announceSaved, setAnnounceSaved] = useState(false);
+  useEffect(() => {
+    // Update an already-mounted live region, after the confirmation dialog
+    // has released its inert background if it was the entry point.
+    setAnnounceSaved(saveCompleted && !confirmFullAccessOpen);
+  }, [saveCompleted, confirmFullAccessOpen]);
   const writeLocked = activationLocked || store.saving;
   const disabled = store.loading || writeLocked;
 
@@ -78,15 +95,19 @@ export default function AccessProfileControl({
       setConfirmFullAccessOpen(true);
       return;
     }
+    setConfirmationFailure(null);
     void applyProfile(target);
   };
 
   const handleConfirmFullAccess = async () => {
+    setConfirmationFailure(null);
     const err = await applyProfile("full_access", {
       acknowledgeFullAccess: true,
     });
     if (!err) {
       setConfirmFullAccessOpen(false);
+    } else if (variant === "segmented") {
+      setConfirmationFailure({ scope: feedbackScope, message: err, visible: true });
     }
   };
 
@@ -97,8 +118,14 @@ export default function AccessProfileControl({
       confirmLabel={t("access.fullAccessConfirmAction")}
       danger
       busy={writeLocked}
+      error={scopedConfirmationFailure?.visible
+        ? scopedConfirmationFailure.message : undefined}
       onConfirm={() => void handleConfirmFullAccess()}
-      onCancel={() => setConfirmFullAccessOpen(false)}
+      onCancel={() => {
+        setConfirmationFailure((previous) => previous
+          ? { ...previous, visible: false } : null);
+        setConfirmFullAccessOpen(false);
+      }}
     />
   ) : null;
 
@@ -206,6 +233,7 @@ export default function AccessProfileControl({
         semantics="radio"
         value={store.profile}
         activationLocked={writeLocked}
+        aria-busy={store.saving || undefined}
         onChange={requestProfile}
         options={ACCESS_PROFILES.map((profile) => ({
           value: profile,
@@ -228,9 +256,16 @@ export default function AccessProfileControl({
       </div>
       <div className="nex-access-feedback">
         <p className="nex-settings-hint" role="status">
-          {store.saving ? t("access.saving") : null}
+          {store.saving
+            ? t("access.saving")
+            : saveCompleted && announceSaved && !confirmFullAccessOpen
+              ? t("access.saved")
+              : null}
         </p>
-        {store.error && !store.saving && (
+        {/* A failed confirmation belongs to the dialog, not the inert
+            background; dismissing it must not announce the same error again. */}
+        {store.error && !store.saving && !confirmFullAccessOpen &&
+          store.error !== scopedConfirmationFailure?.message && (
           <p className="nex-settings-error" role="alert" tabIndex={0}>
             {store.error}
           </p>

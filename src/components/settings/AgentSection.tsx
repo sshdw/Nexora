@@ -20,7 +20,12 @@ export interface AgentSectionProps {
   onSpendDraftChange: (value: string) => void;
   onSpendCommit: () => void;
   accessWriteLocked?: boolean;
-  accessFeedback?: { saving: boolean; error: string | null };
+  accessFeedback?: {
+    saving: boolean;
+    error: string | null;
+    saved: boolean;
+    scope: string | object;
+  };
   effectiveAccessProfile?: AccessProfile;
   onAccessProfileChange?: (
     profile: AccessProfile,
@@ -93,6 +98,8 @@ export default function AgentSection({
               store={accessStore}
               showLabel={false}
               activationLocked={accessWriteLocked}
+              saveCompleted={accessFeedback?.saved}
+              feedbackScope={accessFeedback?.scope}
             />
           </div>
         </div>

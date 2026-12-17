@@ -1556,6 +1556,148 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     }
   );
 
+  it.each([
+    ["Personal", false],
+    ["Personal", true],
+    ["Project (.nexora)", false],
+    ["Project (.nexora)", true],
+  ] as const)(
+    "announces a successful %s access save once (settles away: %s)",
+    async (ownScope, settleAway) => {
+      renderSettings({ workspaceRoot: "/tmp/workspace" });
+      fireEvent.click(railButton("Agent & budgets"));
+      const scopes = screen.getByRole("radiogroup", { name: "Save to" });
+      const personal = within(scopes).getByRole("radio", { name: "Personal" });
+      const project = within(scopes).getByRole("radio", { name: "Project (.nexora)" });
+      await waitFor(() => expect(project).toBeEnabled());
+      const own = ownScope === "Personal" ? personal : project;
+      const other = own === personal ? project : personal;
+      fireEvent.click(own);
+
+      const group = screen.getByRole("radiogroup", { name: "Access profile" });
+      const field = group.closest(".nex-settings-field") as HTMLElement;
+      const status = within(field).getByRole("status");
+      const ask = within(group).getByRole("radio", { name: "Ask permissions" });
+      await waitFor(() => expect(ask).toBeEnabled());
+      let release!: () => void;
+      state.nextAccessWrite = new Promise<void>((resolve) => { release = resolve; });
+      ask.focus();
+      fireEvent.click(ask);
+      await waitFor(() => expect(status).toHaveTextContent("Saving access profile"));
+      expect(group).toHaveAttribute("aria-busy", "true");
+      expect(status.closest('[aria-busy="true"]')).toBeNull();
+      expect(ask).toHaveFocus();
+      expect(fireEvent.keyDown(ask, { key: "Tab" })).toBe(true);
+
+      fireEvent.click(other);
+      expect(status).toBeEmptyDOMElement();
+      expect(group).not.toHaveAttribute("aria-busy");
+      expect(ask).toHaveAttribute("aria-disabled", "true");
+      if (!settleAway) fireEvent.click(own);
+      await act(async () => release());
+      expect(group).not.toHaveAttribute("aria-busy");
+      expect(ask).not.toHaveAttribute("aria-disabled");
+      if (settleAway) {
+        expect(status).toBeEmptyDOMElement();
+        fireEvent.click(own);
+      }
+      await waitFor(() => expect(status).toHaveTextContent("Access profile saved."));
+      expect(within(field).getByRole("status")).toBe(status);
+      expect(within(field).queryByRole("alert")).toBeNull();
+      expect(ask).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(other);
+      fireEvent.click(own);
+      expect(status).toBeEmptyDOMElement();
+      expect(mockInvoke.mock.calls.filter(([command, args]) =>
+        (command === "set_setting" || command === "save_scoped_setting") &&
+        (args as { key?: string }).key === "agent.access_profile"
+      )).toHaveLength(1);
+    }
+  );
+
+  it.each(["Personal", "Project (.nexora)"])(
+    "cancelled Full access confirmation in %s writes and announces nothing",
+    async (ownScope) => {
+      renderSettings({ workspaceRoot: "/tmp/workspace" });
+      fireEvent.click(railButton("Agent & budgets"));
+      const scopes = screen.getByRole("radiogroup", { name: "Save to" });
+      const own = within(scopes).getByRole("radio", { name: ownScope });
+      await waitFor(() => expect(own).toBeEnabled());
+      fireEvent.click(own);
+      const group = screen.getByRole("radiogroup", { name: "Access profile" });
+      const full = within(group).getByRole("radio", { name: "Full access" });
+      await waitFor(() => expect(full).toBeEnabled());
+      full.focus();
+      fireEvent.click(full);
+      const dialog = screen.getByRole("dialog", { name: "Enable Full access?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
+      expect(full).toHaveFocus();
+      expect(group).not.toHaveAttribute("aria-busy");
+      expect(within(group.closest(".nex-settings-field") as HTMLElement).getByRole("status"))
+        .toBeEmptyDOMElement();
+      expect(mockInvoke.mock.calls.filter(([command, args]) =>
+        (command === "set_setting" || command === "save_scoped_setting") &&
+        String((args as { key?: string }).key).startsWith("agent.access_profile")
+      )).toHaveLength(0);
+    }
+  );
+
+  it.each(["Personal", "Project (.nexora)"])(
+    "announces a refused Full access save inside the %s dialog and supports explicit recovery",
+    async (ownScope) => {
+      renderSettings({ workspaceRoot: "/tmp/workspace" });
+      fireEvent.click(railButton("Agent & budgets"));
+      const scopes = screen.getByRole("radiogroup", { name: "Save to" });
+      const own = within(scopes).getByRole("radio", { name: ownScope });
+      await waitFor(() => expect(own).toBeEnabled());
+      fireEvent.click(own);
+      const group = screen.getByRole("radiogroup", { name: "Access profile" });
+      const field = group.closest(".nex-settings-field") as HTMLElement;
+      const full = within(group).getByRole("radio", { name: "Full access" });
+      await waitFor(() => expect(full).toBeEnabled());
+      full.focus();
+      fireEvent.click(full);
+      const dialog = screen.getByRole("dialog", { name: "Enable Full access?" });
+      const confirm = within(dialog).getByRole("button", { name: "Enable Full Access" });
+
+      let deny!: (error: Error) => void;
+      state.nextAccessWrite = new Promise<void>((_, reject) => { deny = reject; });
+      fireEvent.click(confirm);
+      await waitFor(() => expect(confirm).toHaveAttribute("aria-busy", "true"));
+      await act(async () => deny(new Error("Full access denied by fixture")));
+      const error = await within(dialog).findByRole("alert");
+      expect(error).not.toBeEmptyDOMElement();
+      expect(within(field).queryByRole("alert")).toBeNull();
+      expect(confirm).toBeEnabled();
+
+      if (ownScope === "Personal") {
+        let release!: () => void;
+        state.nextAccessWrite = new Promise<void>((resolve) => { release = resolve; });
+        fireEvent.click(confirm);
+        await waitFor(() => expect(confirm).toHaveAttribute("aria-busy", "true"));
+        expect(within(dialog).queryByRole("alert")).toBeNull();
+        await act(async () => release());
+        await waitFor(() => expect(dialog).not.toBeInTheDocument());
+        expect(within(field).getByRole("status")).toHaveTextContent("Access profile saved.");
+        expect(full).toHaveAttribute("aria-checked", "true");
+      } else {
+        fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(dialog).not.toBeInTheDocument());
+        expect(within(field).queryByRole("alert")).toBeNull();
+        expect(within(field).getByRole("status")).toBeEmptyDOMElement();
+        expect(full).toHaveAttribute("aria-checked", "false");
+        fireEvent.click(full);
+        const reopened = screen.getByRole("dialog", { name: "Enable Full access?" });
+        expect(within(reopened).queryByRole("alert")).toBeNull();
+        fireEvent.click(within(reopened).getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(reopened).not.toBeInTheDocument());
+        expect(within(field).queryByRole("alert")).toBeNull();
+      }
+      expect(full).toHaveFocus();
+    }
+  );
+
   it("saves and clears manual model capability overrides in active scope", async () => {
     state.configured = [{ id: 1, name: "openai", display_name: "OpenAI" }];
     state.credentialed = new Set(["openai"]);
