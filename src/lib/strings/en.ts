@@ -128,6 +128,7 @@ export const en = {
   "dock.projectsGroup": "Projects",
   "dock.conversationsGroup": "Conversations",
   "dock.projectsPartial": "The projects list is incomplete.",
+  "dock.projectsUnavailable": "The projects list couldn't be loaded.",
   "dock.projectsEmpty": "No projects added",
   "dock.addProject": "Add project",
   "dock.projectNewChat": "New conversation in {name}",

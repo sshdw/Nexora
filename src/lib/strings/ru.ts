@@ -129,6 +129,7 @@ export const ru: Record<StringKey, string> = {
   "dock.projectsGroup": "Проекты",
   "dock.conversationsGroup": "Разговоры",
   "dock.projectsPartial": "Список проектов загружен не полностью.",
+  "dock.projectsUnavailable": "Не удалось загрузить список проектов.",
   "dock.projectsEmpty": "Пока нет проектов",
   "dock.addProject": "Добавить проект",
   "dock.projectNewChat": "Новый разговор в «{name}»",

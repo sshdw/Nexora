@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { formatRelativeTime } from "../lib/format";
 import type { Conversation } from "../lib/tauri";
+import type { ProjectRegistryStatus } from "../lib/useWorkspace";
 import type { SessionLiveStatus } from "../lib/useLiveSessionStatuses";
 import { useStrings } from "../lib/useLocale";
 import ConfirmDialog from "./ConfirmDialog";
@@ -102,9 +103,8 @@ export interface SessionsPanelProps {
   activeId: number | null;
   /** Registered workspace roots (`roots_list`). */
   workspaceRoots?: readonly string[];
-  projectsLoading?: boolean;
-  /** Partial registry data is visible, but cannot be used for registry writes. */
-  projectsPartial?: boolean;
+  /** Status of the authoritative read; only a complete read enables writes. */
+  projectsStatus: ProjectRegistryStatus;
   onRetryProjects?: () => void;
   /** Currently active global workspace root (`get_workspace_root`). */
   activeWorkspaceRoot?: string | null;
@@ -143,8 +143,7 @@ export default function SessionsPanel({
   loading,
   activeId,
   workspaceRoots = [],
-  projectsLoading = false,
-  projectsPartial = false,
+  projectsStatus,
   onRetryProjects,
   activeWorkspaceRoot = null,
   liveStatuses,
@@ -161,6 +160,10 @@ export default function SessionsPanel({
   onRemoveProject,
 }: SessionsPanelProps) {
   const { t, locale } = useStrings();
+  const projectsLoading = projectsStatus === "loading";
+  const projectsPartial = projectsStatus === "partial";
+  const projectsUnavailable = projectsStatus === "unavailable";
+  const projectWritesEnabled = projectsStatus === "complete";
   const [query, setQuery] = useState("");
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() =>
@@ -201,7 +204,7 @@ export default function SessionsPanel({
 
   useEffect(() => {
     if (openMenuPath === null) return;
-    if (projectsPartial) {
+    if (!projectWritesEnabled) {
       setOpenMenuPath(null);
       return;
     }
@@ -215,7 +218,7 @@ export default function SessionsPanel({
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [openMenuPath, projectsPartial]);
+  }, [openMenuPath, projectWritesEnabled]);
 
   const filtered = useMemo(() => {
     const needle = trimmedQuery.toLowerCase();
@@ -312,7 +315,7 @@ export default function SessionsPanel({
   const hasAnyContent =
     projectGroups.length > 0 || unboundActive.length > 0 || archived.length > 0;
   const showProjectsSection =
-    projectGroups.length > 0 || projectsPartial || onRetryProjects !== undefined ||
+    projectGroups.length > 0 || projectsPartial || projectsUnavailable ||
     (!isFiltering && onAddProject !== undefined);
 
   const toggleProjectCollapsed = (path: string) => {
@@ -519,7 +522,7 @@ export default function SessionsPanel({
     const remaining = group.conversations.length - visibleConversations.length;
     // All registry writes (including choosing an active root) can replace
     // the registry. Don't offer them when only part of it was readable.
-    const hasMenuActions = !projectsPartial && (
+    const hasMenuActions = projectWritesEnabled && (
       (onSelectProject !== undefined && !group.isActive) ||
       (onRemoveProject !== undefined && group.registered)
     );
@@ -725,7 +728,7 @@ export default function SessionsPanel({
                       tooltipSide="top"
                       tooltipAlign="end"
                       label={t("dock.addProject")}
-                      disabled={busy || projectsPartial}
+                      disabled={busy || !projectWritesEnabled}
                       onClick={async (event) => {
                         const origin = event.currentTarget;
                         const roots = await onAddProject();
@@ -741,12 +744,14 @@ export default function SessionsPanel({
               </div>
               {projectsLoading ? (
                 <p className="nex-dock-panel-note" role="status">{t("common.loading")}</p>
-              ) : onRetryProjects ? (
+              ) : projectsPartial || projectsUnavailable ? (
                 <div className="nex-dock-panel-note" role="status">
-                  {t(projectsPartial ? "dock.projectsPartial" : "common.workspaceUnreachable")}{" "}
-                  <button type="button" className="nex-project-show-more" onClick={onRetryProjects}>
-                    {t("common.retry")}
-                  </button>
+                  {t(projectsPartial ? "dock.projectsPartial" : "dock.projectsUnavailable")}{" "}
+                  {onRetryProjects && (
+                    <button type="button" className="nex-project-show-more" onClick={onRetryProjects}>
+                      {t("common.retry")}
+                    </button>
+                  )}
                 </div>
               ) : projectGroups.length === 0 && !isFiltering ? (
                 <p className="nex-dock-panel-note">{t("dock.projectsEmpty")}</p>
@@ -768,7 +773,7 @@ export default function SessionsPanel({
             </>
           )}
 
-          {!hasAnyContent && !projectsLoading && !onRetryProjects && (
+          {!hasAnyContent && !projectsLoading && !projectsPartial && !projectsUnavailable && (
             <p className="nex-dock-panel-note">
               {conversations.length === 0
                 ? t("dock.sessionsEmpty")

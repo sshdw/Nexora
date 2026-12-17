@@ -286,6 +286,7 @@ describe("useConversations — live title updates", () => {
           </div>
           <div data-testid="sidebar-shell">
             <SessionsPanel
+              projectsStatus="complete"
               conversations={store.conversations}
               loading={store.loading}
               activeId={2}

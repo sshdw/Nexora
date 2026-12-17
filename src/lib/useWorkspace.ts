@@ -10,7 +10,7 @@
 //! (`roots_remove`) unregisters only — directories are never deleted. The
 //! backend owns validation; this hook preserves order.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import {
@@ -65,55 +65,65 @@ function toCommandError(error: unknown): CommandError {
   };
 }
 
+export type ProjectRegistryStatus = "loading" | "partial" | "unavailable" | "complete";
+
 export function useWorkspace(): WorkspaceStore & {
   projectRoots: string[];
-  projectRegistryIncomplete: boolean;
+  projectRegistryStatus: ProjectRegistryStatus;
+  projectActions: {
+    addFolder: () => Promise<string[] | null>;
+    select: (path: string) => Promise<string | null>;
+    remove: (path: string) => Promise<string[] | null>;
+  };
 } {
   const [root, setRoot] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
   const [implicitRoot, setImplicitRoot] = useState<string | null>(null);
   const [roots, setRoots] = useState<string[]>([]);
-  const [projectRegistryIncomplete, setProjectRegistryIncomplete] = useState(false);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [projectRead, setProjectRead] = useState<{ status: ProjectRegistryStatus; request: number }>({
+    status: "loading", request: 0,
+  });
+  const latestRead = useRef(0);
+  const verifiedRead = useRef<number | null>(null);
+  const loading = projectRead.status === "loading";
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<CommandError | null>(null);
 
-  const applyRegistry = useCallback(async (): Promise<string[]> => {
+  const applyRegistry = useCallback(async (): Promise<string[] | null | undefined> => {
+    const request = ++latestRead.current;
+    verifiedRead.current = null;
+    setProjectRead({ status: "loading", request });
+    setError(null);
     try {
       // Recent-folder history is optional; only roots_list tells us which
-      // workspace is active and whether it is the built-in fallback.
+      // workspace is active and whether its project list is complete.
       const [recents, registry] = await Promise.all([
         listWorkspaceRecent().catch(() => null),
         rootsList(),
       ]);
+      if (request !== latestRead.current) return undefined;
       setRoot(registry.active);
       setConfigured(registry.configured === true);
       if (recents !== null) setRecent(recents);
-      const incomplete = registry.registry_complete !== true;
-      setProjectRegistryIncomplete(incomplete);
-      setImplicitRoot(!incomplete && registry.active_is_implicit === true ? registry.active : null);
+      const complete = registry.registry_complete === true;
+      verifiedRead.current = complete ? request : null;
+      setProjectRead({ status: complete ? "complete" : "partial", request });
+      setImplicitRoot(complete && registry.active_is_implicit === true ? registry.active : null);
       setRoots(registry.roots);
       return registry.roots;
     } catch (error) {
-      setRoot(null);
-      setConfigured(false);
-      setImplicitRoot(null);
-      setRoots([]);
-      throw error;
+      if (request !== latestRead.current) return undefined;
+      // Keep the last projection visible. Failed refreshes never grant
+      // permission to rewrite it or pretend that it is current.
+      setProjectRead({ status: "unavailable", request });
+      setError(toCommandError(error));
+      return null;
     }
   }, []);
 
   const reload = useCallback(async (): Promise<void> => {
-    setLoading(true);
-    setError(null);
-    try {
-      await applyRegistry();
-    } catch (error) {
-      setError(toCommandError(error));
-    } finally {
-      setLoading(false);
-    }
+    await applyRegistry();
   }, [applyRegistry]);
 
   const persist = useCallback(async (path: string): Promise<string | null> => {
@@ -122,8 +132,8 @@ export function useWorkspace(): WorkspaceStore & {
     try {
       // The legacy setter also validates and registers the active root.
       const canonical = await setWorkspaceRoot(path);
-      await applyRegistry();
-      return canonical;
+      // A superseded read is not a failed setter.
+      return (await applyRegistry()) === null ? null : canonical;
     } catch (error) {
       setError(toCommandError(error));
       return null;
@@ -149,7 +159,7 @@ export function useWorkspace(): WorkspaceStore & {
       setError(null);
       try {
         await rootsAdd(path);
-        return await applyRegistry();
+        return (await applyRegistry()) ?? null;
       } catch (e) {
         setError(toCommandError(e));
         return null;
@@ -166,7 +176,7 @@ export function useWorkspace(): WorkspaceStore & {
       setError(null);
       try {
         await rootsRemove(path);
-        return await applyRegistry();
+        return (await applyRegistry()) ?? null;
       } catch (e) {
         setError(toCommandError(e));
         return null;
@@ -177,15 +187,32 @@ export function useWorkspace(): WorkspaceStore & {
     [applyRegistry]
   );
 
-  const addRootFolder = useCallback(async (): Promise<string[] | null> => {
+  const addRootFolder = useCallback(async (stillVerified?: () => boolean): Promise<string[] | null> => {
+    if (stillVerified && !stillVerified()) return null;
     const selected = await open({ directory: true, multiple: false });
-    if (typeof selected !== "string" || !selected) return null;
+    if (typeof selected !== "string" || !selected || (stillVerified && !stillVerified())) return null;
     return addRoot(selected);
   }, [addRoot]);
 
   useEffect(() => {
     void reload();
+    return () => {
+      latestRead.current += 1;
+      verifiedRead.current = null;
+    };
   }, [reload]);
+
+  // Bind sidebar mutations to exactly the complete read that exposed them.
+  // The check is synchronous, including after a deferred native picker.
+  const projectActions = useMemo(() => {
+    const stillVerified = () => projectRead.status === "complete" &&
+      verifiedRead.current === projectRead.request;
+    return {
+      addFolder: () => addRootFolder(stillVerified),
+      select: (path: string) => stillVerified() ? selectRecent(path) : Promise.resolve(null),
+      remove: (path: string) => stillVerified() ? removeRoot(path) : Promise.resolve(null),
+    };
+  }, [projectRead, addRootFolder, selectRecent, removeRoot]);
 
   // Only Projects omits the injected execution root. Keep the picker and
   // execution state unchanged, including registered roots with the same name.
@@ -204,7 +231,8 @@ export function useWorkspace(): WorkspaceStore & {
       recent,
       roots,
       projectRoots,
-      projectRegistryIncomplete,
+      projectRegistryStatus: projectRead.status,
+      projectActions,
       loading,
       saving,
       error,
@@ -221,7 +249,8 @@ export function useWorkspace(): WorkspaceStore & {
       recent,
       roots,
       projectRoots,
-      projectRegistryIncomplete,
+      projectRead.status,
+      projectActions,
       loading,
       saving,
       error,

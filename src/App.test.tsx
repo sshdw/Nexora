@@ -58,6 +58,7 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
     pendingTurn: null as Promise<void> | null,
     pendingCompatStatus: null as Promise<CompatStatus> | null,
     workspaceConfigured: false,
+    workspaceRegistryRead: null as null | (() => Promise<unknown>),
     workspaceRegistry: null as null | {
       active: string; configured: boolean; active_is_implicit: boolean;
       registry_complete: boolean; roots: string[];
@@ -322,7 +323,7 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
         case "get_workspace_root":
           return "D:\\projects\\nx";
         case "roots_list":
-          return state.workspaceRegistry ?? {
+          return state.workspaceRegistryRead ? state.workspaceRegistryRead() : state.workspaceRegistry ?? {
             active: "D:\\projects\\nx",
             configured: state.workspaceConfigured,
             active_is_implicit: !state.workspaceConfigured,
@@ -369,6 +370,7 @@ beforeEach(() => {
   state.pendingCompatStatus = null;
   state.workspaceConfigured = false;
   state.workspaceRegistry = null;
+  state.workspaceRegistryRead = null;
   state.pendingRevert = null;
   state.promptSkills = [];
   state.undoFixture = false;
@@ -606,6 +608,53 @@ describe("App — buildConnectionGroups & mergeConnectionModels", () => {
       },
     ]);
   });
+});
+
+it("locks project registry writes until the current full read succeeds", async () => {
+  const path = "/user/Retained";
+  const active = "/app-data/agent_workspace";
+  state.extraConversations.push({ id: 91, title: "Retained during failure", status: "active",
+    created_at: 1_700_000_000, updated_at: 1_700_000_000, workspace_root: path });
+  let reject!: (error: unknown) => void;
+  state.workspaceRegistryRead = () => new Promise((_resolve, fail) => { reject = fail; });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sessions" }));
+  const status = () => screen.getByRole("status", { name: "" });
+  const add = () => screen.getByRole("button", { name: "Add project" });
+  const assertReadOnly = () => {
+    expect(screen.getByText("Retained during failure")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New conversation in Retained" })).toBeInTheDocument();
+    expect(add()).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Actions for Retained" })).toBeNull();
+  };
+  await screen.findByText("Retained during failure");
+  expect(status()).toHaveTextContent(/loading/i);
+  assertReadOnly();
+  await act(async () => { reject({ kind: "io", message: "Registry unavailable" }); });
+  expect(status()).toHaveTextContent("The projects list couldn't be loaded.");
+  assertReadOnly();
+
+  const partial = { active, configured: false, registry_complete: false, active_is_implicit: false,
+    roots: [active, path] };
+  state.workspaceRegistryRead = async () => partial;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("The projects list is incomplete.");
+  assertReadOnly();
+
+  // A rejected retry must replace the partial status, not offer stale authority.
+  state.workspaceRegistryRead = async () => { throw { kind: "io", message: "Registry unavailable" }; };
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("The projects list couldn't be loaded.");
+  assertReadOnly();
+
+  state.workspaceRegistryRead = async () => ({ ...partial, registry_complete: true, active_is_implicit: true });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(add()).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Actions for Retained" }));
+  expect(screen.getByRole("menuitem", { name: "Set as active workspace" })).toBeInTheDocument();
+  expect(screen.getByRole("menuitem", { name: "Remove project" })).toBeInTheDocument();
+  expect(mockInvoke.mock.calls.filter(([command]) =>
+    ["roots_add", "roots_remove", "set_workspace_root"].includes(command))).toHaveLength(0);
 });
 
 it("keeps partial project history read-only and retries the authoritative registry", async () => {

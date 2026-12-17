@@ -49,6 +49,7 @@ function renderPanel(overrides: Partial<SessionsPanelProps> = {}) {
       conversation({ id: 3, title: "Old alpha notes", status: "archived" }),
     ],
     loading: false,
+    projectsStatus: "complete",
     activeId: null,
     onOpen: vi.fn(),
     onExport: vi.fn(),
@@ -967,12 +968,12 @@ describe("sessions panel — Stage 14 PR 3 Projects grouping (#35)", () => {
       onDelete: vi.fn(), onAddProject: vi.fn(), workspaceRoots: [],
     };
     const state = (extra: Partial<SessionsPanelProps>) => (
-      <LocaleProvider><SessionsPanel {...props} {...extra} /></LocaleProvider>
+      <LocaleProvider><SessionsPanel {...props} projectsStatus="complete" {...extra} /></LocaleProvider>
     );
-    const view = render(state({ projectsLoading: true }));
+    const view = render(state({ projectsStatus: "loading" }));
     expect(screen.getByRole("status")).toHaveTextContent(/loading/i);
     expect(screen.queryByText("No projects added")).toBeNull();
-    view.rerender(state({ onRetryProjects: retry }));
+    view.rerender(state({ projectsStatus: "unavailable", onRetryProjects: retry }));
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(retry).toHaveBeenCalledOnce();
     expect(screen.getByRole("button", { name: /Alpha thread/ })).toBeInTheDocument();
@@ -990,7 +991,7 @@ describe("sessions panel — Stage 14 PR 3 Projects grouping (#35)", () => {
       onAddProject: vi.fn(async () => [path]), onRemoveProject: vi.fn(async () => []),
     };
     const state = (roots: string[]) => (
-      <LocaleProvider><SessionsPanel {...props} workspaceRoots={roots} /></LocaleProvider>
+      <LocaleProvider><SessionsPanel {...props} projectsStatus="complete" workspaceRoots={roots} /></LocaleProvider>
     );
     const view = render(state([]));
     const add = screen.getByRole("button", { name: "Add project" });

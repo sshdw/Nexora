@@ -2,20 +2,26 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useWorkspace } from "./useWorkspace";
 
-const { recents, registry, changeRoot } = vi.hoisted(() => ({
+const { recents, registry, changeRoot, addRoot, removeRoot, picker } = vi.hoisted(() => ({
   recents: vi.fn(), registry: vi.fn(), changeRoot: vi.fn(),
+  addRoot: vi.fn(), removeRoot: vi.fn(), picker: vi.fn(),
 }));
 vi.mock("./tauri", () => ({
   listWorkspaceRecent: recents,
   rootsList: registry,
   setWorkspaceRoot: changeRoot,
+  rootsAdd: addRoot,
+  rootsRemove: removeRoot,
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: picker }));
 
 beforeEach(() => {
   recents.mockReset();
   registry.mockReset();
   changeRoot.mockReset();
+  addRoot.mockReset();
+  removeRoot.mockReset();
+  picker.mockReset();
 });
 
 it("keeps the authoritative workspace and applies a new root when recent history fails", async () => {
@@ -75,8 +81,69 @@ it("preserves the execution root, MRU and uncertain projection until a complete 
   const { result } = renderHook(useWorkspace);
   await waitFor(() => expect(result.current.loading).toBe(false));
   expect(result.current).toMatchObject({ root: active, recent: recency,
-    roots: [active, known], projectRoots: [active, known], projectRegistryIncomplete: true, error: null });
+    roots: [active, known], projectRoots: [active, known], projectRegistryStatus: "partial", error: null });
   await act(async () => result.current.reload());
   expect(result.current).toMatchObject({ root: active, recent: recency,
-    roots: [active, known], projectRoots: [known], projectRegistryIncomplete: false, error: null });
+    roots: [active, known], projectRoots: [known], projectRegistryStatus: "complete", error: null });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+const complete = {
+  active: "/workspace", configured: true, registry_complete: true,
+  active_is_implicit: false, roots: ["/workspace"],
+};
+
+it("ignores a complete reply superseded by a rejected refresh and expires old project actions", async () => {
+  const stale = deferred<typeof complete>();
+  const newest = deferred<typeof complete>();
+  recents.mockResolvedValue([]);
+  registry.mockResolvedValueOnce(complete).mockReturnValueOnce(stale.promise)
+    .mockReturnValueOnce(newest.promise).mockResolvedValueOnce(complete);
+  const { result, unmount } = renderHook(useWorkspace);
+  await waitFor(() => expect(result.current.projectRegistryStatus).toBe("complete"));
+  const oldActions = result.current.projectActions;
+  let previousRead!: Promise<void>;
+  let currentRead!: Promise<void>;
+  await act(async () => {
+    previousRead = result.current.reload();
+    currentRead = result.current.reload();
+    expect(await oldActions.select("/from-history")).toBeNull();
+  });
+  expect(result.current).toMatchObject({ projectRegistryStatus: "loading", root: "/workspace" });
+  await act(async () => { newest.reject({ kind: "io", message: "Registry unavailable" }); await currentRead; });
+  await act(async () => { stale.resolve({ ...complete, active: "/stale", roots: ["/stale"] }); await previousRead; });
+  expect(result.current).toMatchObject({ projectRegistryStatus: "unavailable", root: "/workspace",
+    projectRoots: ["/workspace"], error: { kind: "io" } });
+  expect(await result.current.projectActions.remove("/workspace")).toBeNull();
+  await act(async () => result.current.reload());
+  expect(result.current.projectRegistryStatus).toBe("complete");
+  expect(await oldActions.select("/from-history")).toBeNull();
+  const newActions = result.current.projectActions;
+  unmount();
+  expect(await newActions.addFolder()).toBeNull();
+  expect(changeRoot).not.toHaveBeenCalled();
+  expect(removeRoot).not.toHaveBeenCalled();
+  expect(picker).not.toHaveBeenCalled();
+});
+
+it("does not apply a folder selected against a prior complete snapshot", async () => {
+  recents.mockResolvedValue([]);
+  registry.mockResolvedValue(complete);
+  const chosen = deferred<string>();
+  picker.mockReturnValueOnce(chosen.promise);
+  const { result } = renderHook(useWorkspace);
+  await waitFor(() => expect(result.current.projectRegistryStatus).toBe("complete"));
+  const adding = result.current.projectActions.addFolder();
+  expect(picker).toHaveBeenCalledTimes(1);
+  await act(async () => result.current.reload());
+  expect(result.current.projectRegistryStatus).toBe("complete");
+  chosen.resolve("/new-project");
+  expect(await adding).toBeNull();
+  expect(addRoot).not.toHaveBeenCalled();
 });
