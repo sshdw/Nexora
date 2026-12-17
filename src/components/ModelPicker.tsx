@@ -3,7 +3,8 @@
 //! Behaviour:
 //!   - clean provider-grouped model list only (Effort slider & step buttons
 //!     removed per Stage 13 #31);
-//!   - the search field filters model ids (and connection names) case-insensitively;
+//!   - search matches labels, model ids and connection names, retaining a
+//!     surviving active identity;
 //!   - ArrowUp/Down/Home/End move the active option (the input keeps
 //!     focus and `aria-activedescendant` names the row);
 //!   - Enter picks the active row, Escape closes;
@@ -73,6 +74,18 @@ interface PickerEntry {
   connectionName: string | null;
 }
 
+function filterEntries(entries: PickerEntry[], query: string): PickerEntry[] {
+  const needle = query.trim().toLowerCase();
+  return needle
+    ? entries.filter(
+        (entry) =>
+          entry.label.toLowerCase().includes(needle) ||
+          entry.model.toLowerCase().includes(needle) ||
+          entry.connectionName?.toLowerCase().includes(needle)
+      )
+    : entries;
+}
+
 export default function ModelPicker({
   selectedModel,
   models,
@@ -114,7 +127,7 @@ export default function ModelPicker({
       return out;
     }
     return models.map((model) => ({
-      key: model,
+      key: JSON.stringify([selectedConnectionId, model]),
       model,
       label: modelLabels?.[model] ?? model,
       connectionId: selectedConnectionId,
@@ -140,25 +153,34 @@ export default function ModelPicker({
       (group) => group.connectionId === selectedConnectionId
     )?.connectionName ?? selectedConnectionId;
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (needle === "") return entries;
-    return entries.filter(
-      (entry) =>
-        entry.label.toLowerCase().includes(needle) ||
-        entry.model.toLowerCase().includes(needle) ||
-        (entry.connectionName !== null &&
-          entry.connectionName.toLowerCase().includes(needle))
-    );
-  }, [entries, query]);
+  const filtered = useMemo(
+    () => filterEntries(entries, query),
+    [entries, query]
+  );
 
-  const active =
-    cursor === null
-      ? Math.max(
-          0,
-          filtered.findIndex((entry) => entry === selection)
-        )
-      : filtered.findIndex((entry) => entry.key === cursor);
+  const canPick = (entry: PickerEntry) =>
+    !groupedMode ||
+    entry.connectionId === selectedConnectionId ||
+    (Boolean(entry.connectionId) && onSelectConnectionModel !== undefined);
+  const active = filtered.findIndex(
+    (entry) => entry.key === cursor && canPick(entry)
+  );
+  const defaultCursor = (rows: PickerEntry[]) =>
+    rows.find((entry) => entry === selection && canPick(entry))?.key ??
+    rows.find(canPick)?.key ??
+    null;
+
+  // Search can choose a new active descendant when the current one is
+  // filtered out. Catalog updates do not do that: Enter must not commit
+  // a different route just because a late response removed the active row.
+  const changeQuery = (next: string) => {
+    const results = filterEntries(entries, next);
+    if (!results.some((entry) => entry.key === cursor && canPick(entry))) {
+      setCursor(defaultCursor(results));
+    }
+    setQuery(next);
+  };
+
   const activeId = filtered[active] ? optionId(active) : undefined;
   useEffect(() => {
     if (open && activeId)
@@ -181,63 +203,56 @@ export default function ModelPicker({
     if (next) layout.measure();
     setOpen(next);
     if (!next) setQuery("");
-    setCursor(null);
+    setCursor(next ? defaultCursor(entries) : null);
   };
 
   const pick = (entry: PickerEntry) => {
+    if (!canPick(entry)) return;
     if (entry.connectionId && onSelectConnectionModel) {
       onSelectConnectionModel(entry.connectionId, entry.model);
-    } else if (!groupedMode || entry.connectionId === selectedConnectionId) {
-      onSelectModel(entry.model);
     } else {
-      return;
+      onSelectModel(entry.model);
     }
-    setOpen(false);
-    setQuery("");
+    handleOpenChange(false);
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
-    if (filtered.length === 0) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setOpen(false);
-        setQuery("");
-      }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      handleOpenChange(false);
       return;
     }
+    const selectable = filtered.filter(canPick);
+    if (selectable.length === 0) return;
+    const index = selectable.findIndex((entry) => entry.key === cursor);
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
-        setCursor(filtered[(active + 1) % filtered.length]!.key);
+        setCursor(selectable[(index + 1) % selectable.length]!.key);
         break;
       case "ArrowUp":
         event.preventDefault();
         setCursor(
-          filtered[
-            (Math.max(0, active) - 1 + filtered.length) % filtered.length
+          selectable[
+            (Math.max(0, index) - 1 + selectable.length) % selectable.length
           ]!.key
         );
         break;
       case "Home":
         event.preventDefault();
-        setCursor(filtered[0]!.key);
+        setCursor(selectable[0]!.key);
         break;
       case "End":
         event.preventDefault();
-        setCursor(filtered[filtered.length - 1]!.key);
+        setCursor(selectable[selectable.length - 1]!.key);
         break;
       case "Enter": {
         event.preventDefault();
-        const entry = filtered[active];
+        const entry = selectable[index];
         if (entry !== undefined) pick(entry);
         break;
       }
-      case "Escape":
-        event.preventDefault();
-        setOpen(false);
-        setQuery("");
-        break;
     }
   };
 
@@ -316,10 +331,7 @@ export default function ModelPicker({
               aria-label={t("conv.modelSearch")}
               aria-controls={filtered.length ? listId : undefined}
               aria-activedescendant={activeId}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setCursor(null);
-              }}
+              onChange={(event) => changeQuery(event.target.value)}
               onKeyDown={onKeyDown}
             />
           </div>
@@ -336,7 +348,22 @@ export default function ModelPicker({
         {noModels ? (
           <p className="nex-composer-model-empty">{t("conv.modelEmpty")}</p>
         ) : noMatch ? (
-          <p className="nex-composer-model-empty">{t("conv.modelNoMatch")}</p>
+          <div className="nex-composer-model-no-match">
+            <p role="status" className="nex-composer-model-empty">
+              {t("conv.modelNoMatch")}
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                changeQuery("");
+                inputRef.current?.focus();
+              }}
+            >
+              {t("conv.modelClearSearch")}
+            </Button>
+          </div>
         ) : (
           <ul
             id={listId}
@@ -397,10 +424,7 @@ export default function ModelPicker({
                   ]
                     .filter(Boolean)
                     .join(" · ");
-                  const disabled =
-                    groupedMode &&
-                    !onSelectConnectionModel &&
-                    entry.connectionId !== selectedConnectionId;
+                  const disabled = !canPick(entry);
                   return (
                     <div
                       key={entry.key}
@@ -413,7 +437,9 @@ export default function ModelPicker({
                       data-active={index === active ? "true" : undefined}
                       data-connection-id={entry.connectionId ?? undefined}
                       className="nex-composer-model-option"
-                      onMouseEnter={() => setCursor(entry.key)}
+                      onMouseEnter={
+                        disabled ? undefined : () => setCursor(entry.key)
+                      }
                       onClick={() => pick(entry)}
                     >
                       <div className="nex-composer-model-option-body">

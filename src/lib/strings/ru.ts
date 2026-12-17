@@ -314,6 +314,7 @@ export const ru: Record<StringKey, string> = {
   "conv.modelEmpty": "Модели не настроены",
   "conv.modelFallbackLimit": "{value} (резервное значение)",
   "conv.modelUnavailable": "Нет в текущем списке моделей: {model}",
+  "conv.modelClearSearch": "Очистить поиск",
   "conv.modelNoMatch": "Ни одна модель не подходит",
   "conv.modelSwitchFailed": "Не удалось сохранить выбор модели",
   "conv.modelOpenSettings": "Настройки провайдера",

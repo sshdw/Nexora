@@ -533,3 +533,114 @@ it("does not borrow label, capacity, or a flat dispatch across connection identi
   fireEvent.click(host);
   expect(onSelectModel).not.toHaveBeenCalled();
 });
+
+describe("search edits and catalog refresh use distinct focus rules", () => {
+  const currentSelection = {
+    selectedConnectionId: "direct",
+    selectedModel: "same/ultra",
+    connectionGroups: sharedGroups,
+  };
+
+  function activeOption() {
+    const id = search().getAttribute("aria-activedescendant");
+    return id ? document.getElementById(id) : null;
+  }
+
+  it("commits the surviving highlighted connection after typing a shared ID", () => {
+    const onSelectConnectionModel = vi.fn();
+    renderPicker({ ...currentSelection, onSelectConnectionModel });
+    openPicker();
+    fireEvent.keyDown(search(), { key: "End" });
+    expect(activeOption()).toHaveAttribute("data-connection-id", "host");
+
+    fireEvent.change(search(), { target: { value: "s" } });
+    expect(within(list()).getAllByRole("option")).toHaveLength(2);
+    expect(activeOption()).toHaveAttribute("data-connection-id", "host");
+    expect(activeOption()).toHaveAttribute("aria-selected", "false");
+    expect(onSelectConnectionModel).not.toHaveBeenCalled();
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(onSelectConnectionModel.mock.calls).toEqual([
+      ["host", "same/ultra"],
+    ]);
+  });
+
+  it("moves to the remaining selectable result after a deliberate filter, without committing", () => {
+    const onSelectConnectionModel = vi.fn();
+    renderPicker({ ...currentSelection, onSelectConnectionModel });
+    openPicker();
+    fireEvent.keyDown(search(), { key: "End" });
+    fireEvent.change(search(), { target: { value: "Direct" } });
+    expect(activeOption()).toHaveAttribute("data-connection-id", "direct");
+    expect(onSelectConnectionModel).not.toHaveBeenCalled();
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(onSelectConnectionModel.mock.calls).toEqual([
+      ["direct", "same/ultra"],
+    ]);
+  });
+
+  it("does not retarget a removed opening row to another connection after refresh", () => {
+    const onSelectConnectionModel = vi.fn();
+    const display = {
+      ...currentSelection,
+      models: [],
+      onSelectModel: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onSelectConnectionModel,
+    };
+    const { rerender } = renderPicker(display);
+    openPicker();
+    expect(activeOption()).toHaveAttribute("data-connection-id", "direct");
+    rerender(
+      <LocaleProvider>
+        <ModelPicker {...display} connectionGroups={[sharedGroups[1]!]} />
+      </LocaleProvider>
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("same/ultra");
+    expect(activeOption()).toBeNull();
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(onSelectConnectionModel).not.toHaveBeenCalled();
+    fireEvent.keyDown(search(), { key: "ArrowDown" });
+    expect(activeOption()).toHaveAttribute("data-connection-id", "host");
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(onSelectConnectionModel.mock.calls).toEqual([
+      ["host", "same/ultra"],
+    ]);
+  });
+
+  it("offers a button to clear zero results, restores search focus, and doesn't commit", () => {
+    const onSelectConnectionModel = vi.fn();
+    renderPicker({ ...currentSelection, onSelectConnectionModel });
+    openPicker();
+    fireEvent.change(search(), { target: { value: "excluded" } });
+    expect(activeOption()).toBeNull();
+    const clear = screen.getByRole("button", { name: "Clear search" });
+    clear.focus();
+    expect(clear).toHaveFocus();
+    fireEvent.click(clear);
+    expect(search()).toHaveFocus();
+    expect(search()).toHaveValue("");
+    expect(activeOption()).toHaveAttribute("data-connection-id", "direct");
+    expect(onSelectConnectionModel).not.toHaveBeenCalled();
+  });
+});
+
+it("does not move the active descendant to a disabled route after a filter edit", () => {
+  const onSelectModel = vi.fn();
+  renderPicker({
+    connectionGroups: sharedGroups,
+    selectedModel: "same/ultra",
+    selectedConnectionId: "direct",
+    onSelectModel,
+  });
+  openPicker();
+
+  fireEvent.change(search(), { target: { value: "Hosted" } });
+  expect(within(list()).getByRole("option")).toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  expect(search()).not.toHaveAttribute("aria-activedescendant");
+  fireEvent.keyDown(search(), { key: "ArrowDown" });
+  fireEvent.keyDown(search(), { key: "Enter" });
+  expect(onSelectModel).not.toHaveBeenCalled();
+});

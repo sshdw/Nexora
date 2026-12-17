@@ -336,6 +336,7 @@ export const en = {
   "conv.modelEmpty": "No models configured",
   "conv.modelFallbackLimit": "{value} (fallback)",
   "conv.modelUnavailable": "Not in the current model list: {model}",
+  "conv.modelClearSearch": "Clear search",
   "conv.modelNoMatch": "No models match your search",
   "conv.modelSwitchFailed": "Could not save the model choice",
   "conv.modelOpenSettings": "Provider settings",

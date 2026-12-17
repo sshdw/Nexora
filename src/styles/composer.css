@@ -1210,8 +1210,8 @@
 }
 
 /* `type="search"` is the right semantics, but the UA's own clear button is
-   a light platform glyph on the dark popover. The field is filtered by
-   typing and Escape closes the popover, so the control is not needed. */
+   a light platform glyph on the dark popover. Zero-match recovery has
+   an explicit localized control instead. */
 .nex-composer-model-search input::-webkit-search-cancel-button {
   -webkit-appearance: none;
   appearance: none;
@@ -1304,6 +1304,16 @@
   padding: 8px;
   font-size: var(--type-size-label-medium);
   color: var(--muted-foreground);
+}
+
+.nex-composer-model-no-match {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.nex-composer-model-no-match > button {
+  margin-inline: var(--space-xs);
 }
 
 .nex-composer-model-footer {
