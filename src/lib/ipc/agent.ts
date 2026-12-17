@@ -60,6 +60,8 @@ export interface AgentRun {
   error: string | null;
   spent_micro_usd: number | null;
   limit_micro_usd: number | null;
+  /** Bounded, display-only terminal subagent history. */
+  subagent_snapshots?: string | null;
   /** Whether this run executed as an agent-only read-only Plan run (`M09`). */
   is_plan?: boolean;
   /** Completed Plan markdown persisted in `run_plans` (`M09`). */
@@ -170,8 +172,11 @@ export interface SubagentSnapshot {
   max_turns: number;
   started_at: number;
   finished_at: number | null;
+  turn_generation?: number;
   result_summary: string | null;
+  result_summary_generation?: number;
   error: string | null;
+  error_code?: "cancelled" | "timed_out" | "failed" | "patch_conflict";
   patch_applied: boolean;
   patch_conflict: boolean;
   steps?: SubagentStepSnapshot[];
@@ -792,6 +797,7 @@ export interface DurableRunEvent {
   payload?: string | null;
   step: AgentStep | null;
   terminal: RunFinishedPayload | null;
+  subagent_snapshots?: string | null;
 }
 export interface DurableRunEventPage {
   events: DurableRunEvent[];

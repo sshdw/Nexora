@@ -258,6 +258,12 @@ pub(crate) enum AgentRunEvent {
         target: Option<String>,
         status: Option<String>,
         observation: Option<String>,
+        /// Set only by the model-turn producer, after display redaction.
+        #[serde(skip)]
+        verified_model_preview: bool,
+        /// Tool path certified by the dispatcher, never serialized to the live wire.
+        #[serde(skip)]
+        verified_history_path: Option<super::dispatch::VerifiedSubagentPath>,
     },
 }
 

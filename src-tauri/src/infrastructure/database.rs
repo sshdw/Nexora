@@ -60,6 +60,10 @@ mod tests {
             .expect("collect schema versions")
     }
 
+    fn current_schema_versions() -> Vec<i64> {
+        (1..=target_version()).collect()
+    }
+
     #[test]
     fn fresh_database_receives_the_complete_documented_schema() {
         let conn = in_memory_migrated();
@@ -158,20 +162,14 @@ mod tests {
             );
         }
 
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
     }
 
     #[test]
     fn migration_state_is_recorded_correctly() {
         let conn = in_memory_migrated();
 
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
 
         let applied_at: i64 = conn
             .query_row(
@@ -185,7 +183,11 @@ mod tests {
         let version_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
             .expect("count schema_version rows");
-        assert_eq!(version_count, 21, "one row per applied migration");
+        assert_eq!(
+            version_count,
+            target_version(),
+            "one row per applied migration"
+        );
     }
 
     #[test]
@@ -208,17 +210,11 @@ mod tests {
     #[test]
     fn re_running_migrations_is_a_no_op() {
         let mut conn = in_memory_migrated();
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
 
         migrate(&mut conn).expect("a second migration run must succeed");
 
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
         // The no-op run created or dropped nothing.
         assert!(schema_object_exists(&conn, "conversations", "table"));
         assert!(schema_object_exists(&conn, "conversations_fts", "table"));
@@ -408,10 +404,7 @@ mod tests {
             !schema_object_exists(&conn, "partial_table", "table"),
             "the valid part of the failed migration must roll back"
         );
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
     }
 
     #[test]
@@ -1021,10 +1014,7 @@ mod tests {
         // Migrate to v5 (and any later)
         migrate(&mut conn).expect("migrate to v5");
         // Schema version covers every known migration (v5 plus later ones)
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
         // Row preserved, new columns NULL for pre-v5 rows
         let (status, spent, limit): (String, Option<i64>, Option<i64>) = conn
             .query_row(
@@ -1114,10 +1104,7 @@ mod tests {
         )
         .expect("seed message");
         migrate(&mut conn).expect("migrate to v6");
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
         // Seeded row survives with a NULL workspace root.
         let root: Option<String> = conn
             .query_row(
@@ -1192,10 +1179,7 @@ mod tests {
         // Build a v6-only DB (mirrors the v5 test), then migrate to v7.
         let (mut conn, run_id) = v6_database_with_run_and_step();
         migrate(&mut conn).expect("migrate to v7");
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
         // Old rows intact with NULL provenance.
         let (kind, rule_id, group_key, decided_by): (
             String,
@@ -1441,10 +1425,7 @@ mod tests {
             migrate(&mut guard).expect("migrate to v13");
         }
         let conn = db.lock().expect("lock connection");
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
         let fk_on: i64 = conn
             .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
             .expect("fk pragma");
@@ -1629,7 +1610,7 @@ mod tests {
         );
         assert_eq!(rows(&conn, old_runs), runs_before);
         migrate(&mut conn).expect("v15 and later production migrations");
-        assert_eq!(schema_version_rows(&conn), (1..=21).collect::<Vec<_>>());
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
         assert_eq!(rows(&conn, old_runs), runs_before);
         assert_eq!(
             rows(&conn, "SELECT * FROM agent_steps ORDER BY id"),
@@ -1704,10 +1685,7 @@ mod tests {
             migrate(&mut guard).expect("migrate to v14");
         }
         let conn = db.lock().expect("lock connection");
-        assert_eq!(
-            schema_version_rows(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-        );
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
         // Pre-existing row survives with NULL usage (honest unknown).
         let (input, output): (Option<i64>, Option<i64>) = conn
             .query_row(
@@ -1769,8 +1747,8 @@ mod tests {
         .expect("insert pre-v21 conversation");
         let existing_id = conn.last_insert_rowid();
 
-        migrate(&mut conn).expect("migrate to v21");
-        assert_eq!(schema_version_rows(&conn), (1..=21).collect::<Vec<_>>());
+        migrate(&mut conn).expect("migrate through v21");
+        assert_eq!(schema_version_rows(&conn), current_schema_versions());
 
         let edited: i64 = conn
             .query_row(

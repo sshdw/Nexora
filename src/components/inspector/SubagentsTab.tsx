@@ -1,27 +1,22 @@
-//! Subagents master-detail tab inside RightOverviewPanel (Stage 13 UI-PR 5, `#25`).
-//!
-//! Master list groups active vs completed subagents spawned in the current
-//! conversation. Selecting a row (or deep-linking from `SubagentCard` in the
-//! thread) opens the detail view with `<- Back`, delegated prompt/brief from
-//! `spawn_subagent`, step list, changed files, status, and `Stop` action.
+//! Split Subagents Inspector: a persistent child rail beside its reader.
 
-import { useEffect, useMemo, useRef } from "react";
+import { Component, createRef, useEffect, useMemo, useRef, type ReactNode } from "react";
 
 import type { AgentRunView, SubagentView } from "../../lib/useAgentRun";
-import { tp } from "../../lib/strings";
+import { resolveSubagentPrompt } from "../../lib/subagentPrompt";
 import { useStrings } from "../../lib/useLocale";
-import { formatRunDuration } from "../runSteps/labels";
-import Button from "../Button";
-import { Spinner } from "../ui/spinner";
+import { formatRunDuration, hasToolVerb, toolVerb } from "../runSteps/labels";
 import {
-  ArrowLeftIcon,
-  CheckIcon,
-  ChevronRightIcon,
-  CloseIcon,
-  FileTextIcon,
-  RobotIcon,
-} from "../icons";
+  SubagentStatusGlyph,
+  subagentResultHeadingKey,
+  subagentStatusKey,
+} from "../runSteps/SubagentCard";
+import Button from "../Button";
+import MessageMarkdown from "../MessageMarkdown";
+import { RobotIcon } from "../icons";
 import PanelEmptyState from "./PanelEmptyState";
+
+export { resolveSubagentPrompt } from "../../lib/subagentPrompt";
 
 export interface SubagentSelection {
   runId: number;
@@ -40,470 +35,250 @@ export interface SubagentsTabProps {
 interface SubagentItem {
   run: AgentRunView;
   subagent: SubagentView;
-  indexInRun: number;
 }
 
-function subagentStatusKey(status: string):
-  | "agent.subagentStatusRunning"
-  | "agent.subagentStatusCompleted"
-  | "agent.subagentStatusFailed"
-  | "agent.subagentStatusCancelled"
-  | "agent.subagentStatusTimedOut" {
-  switch (status) {
-    case "running":
-      return "agent.subagentStatusRunning";
-    case "completed":
-      return "agent.subagentStatusCompleted";
-    case "cancelled":
-      return "agent.subagentStatusCancelled";
-    case "timed_out":
-      return "agent.subagentStatusTimedOut";
-    default:
-      return "agent.subagentStatusFailed";
-  }
+interface SubagentRailProps {
+  label: string;
+  order: string;
+  children: ReactNode;
 }
 
-interface ParsedSpawnArgs {
-  prompt: string | null;
-  title: string | null;
-}
+class SubagentRail extends Component<SubagentRailProps, object, string | null> {
+  private readonly rail = createRef<HTMLElement>();
 
-function parseSpawnArgs(raw: string | null): ParsedSpawnArgs {
-  if (!raw) return { prompt: null, title: null };
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const promptCandidate =
-      typeof parsed.prompt === "string" && parsed.prompt.trim().length > 0
-        ? parsed.prompt.trim()
-        : typeof parsed.task === "string" && parsed.task.trim().length > 0
-          ? parsed.task.trim()
-          : null;
-    const titleCandidate =
-      typeof parsed.title === "string" && parsed.title.trim().length > 0
-        ? parsed.title.trim()
-        : null;
-    return { prompt: promptCandidate, title: titleCandidate };
-  } catch {
-    return { prompt: null, title: null };
-  }
-}
-
-/** Resolve the parent's delegated prompt/brief from matching `spawn_subagent` steps. */
-export function resolveSubagentPrompt(
-  run: AgentRunView,
-  subagent: SubagentView,
-  indexInRun: number
-): string | null {
-  const spawnSteps = run.steps.filter(
-    (step) => step.kind === "tool_call" && step.tool_name === "spawn_subagent"
-  );
-  if (spawnSteps.length === 0) return null;
-
-  // 1. Exact id match in step observation (backend echoes subagent_id on spawn).
-  const byId = spawnSteps.find((step) =>
-    (step.observation ?? "").includes(subagent.subagent_id)
-  );
-  if (byId) {
-    const parsed = parseSpawnArgs(byId.arguments);
-    if (parsed.prompt) return parsed.prompt;
+  getSnapshotBeforeUpdate(previous: Readonly<SubagentRailProps>): string | null {
+    if (previous.order === this.props.order) return null;
+    // Snapshot actual focus before React moves any keyed sibling. A prior
+    // blur to a non-focusable surface leaves no focus ownership to restore.
+    const active = document.activeElement;
+    return active instanceof HTMLButtonElement && this.rail.current?.contains(active)
+      ? active.dataset.subagentRailKey ?? null
+      : null;
   }
 
-  // 2. Title match in arguments.
-  for (const step of spawnSteps) {
-    const parsed = parseSpawnArgs(step.arguments);
-    if (parsed.title && parsed.title === subagent.title && parsed.prompt) {
-      return parsed.prompt;
-    }
+  componentDidUpdate(...args: [Readonly<SubagentRailProps>, object, string | null]) {
+    const focusKey = args[2];
+    if (!focusKey || document.activeElement !== document.body) return;
+    const button = [...(this.rail.current?.querySelectorAll<HTMLButtonElement>("[data-subagent-rail-key]") ?? [])]
+      .find((control) => control.dataset.subagentRailKey === focusKey);
+    button?.focus({ preventScroll: true });
   }
 
-  // 3. Positional fallback matching spawn order.
-  const positional = spawnSteps[indexInRun];
-  if (positional) {
-    return parseSpawnArgs(positional.arguments).prompt;
+  render() {
+    return (
+      <aside ref={this.rail} className="nex-subagents-rail" aria-label={this.props.label}>
+        {this.props.children}
+      </aside>
+    );
   }
-  return null;
 }
 
 /** Collect distinct workspace paths written or edited by this subagent. */
 export function extractSubagentChangedFiles(subagent: SubagentView): string[] {
-  const seen = new Set<string>();
+  const found = new Set<string>();
   for (const step of subagent.steps) {
     if (
-      (step.tool_name === "write_file" || step.tool_name === "edit_file") &&
-      step.target &&
-      step.target.trim().length > 0
+      step.status === "succeeded" &&
+      (step.tool_name === "write_file" || step.tool_name === "edit_file")
     ) {
-      seen.add(step.target.trim());
+      const path = step.target;
+      // Never reinterpret an older absolute or ambiguous display target
+      // as a file relative to the active workspace.
+      if (
+        path && !path.includes("\\") && !path.includes(":") &&
+        path.split("/").every((part) => part && !part.endsWith(".") && !part.endsWith(" "))
+      ) found.add(path);
     }
   }
-  return [...seen];
-}
-
-function StatusGlyph({ status }: { status: string }) {
-  if (status === "running") {
-    return (
-      <span className="nex-subagents-status-icon" aria-hidden="true">
-        <Spinner className="nex-tab-status-spinner" />
-      </span>
-    );
-  }
-  if (status === "completed") {
-    return (
-      <span
-        className="nex-subagents-status-icon is-completed"
-        aria-hidden="true"
-      >
-        <CheckIcon size={16} />
-      </span>
-    );
-  }
-  return (
-    <span className="nex-subagents-status-icon is-failed" aria-hidden="true">
-      <CloseIcon size={16} />
-    </span>
-  );
+  return [...found];
 }
 
 export default function SubagentsTab({
-  runs,
-  selected,
-  onSelect,
-  onKillSubagent,
-  onLoadRunSteps,
-  onOpenFile,
+  runs, selected, onSelect, onKillSubagent, onLoadRunSteps, onOpenFile,
 }: SubagentsTabProps) {
-  const { locale, t } = useStrings();
+  const { t } = useStrings();
+  const items = useMemo(() => runs.flatMap((run) =>
+    (run.subagents ?? []).map((subagent) => ({ run, subagent }))
+  ).sort((a, b) => b.subagent.started_at - a.subagent.started_at), [runs]);
+  const item = items.find(({ run, subagent }) =>
+    run.run_id === selected?.runId && subagent.subagent_id === selected?.subagentId);
+  const runId = item?.run.run_id ?? null;
+  const conversationId = item?.run.conversation_id ?? null;
+  const needSteps = Boolean(item && !item.run.steps_loaded && item.run.steps.length === 0);
+  const loadStepsRef = useRef(onLoadRunSteps);
+  loadStepsRef.current = onLoadRunSteps;
+  const requested = useRef(new Set<string>());
+  const canLoadSteps = Boolean(onLoadRunSteps);
 
-  const items = useMemo<SubagentItem[]>(() => {
-    const collected: SubagentItem[] = [];
-    for (const run of runs) {
-      const list = run.subagents ?? [];
-      list.forEach((subagent, indexInRun) => {
-        collected.push({ run, subagent, indexInRun });
-      });
-    }
-    return collected.sort(
-      (a, b) => b.subagent.started_at - a.subagent.started_at
-    );
-  }, [runs]);
-
-  const activeItems = useMemo(
-    () => items.filter((item) => item.subagent.status === "running"),
-    [items]
-  );
-  const completedItems = useMemo(
-    () => items.filter((item) => item.subagent.status !== "running"),
-    [items]
-  );
-
-  const selectedItem = useMemo(() => {
-    if (!selected) return null;
-    return (
-      items.find(
-        (item) =>
-          item.run.run_id === selected.runId &&
-          item.subagent.subagent_id === selected.subagentId
-      ) ?? null
-    );
-  }, [items, selected]);
-
-  const onLoadRunStepsRef = useRef(onLoadRunSteps);
-  onLoadRunStepsRef.current = onLoadRunSteps;
-  const requestedRunStepsRef = useRef<Set<number>>(new Set());
-
-  const selectedRunId = selectedItem?.run.run_id ?? null;
-  const selectedRunNeedsSteps =
-    selectedItem !== null &&
-    !selectedItem.run.steps_loaded &&
-    selectedItem.run.steps.length === 0;
-  const hasLoadRunSteps = Boolean(onLoadRunSteps);
-
-  // Lazy-load parent run steps once per run if needed so delegated spawn_subagent prompt resolves.
   useEffect(() => {
-    if (selectedRunId === null || !selectedRunNeedsSteps || !hasLoadRunSteps) {
-      return;
-    }
-    if (requestedRunStepsRef.current.has(selectedRunId)) return;
-    const load = onLoadRunStepsRef.current;
-    if (!load) return;
-    requestedRunStepsRef.current.add(selectedRunId);
-    load(selectedRunId);
-  }, [selectedRunId, selectedRunNeedsSteps, hasLoadRunSteps]);
+    if (runId === null || !needSteps || !canLoadSteps || !loadStepsRef.current) return;
+    const key = `${conversationId}:${runId}`;
+    if (requested.current.has(key)) return;
+    requested.current.add(key);
+    loadStepsRef.current(runId);
+  }, [conversationId, runId, needSteps, canLoadSteps]);
 
-  if (selectedItem) {
-    const { run, subagent, indexInRun } = selectedItem;
-    const isRunning = subagent.status === "running";
-    const statusText = t(subagentStatusKey(subagent.status));
-    const delegatedPrompt = resolveSubagentPrompt(run, subagent, indexInRun);
-    const changedFiles = extractSubagentChangedFiles(subagent);
-    const duration = formatRunDuration(
-      subagent.started_at,
-      subagent.finished_at,
-      locale
-    );
+  const groups = [
+    { key: "inspector.subagentsActive" as const, children: items.filter(({ subagent }) => subagent.status === "running") },
+    { key: "inspector.subagentsCompleted" as const, children: items.filter(({ subagent }) => subagent.status !== "running") },
+  ];
 
-    return (
-      <div className="nex-inspector-scroll">
-        <div className="nex-subagents-detail-head">
-          <button
-            type="button"
-            className="nex-subagents-back-btn"
-            onClick={() => onSelect(null)}
-          >
-            <ArrowLeftIcon size={16} />
-            <span>{t("inspector.subagentsBack")}</span>
-          </button>
+  const order = groups.map(({ children }) => children.map(({ run, subagent }) =>
+    `${run.run_id}:${subagent.subagent_id}`).join(",")).join("|");
+
+  return (
+    <div className="nex-subagents-split">
+      {items.length > 0 && (
+        <SubagentRail label={t("inspector.subagentsRailLabel")} order={order}>
+          <ul className="nex-subagents-rail-list">
+            {groups.filter(({ children }) => children.length).flatMap(({ key, children }) => [
+              <li key={key} className="nex-subagents-rail-heading">
+                <h3 className="nex-inspector-group-title">{t(key, { n: children.length })}</h3>
+              </li>,
+              ...children.map((child) => {
+                const { run, subagent } = child;
+                const childKey = `${run.run_id}:${subagent.subagent_id}`;
+                const label = `${subagent.title} · ${t(subagentStatusKey(subagent.status))} · ${childKey}`;
+                return (
+                  <li key={childKey}>
+                    <button type="button" className="nex-subagents-row" title={label} aria-label={label}
+                      data-subagent-rail-key={childKey} aria-pressed={item === child}
+                      onClick={() => onSelect({ runId: run.run_id, subagentId: subagent.subagent_id })}>
+                      <SubagentStatusGlyph status={subagent.status} />
+                      <span className="nex-subagents-row-title">{subagent.title}</span>
+                      <span className="nex-subagents-row-id">{childKey}</span>
+                    </button>
+                  </li>
+                );
+              }),
+            ])}
+          </ul>
+        </SubagentRail>
+      )}
+      <div className="nex-inspector-scroll nex-subagents-reader"
+        key={item ? `${conversationId}:${runId}:${item.subagent.subagent_id}` : "empty"}>
+        {item ? (
+          <SubagentReader item={item} onKillSubagent={onKillSubagent} onOpenFile={onOpenFile} />
+        ) : (
+          <PanelEmptyState icon={<RobotIcon size={20} />}
+            title={t(items.length ? "inspector.subagentsSelect" : "inspector.subagentsEmptyTitle")}
+            description={items.length ? undefined : t("inspector.subagentsEmpty")} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function displayStepTarget(step: SubagentView["steps"][number]): string | null {
+  // Match the main timeline: an unknown call keeps its redacted name,
+  // not an argument or a bare "Called" label.
+  return step.tool_name && !hasToolVerb(step) ? step.tool_name : step.target;
+}
+
+function SubagentReader({
+  item: { run, subagent }, onKillSubagent, onOpenFile,
+}: {
+  item: SubagentItem;
+  onKillSubagent: SubagentsTabProps["onKillSubagent"];
+  onOpenFile: SubagentsTabProps["onOpenFile"];
+}) {
+  const { t, locale } = useStrings();
+  const prompt = resolveSubagentPrompt(run, subagent);
+  const files = extractSubagentChangedFiles(subagent);
+  const duration = formatRunDuration(subagent.started_at, subagent.finished_at, locale);
+  const parentCanStop = run.finished_at === null &&
+    ["running", "paused", "budget_exhausted", "spend_limit_exceeded"].includes(run.status);
+  const error = subagent.error_code === "cancelled" ? null :
+    subagent.error_code === "patch_conflict" ? t("inspector.subagentsPatchConflict") :
+    subagent.error_code ? t(subagentStatusKey(subagent.error_code)) : subagent.error;
+
+  return (
+    <article className="nex-subagents-detail">
+      <header className="nex-subagents-detail-head">
+        <div className="nex-subagents-title-block">
           <h3 className="nex-subagents-detail-title">{subagent.title}</h3>
-          {isRunning && onKillSubagent && (
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={() => onKillSubagent(run.run_id, subagent.subagent_id)}
-            >
-              {t("agent.subagentStop")}
-            </Button>
-          )}
+          {subagent.status === "finished_unknown"
+            ? <p className="nex-subagents-worked">{t("agent.subagentStatusUnavailable")}</p>
+            : duration && <p className="nex-subagents-worked">{t("inspector.subagentsWorkedFor", { duration })}</p>}
         </div>
+        {parentCanStop && subagent.status === "running" && onKillSubagent && (
+          <Button variant="destructive" size="sm" onClick={() => onKillSubagent(run.run_id, subagent.subagent_id)}>
+            {t("agent.subagentStop")}
+          </Button>
+        )}
+      </header>
 
-        <div className="nex-subagents-meta-strip">
-          <StatusGlyph status={subagent.status} />
-          <span>{statusText}</span>
-          {subagent.model && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>
-                {subagent.effort
-                  ? `${subagent.model} (${subagent.effort})`
-                  : subagent.model}
-              </span>
-            </>
-          )}
-          <span aria-hidden="true">·</span>
-          <span>
-            {t("inspector.subagentsTurns", {
-              taken: subagent.steps_taken,
-              max: subagent.max_turns,
-            })}
-          </span>
-          {duration && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{duration}</span>
-            </>
-          )}
-          {subagent.worktree_isolated && (
-            <span className="nex-tag nex-tag-mono">
-              {t("inspector.subagentsWorktreeBadge")}
-            </span>
-          )}
-          {subagent.patch_applied && (
-            <span className="nex-tag nex-tag-mono">
-              {t("inspector.subagentsPatchApplied")}
-            </span>
-          )}
-          {subagent.patch_conflict && (
-            <span className="nex-tag nex-tag-mono">
-              {t("inspector.subagentsPatchConflict")}
-            </span>
-          )}
-        </div>
+      <div className="nex-subagents-meta-strip">
+        {subagent.model && <span>{subagent.effort ? `${subagent.model} (${subagent.effort})` : subagent.model}</span>}
+        {subagent.max_turns > 0 && <span>{t("inspector.subagentsTurns", { taken: subagent.steps_taken, max: subagent.max_turns })}</span>}
+        {subagent.worktree_isolated && <span>{t("inspector.subagentsWorktreeBadge")}</span>}
+        {subagent.patch_applied && <span>{t("inspector.subagentsPatchApplied")}</span>}
+        {subagent.patch_conflict && <span>{t("inspector.subagentsPatchConflict")}</span>}
+      </div>
 
+      <section className="nex-subagents-detail-section">
+        <h4 className="nex-inspector-group-title">{t("inspector.subagentsPromptHeading")}</h4>
+        {prompt ? <p className="nex-subagents-prompt-box">{prompt}</p> :
+          <p className="nex-subagent-empty">{t("inspector.subagentsPromptUnavailable")}</p>}
+      </section>
+
+      {subagent.result_summary && (
         <section className="nex-subagents-detail-section">
           <h4 className="nex-inspector-group-title">
-            {t("inspector.subagentsPromptHeading")}
+            {t(subagentResultHeadingKey(subagent))}
           </h4>
-          {delegatedPrompt ? (
-            <p className="nex-subagents-prompt-box">{delegatedPrompt}</p>
-          ) : (
-            <p className="nex-inspector-empty">
-              {t("inspector.subagentsPromptUnavailable")}
-            </p>
-          )}
+          <div className="nex-agent-card-body nex-message-body">
+            <MessageMarkdown messageId={run.run_id} content={subagent.result_summary} onOpenFile={onOpenFile} />
+          </div>
         </section>
+      )}
 
-        <section className="nex-subagents-detail-section">
-          <h4 className="nex-inspector-group-title">
-            {t("inspector.subagentsStepsHeading", { n: subagent.steps.length })}
-          </h4>
-          {subagent.steps.length > 0 ? (
-            <ol className="nex-subagent-steps">
-              {subagent.steps.map((step) => (
+      <section className="nex-subagents-detail-section">
+        <h4 className="nex-inspector-group-title">{t("inspector.subagentsStepsHeading", { n: subagent.steps.length })}</h4>
+        {subagent.steps.length ? (
+          <ol className="nex-subagent-steps">
+            {subagent.steps.map((step) => {
+              const target = displayStepTarget(step);
+              return (
                 <li key={step.seq} className="nex-subagent-step">
                   <div className="nex-subagent-step-row">
                     <span className="nex-subagent-step-kind">
-                      {step.tool_name ?? t("agent.kindModelTurn")}
+                      {step.tool_name ? toolVerb(step, locale) : t("agent.kindModelTurn")}
                     </span>
-                    {step.target && (
-                      <code className="nex-subagent-step-target">
-                        {step.target}
-                      </code>
-                    )}
-                    {step.status && (
-                      <span className="nex-subagent-step-status">
-                        {step.status}
-                      </span>
-                    )}
+                    {target && <code className="nex-subagent-step-target">{target}</code>}
+                    {step.status && <span className="nex-subagent-step-status">{step.status}</span>}
                   </div>
                   {step.observation && (
-                    <p className="nex-subagent-step-obs">{step.observation}</p>
+                    <pre className="nex-agent-step-observation" role="region" aria-label={t("agent.toolOutput")} tabIndex={0}>
+                      {step.observation}
+                    </pre>
                   )}
                 </li>
-              ))}
-            </ol>
-          ) : (
-            <p className="nex-subagent-empty">{t("agent.subagentNoSteps")}</p>
-          )}
+              );
+            })}
+          </ol>
+        ) : <p className="nex-subagent-empty">{t("agent.subagentNoSteps")}</p>}
+      </section>
+
+      {files.length > 0 && (
+        <section className="nex-subagents-detail-section">
+          <h4 className="nex-inspector-group-title">{t("inspector.subagentsChangedFilesHeading", { n: files.length })}</h4>
+          {/* A verified relative path does not prove the original execution
+              root matches the Files reader's current authorized root. */}
+          <ul className="nex-subagents-changed-list">
+            {files.map((file) => (
+              <li key={file}><code>{file}</code></li>
+            ))}
+          </ul>
         </section>
-
-        {changedFiles.length > 0 && (
-          <section className="nex-subagents-detail-section">
-            <h4 className="nex-inspector-group-title">
-              {t("inspector.subagentsChangedFilesHeading", {
-                n: changedFiles.length,
-              })}
-            </h4>
-            <ul className="nex-subagents-changed-list">
-              {changedFiles.map((filePath) => (
-                <li key={filePath}>
-                  <button
-                    type="button"
-                    className="nex-files-row"
-                    onClick={() => onOpenFile?.(filePath)}
-                  >
-                    <FileTextIcon size={16} />
-                    <span className="nex-files-row-name">{filePath}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {subagent.result_summary && (
-          <section className="nex-subagents-detail-section">
-            <h4 className="nex-inspector-group-title">
-              {t("agent.subagentResultHeading")}
-            </h4>
-            <p className="nex-subagent-summary-text">
-              {subagent.result_summary}
-            </p>
-          </section>
-        )}
-
-        {subagent.error && (
-          <section className="nex-subagents-detail-section" role="status">
-            <h4 className="nex-inspector-group-title">
-              {t("agent.subagentErrorHeading")}
-            </h4>
-            <p className="nex-subagent-error-text">{subagent.error}</p>
-          </section>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="nex-inspector-scroll">
-      {items.length === 0 ? (
-        <PanelEmptyState
-          icon={<RobotIcon size={20} />}
-          title={t("inspector.subagentsEmptyTitle")}
-          description={t("inspector.subagentsEmpty")}
-        />
-      ) : (
-        <>
-          {activeItems.length > 0 && (
-            <section className="nex-subagents-detail-section">
-              <h3 className="nex-inspector-group-title">
-                {t("inspector.subagentsActive", { n: activeItems.length })}
-              </h3>
-              <ul className="nex-subagents-list">
-                {activeItems.map(({ run, subagent }) => (
-                  <li key={`${run.run_id}:${subagent.subagent_id}`}>
-                    <button
-                      type="button"
-                      className="nex-subagents-row"
-                      onClick={() =>
-                        onSelect({
-                          runId: run.run_id,
-                          subagentId: subagent.subagent_id,
-                        })
-                      }
-                    >
-                      <StatusGlyph status={subagent.status} />
-                      <span className="nex-subagents-row-main">
-                        <span className="nex-subagents-row-title">
-                          {subagent.title}
-                        </span>
-                        <span className="nex-subagents-row-meta">
-                          <span>{t(subagentStatusKey(subagent.status))}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{tp(locale, "steps", subagent.steps_taken)}</span>
-                        </span>
-                      </span>
-                      <ChevronRightIcon size={16} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {completedItems.length > 0 && (
-            <section className="nex-subagents-detail-section">
-              <h3 className="nex-inspector-group-title">
-                {t("inspector.subagentsCompleted", {
-                  n: completedItems.length,
-                })}
-              </h3>
-              <ul className="nex-subagents-list">
-                {completedItems.map(({ run, subagent }) => {
-                  const duration = formatRunDuration(
-                    subagent.started_at,
-                    subagent.finished_at,
-                    locale
-                  );
-                  return (
-                    <li key={`${run.run_id}:${subagent.subagent_id}`}>
-                      <button
-                        type="button"
-                        className="nex-subagents-row"
-                        onClick={() =>
-                          onSelect({
-                            runId: run.run_id,
-                            subagentId: subagent.subagent_id,
-                          })
-                        }
-                      >
-                        <StatusGlyph status={subagent.status} />
-                        <span className="nex-subagents-row-main">
-                          <span className="nex-subagents-row-title">
-                            {subagent.title}
-                          </span>
-                          <span className="nex-subagents-row-meta">
-                            <span>{t(subagentStatusKey(subagent.status))}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              {tp(locale, "steps", subagent.steps_taken)}
-                            </span>
-                            {duration && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>{duration}</span>
-                              </>
-                            )}
-                          </span>
-                        </span>
-                        <ChevronRightIcon size={16} />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
-        </>
       )}
-    </div>
+
+      {error && (
+        <section className="nex-subagents-detail-section" role="status">
+          <h4 className="nex-inspector-group-title">{t("agent.subagentErrorHeading")}</h4>
+          <p className="nex-subagent-error-text">{error}</p>
+        </section>
+      )}
+    </article>
   );
 }

@@ -190,7 +190,7 @@ const TOOL_VERBS: Record<string, StringKey> = {
  *  its identifier in the FILE slot: `apply_patch src/db.rs` says what ran,
  *  where a bare "Called src/db.rs" says only that something did — which is
  *  the generic, contentless row this grammar exists to replace. */
-export function hasToolVerb(step: AgentStepView): boolean {
+export function hasToolVerb(step: Pick<AgentStepView, "tool_name">): boolean {
   return (
     step.tool_name !== null &&
     Object.prototype.hasOwnProperty.call(TOOL_VERBS, step.tool_name)
@@ -198,7 +198,7 @@ export function hasToolVerb(step: AgentStepView): boolean {
 }
 
 export function toolVerb(
-  step: AgentStepView,
+  step: Pick<AgentStepView, "tool_name">,
   locale: Locale = getLocale()
 ): string {
   const key =

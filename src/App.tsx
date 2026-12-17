@@ -1273,11 +1273,16 @@ function AppShell() {
     onMessageSent: () => void reload(),
     workspace,
     onOpenFile: handleOpenFile,
-    onInspectSubagent: handleInspectSubagent,
-    onRunsChange: handleRunsChange,
     onToggleContext: toggleContextInspector,
     contextOpen: inspectorOpen && inspectorTab === "context",
     contextRefreshTick,
+  };
+
+  // The Inspector reads only the primary pane's runs. A split secondary
+  // keeps its inline subagent controls rather than opening the wrong session.
+  const inspectedPaneSlot = {
+    onInspectSubagent: handleInspectSubagent,
+    onRunsChange: handleRunsChange,
   };
 
   const activeRuns =
@@ -1436,6 +1441,7 @@ function AppShell() {
       <div className="nex-split">
         <ConversationPane
           {...paneSlot}
+          {...inspectedPaneSlot}
           conversation={activeConversation}
           draft={draftFor(activeConversation.id)}
           setDraft={setDraftFor(activeConversation.id)}
@@ -1466,6 +1472,7 @@ function AppShell() {
     ) : (
       <ConversationPane
         {...paneSlot}
+        {...inspectedPaneSlot}
         conversation={activeConversation}
         draft={draftFor(activeConversation.id)}
         setDraft={setDraftFor(activeConversation.id)}

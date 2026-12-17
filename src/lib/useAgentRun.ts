@@ -171,11 +171,110 @@ function upsertSubagent(
     return [...list, { ...incoming, steps: incomingSteps }];
   }
   const prev = list[idx];
+  const incomingTurn = incoming.turn_generation ?? 0;
+  const priorTurn = prev.turn_generation ?? 0;
+  if (incomingTurn < priorTurn ||
+      (incomingTurn > 0 && incomingTurn === priorTurn &&
+        prev.status !== "running" && incoming.status === "running")) return list;
   const mergedSteps =
     incomingSteps.length > 0 ? incomingSteps : prev.steps;
-  return list.map((item, i) =>
-    i === idx ? { ...prev, ...incoming, steps: mergedSteps } : item
-  );
+  const child: SubagentView = { ...prev, ...incoming, steps: mergedSteps };
+  // Optional terminal metadata is owned by the accepted frame, not inherited
+  // from a previous generation (or from a durable projection).
+  if (incoming.error_code === undefined) delete child.error_code;
+  if (incoming.result_summary_generation === undefined) delete child.result_summary_generation;
+  return list.map((item, i) => i === idx ? child : item);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNullableText(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isStoredSubagentStep(value: unknown): value is SubagentStepSnapshot {
+  return isRecord(value) && Number.isSafeInteger(value.seq) &&
+    typeof value.kind === "string" && isNullableText(value.tool_name) &&
+    isNullableText(value.target) && isNullableText(value.status) &&
+    isNullableText(value.observation) &&
+    (value.observation === null || (value.kind === "model_turn" && value.tool_name === null));
+}
+
+function isStoredSubagent(value: unknown): value is SubagentSnapshot {
+  return isRecord(value) &&
+    typeof value.subagent_id === "string" && typeof value.title === "string" &&
+    ["completed", "failed", "cancelled", "timed_out"].some((status) => status === value.status) &&
+    typeof value.model === "string" && typeof value.access === "string" &&
+    typeof value.worktree_isolated === "boolean" &&
+    typeof value.patch_applied === "boolean" && typeof value.patch_conflict === "boolean" &&
+    Number.isSafeInteger(value.steps_taken) && Number.isSafeInteger(value.max_turns) &&
+    Number.isSafeInteger(value.started_at) && Number.isSafeInteger(value.finished_at) &&
+    (value.turn_generation === undefined || Number.isSafeInteger(value.turn_generation)) &&
+    (value.result_summary_generation === undefined || Number.isSafeInteger(value.result_summary_generation)) &&
+    isNullableText(value.effort) && isNullableText(value.result_summary) && value.error === null &&
+    (value.error_code === undefined ||
+      ["cancelled", "timed_out", "failed", "patch_conflict"].some((code) => code === value.error_code)) &&
+    (value.steps === undefined || (Array.isArray(value.steps) && value.steps.every(isStoredSubagentStep)));
+}
+
+function mergeStoredSubagents(
+  current: SubagentView[] | undefined,
+  json: string | null | undefined,
+  terminalParent: boolean,
+): SubagentView[] | undefined {
+  if (!json || json.length > 64 * 1024) return current;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return current;
+  }
+  if (!Array.isArray(parsed)) return current;
+  let next = current;
+  for (const snap of parsed.filter(isStoredSubagent)) {
+    const prior = next?.find((child) => child.subagent_id === snap.subagent_id);
+    if (!prior) {
+      next = upsertSubagent(next, snap);
+      continue;
+    }
+    if (prior.status === "running" && !terminalParent) continue;
+    const turn = snap.turn_generation ?? 0;
+    const previousTurn = prior.turn_generation ?? 0;
+    if (turn < previousTurn) continue;
+    if (turn > previousTurn || (prior.status === "running" && terminalParent) ||
+      (snap.finished_at ?? 0) > (prior.finished_at ?? 0) ||
+      (terminalParent && snap.finished_at === prior.finished_at &&
+        (snap.steps?.length ?? 0) > prior.steps.length)) {
+      next = upsertSubagent(next, snap);
+    }
+  }
+  return next;
+}
+
+function finishUnmatchedSubagents(
+  children: SubagentView[] | undefined,
+): SubagentView[] | undefined {
+  if (!children?.some((child) => child.status === "running")) return children;
+  return children.map((child) => {
+    if (child.status !== "running") return child;
+    // We know the parent ended; the bounded history may not prove how this
+    // generation ended. Keep its identity/steps without inventing a result.
+    const settled = { ...child, status: "finished_unknown", finished_at: null, error: null };
+    delete settled.error_code;
+    return settled;
+  });
+}
+
+function hasTerminalParent(run: AgentRunView): boolean {
+  return run.finished_at !== null || !isActive(run.status);
+}
+
+function presentSubagentOutcomes(run: AgentRunView): AgentRunView {
+  if (!hasTerminalParent(run)) return run;
+  const subagents = finishUnmatchedSubagents(run.subagents);
+  return subagents === run.subagents ? run : { ...run, subagents };
 }
 
 function appendSubagentStep(
@@ -448,7 +547,9 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
     ) => {
       if (sessionRef.current !== session) return;
       const old = session.runs.find((run) => run.run_id === runId);
-      const next = change(old ?? placeholder(runId, session.conversationId));
+      // A late buffered Running frame still contributes its identity and
+      // generation; it cannot make a definitively terminal parent's child live.
+      const next = presentSubagentOutcomes(change(old ?? placeholder(runId, session.conversationId)));
       if (next === old) return;
       session.revision.set(runId, (session.revision.get(runId) ?? 0) + 1);
       publish(
@@ -552,8 +653,9 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
         event: DurableRunEvent,
         protectedTerminals: Set<number>
       ) => {
-        if (event.run_id === null) return;
-        patch(owner, event.run_id, (run) => {
+        const runId = event.run_id;
+        if (runId === null) return;
+        patch(owner, runId, (run) => {
           if (event.kind === "context_compacted") {
             let parsed: {
               reason?: string;
@@ -605,15 +707,11 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
                   : run.streaming_commands,
             };
           }
-          // A read issued before a newer terminal live frame or metadata
-          // snapshot cannot replace that terminal presentation on completion.
-          if (
-            event.terminal &&
-            event.run_id !== null &&
-            protectedTerminals.has(event.run_id)
-          )
-            return run;
-          if (event.terminal)
+          if (event.terminal && (event.kind === "run_finished" || event.kind === "run_interrupted")) {
+            // A newer live Finished protects parent presentation, not the
+            // committed terminal child of an equal/newer generation.
+            const subagents = mergeStoredSubagents(run.subagents, event.subagent_snapshots, true);
+            if (protectedTerminals.has(runId)) return subagents === run.subagents ? run : { ...run, subagents };
             return {
               ...run,
               status: event.terminal.status,
@@ -622,7 +720,9 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
               pending_approval: null,
               pending_question: null,
               streaming_commands: undefined,
+              subagents,
             };
+          }
           return run;
         });
       };
@@ -732,15 +832,18 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
               : null
             : (old?.pending_approval ?? null)
           : null;
+        const terminalParent = hasTerminalParent(merged);
+        const liveSubagents = !changed && !terminalParent && live?.run_id === row.id
+          ? live.subagents
+          : undefined;
+        if (liveSubagents?.length) {
+          merged.subagents = liveSubagents.reduce<SubagentView[]>(
+            (acc, snap) => upsertSubagent(acc, snap), old?.subagents ?? []
+          );
+        } else if (!changed) {
+          merged.subagents = mergeStoredSubagents(old?.subagents, row.subagent_snapshots, terminalParent);
+        }
         if (isActive(merged.status)) {
-          if (!changed && live !== undefined && live?.run_id === row.id) {
-            if (live.subagents && live.subagents.length > 0) {
-              merged.subagents = live.subagents.reduce<SubagentView[]>(
-                (acc, snap) => upsertSubagent(acc, snap),
-                old?.subagents ?? []
-              );
-            }
-          }
           if (!changed && live !== undefined) {
             if (live?.run_id === row.id && live.pending_question) {
               merged.pending_question = live.pending_question;
@@ -776,7 +879,7 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
         ) {
           session.revision.set(row.id, (session.revision.get(row.id) ?? 0) + 1);
         }
-        return merged;
+        return presentSubagentOutcomes(merged);
       });
       const ids = new Set(views.map((run) => run.run_id));
       publish(session, [

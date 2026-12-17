@@ -1955,6 +1955,7 @@ fn shell_group_injection_hold_approval_is_current_call_consent() {
         subagent_depth: 0,
         subagent_id: None,
         subagent_step_seq: None,
+        subagent_display_credential: "",
     };
     dispatch_tool_calls(&ctx, &[call], &mut messages, &mut None).expect("held shell dispatches");
     drop(tx);
@@ -2855,6 +2856,7 @@ fn final_rule_refresh_rejects_stale_allow_snapshot_without_obsolete_provenance()
         subagent_depth: 0,
         subagent_id: None,
         subagent_step_seq: None,
+        subagent_display_credential: "",
     };
     let mut active = ActiveRunRecord::start(RunRecorder::new(&db), "m", "full_autonomous");
     let mut messages = Vec::new();
@@ -3077,6 +3079,7 @@ fn verified_general_shell_bypasses_seeded_ask_while_custom_ask_still_parks() {
         subagent_depth: 0,
         subagent_id: None,
         subagent_step_seq: None,
+        subagent_display_credential: "",
     };
     let mut messages = Vec::new();
     let mut record = None;
@@ -4061,4 +4064,205 @@ fn plan_mode_hides_and_refuses_web_tools_even_with_runtime_attached() {
         "Plan mode must never advertise web tools in schema"
     );
     let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn subagent_tool_preview_redacts_before_cutoff_and_marks_no_persistence_provenance() {
+    let control = RunControl::new();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let seq = std::sync::atomic::AtomicUsize::new(0);
+    let opaque = "opaque-fixture-token-for-redaction";
+    let ctx = DispatchCtx {
+        workspace_root: std::path::Path::new("."),
+        token: control.token(),
+        control: None,
+        approval_gate: None,
+        permission_store: None,
+        preset: RunPreset::Coding,
+        sender: Some(&sender),
+        audit: None,
+        capability: None,
+        injection_enabled: true,
+        checkpoints: None,
+        turn_index: 0,
+        question_ctx: None,
+        mcp_runtime: None,
+        web_runtime: None,
+        subagent_manager: None,
+        subagent_depth: 1,
+        subagent_id: Some("sub-1"),
+        subagent_step_seq: Some(&seq),
+        subagent_display_credential: opaque,
+    };
+    let raw = format!(
+        "{}{opaque}",
+        "x".repeat(super::super::persistence::MAX_STEP_PREVIEW_CHARS - 6)
+    );
+    let call = ToolCall {
+        id: "call".into(),
+        name: "read_file".into(),
+        arguments: serde_json::json!({ "path": format!("src/{opaque}.txt") }).to_string(),
+        thought_signature: None,
+    };
+    emit_subagent_tool_step(&ctx, &call, "succeeded", Some(&raw), None);
+    let AgentRunEvent::SubagentStep {
+        observation: Some(obs),
+        target: Some(target),
+        verified_model_preview,
+        ..
+    } = receiver.try_recv().unwrap()
+    else {
+        panic!("expected bounded display frame");
+    };
+    assert!(!obs.contains("opaque"));
+    assert_eq!(target, "src/[REDACTED].txt");
+    assert!(!verified_model_preview);
+    assert!(raw.contains(opaque));
+    assert!(call.arguments.contains(opaque));
+}
+
+#[test]
+fn confined_absolute_writes_and_relative_edits_emit_the_same_literal_file() {
+    use crate::application::agent::access::AccessContext;
+
+    let workspace = temp_workspace();
+    let db = in_memory_database();
+    let gate = ApprovalGate::new(AutonomyMode::Supervised).with_access(AccessContext::root(&db));
+    gate.bind_workspace(&workspace);
+    let token = CancellationToken::new();
+    let (sender, frames) = channel();
+    let seq = AtomicUsize::new(0);
+    let ctx = DispatchCtx {
+        workspace_root: &workspace,
+        token: &token,
+        control: None,
+        approval_gate: Some(&gate),
+        permission_store: None,
+        preset: RunPreset::Coding,
+        sender: Some(&sender),
+        audit: None,
+        capability: None,
+        injection_enabled: true,
+        checkpoints: None,
+        turn_index: 0,
+        question_ctx: None,
+        mcp_runtime: None,
+        web_runtime: None,
+        subagent_manager: None,
+        subagent_depth: 1,
+        subagent_id: Some("sub-fixture"),
+        subagent_step_seq: Some(&seq),
+        subagent_display_credential: "",
+    };
+    let literal = "docs/notes#L42";
+    let absolute = workspace.join(literal);
+    let mut messages = Vec::new();
+    for (index, (name, args, expected)) in [
+        (
+            "write_file",
+            serde_json::json!({"path": absolute, "content": "before"}),
+            Some(literal),
+        ),
+        (
+            "edit_file",
+            serde_json::json!({"path": literal, "old_text": "before", "new_text": "after"}),
+            Some(literal),
+        ),
+        (
+            "edit_file",
+            serde_json::json!({"path": literal, "old_text": "not present", "new_text": "unused"}),
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = call_tool(&format!("fixture-{index}"), name, args);
+        let approval = gate.prepare_pending(&call);
+        assert!(gate.respond(&approval, ApprovalDecision::Approved));
+        assert_eq!(
+            gate.park_until_resolved(&call),
+            Ok(ApprovalDecision::Approved)
+        );
+
+        execute_and_record_bound(
+            &ctx,
+            &call,
+            &mut messages,
+            &mut None,
+            StepProvenance::system(),
+        );
+        let AgentRunEvent::SubagentStep {
+            target,
+            status,
+            verified_history_path,
+            ..
+        } = frames.try_recv().unwrap()
+        else {
+            panic!("expected subagent file step");
+        };
+        assert_eq!(
+            verified_history_path
+                .as_ref()
+                .map(VerifiedSubagentPath::as_str),
+            expected
+        );
+        if let Some(expected) = expected {
+            assert_eq!(target.as_deref(), Some(expected));
+            assert_eq!(status.as_deref(), Some("succeeded"));
+        } else {
+            assert_eq!(status.as_deref(), Some("failed"));
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(workspace.join(literal)).unwrap(),
+        "after"
+    );
+    assert_eq!(messages.len(), 3);
+    fs::remove_dir_all(&workspace).unwrap();
+}
+
+#[test]
+fn only_successful_typed_file_paths_can_be_verified_for_history() {
+    let redact = |text: &str| text.replace("sensitive-fixture", "[REDACTED]");
+    let call = |name: &str, arguments: &str| ToolCall {
+        id: "fixture".into(),
+        name: name.into(),
+        arguments: arguments.into(),
+        thought_signature: None,
+    };
+    assert_eq!(
+        verified_subagent_path(
+            &call("read_file", r#"{"path":"demo.txt"}"#),
+            "succeeded",
+            None,
+            &redact
+        )
+        .as_ref()
+        .map(VerifiedSubagentPath::as_str),
+        Some("demo.txt")
+    );
+    for (name, args, status) in [
+        ("read_file", r#"{"pattern":"live hint only"}"#, "succeeded"),
+        ("write_file", r#"{"command":"live hint only"}"#, "succeeded"),
+        (
+            "write_file",
+            r#"{"path":"not-yet-verified.txt"}"#,
+            "succeeded",
+        ),
+        ("list_directory", r#"{"path":123}"#, "succeeded"),
+        (
+            "execute_command",
+            r#"{"path":"not a supported file tool"}"#,
+            "succeeded",
+        ),
+        ("read_file", r#"{"path":"unverified.txt"}"#, "failed"),
+        (
+            "read_file",
+            r#"{"path":"sensitive-fixture.txt"}"#,
+            "succeeded",
+        ),
+    ] {
+        assert!(verified_subagent_path(&call(name, args), status, None, &redact).is_none());
+    }
 }

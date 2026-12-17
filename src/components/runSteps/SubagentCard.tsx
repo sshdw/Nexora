@@ -11,7 +11,8 @@ import type { SubagentView } from "../../lib/useAgentRun";
 import { tp, tr } from "../../lib/strings";
 import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
-import { ChevronRightIcon, RobotIcon } from "../icons";
+import { CheckIcon, ChevronRightIcon, CloseIcon, MinusIcon } from "../icons";
+import { MatrixLoader } from "../MatrixLoader";
 
 export interface SubagentCardProps {
   runId: number;
@@ -21,12 +22,13 @@ export interface SubagentCardProps {
   onInspectSubagent?: (runId: number, subagentId: string) => void;
 }
 
-function subagentStatusKey(status: string):
+export function subagentStatusKey(status: string):
   | "agent.subagentStatusRunning"
   | "agent.subagentStatusCompleted"
   | "agent.subagentStatusFailed"
   | "agent.subagentStatusCancelled"
-  | "agent.subagentStatusTimedOut" {
+  | "agent.subagentStatusTimedOut"
+  | "agent.subagentStatusUnavailable" {
   switch (status) {
     case "running":
       return "agent.subagentStatusRunning";
@@ -36,9 +38,28 @@ function subagentStatusKey(status: string):
       return "agent.subagentStatusCancelled";
     case "timed_out":
       return "agent.subagentStatusTimedOut";
+    case "finished_unknown":
+      return "agent.subagentStatusUnavailable";
     default:
       return "agent.subagentStatusFailed";
   }
+}
+
+export function subagentResultHeadingKey(subagent: SubagentView) {
+  return subagent.result_summary_generation !== undefined &&
+    (subagent.turn_generation ?? 0) > subagent.result_summary_generation
+    ? "inspector.subagentsPreviousResult"
+    : "agent.subagentResultHeading";
+}
+
+export function SubagentStatusGlyph({ status }: { status: string }) {
+  return (
+    <span className="nex-subagents-status-icon" aria-hidden="true">
+      {status === "running" ? <MatrixLoader className="nex-tab-status-spinner" /> :
+        status === "completed" ? <CheckIcon size={16} /> :
+          status === "finished_unknown" ? <MinusIcon size={16} /> : <CloseIcon size={16} />}
+    </span>
+  );
 }
 
 function SubagentCard({
@@ -64,7 +85,7 @@ function SubagentCard({
 
   return (
     <article
-      className="nex-subagent-card"
+      className={onInspectSubagent ? "nex-subagent-card is-compact" : "nex-subagent-card"}
       data-subagent-id={subagent.subagent_id}
       data-subagent-status={subagent.status}
     >
@@ -79,31 +100,23 @@ function SubagentCard({
                 })
               : undefined
           }
+          aria-description={onInspectSubagent ? `${statusText} · ${stepsText}` : undefined}
           aria-expanded={onInspectSubagent ? undefined : expanded}
           aria-controls={onInspectSubagent ? undefined : bodyId}
           onClick={handleRowClick}
         >
-          {isRunning ? (
-            <span
-              className="nex-spinner nex-subagent-spinner"
-              aria-hidden="true"
-            />
-          ) : (
-            <RobotIcon size={16} className="nex-subagent-icon" />
-          )}
+          <SubagentStatusGlyph status={subagent.status} />
           <span className="nex-subagent-title">{subagent.title}</span>
           <span className="nex-subagent-meta">
-            <span>{statusText}</span>
-            <span aria-hidden="true">·</span>
+            {!onInspectSubagent && <>
+              <span>{statusText}</span>
+              <span aria-hidden="true">·</span>
+            </>}
             <span>{stepsText}</span>
-            {subagent.patch_conflict && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="nex-subagent-conflict-text">
-                  {t("agent.subagentPatchConflict")}
-                </span>
-              </>
-            )}
+            {!onInspectSubagent && subagent.patch_conflict && <>
+              <span aria-hidden="true">·</span>
+              <span className="nex-subagent-conflict-text">{t("agent.subagentPatchConflict")}</span>
+            </>}
           </span>
           <span
             className="nex-subagent-chevron"
@@ -114,7 +127,7 @@ function SubagentCard({
           </span>
         </button>
 
-        {isRunning && onKillSubagent && (
+        {!onInspectSubagent && isRunning && onKillSubagent && (
           <div className="nex-subagent-actions">
             <Button
               variant="quiet"
@@ -164,7 +177,7 @@ function SubagentCard({
           {subagent.result_summary && (
             <div className="nex-subagent-summary">
               <div className="nex-subagent-section-label">
-                {t("agent.subagentResultHeading")}
+                {t(subagentResultHeadingKey(subagent))}
               </div>
               <p className="nex-subagent-summary-text">
                 {subagent.result_summary}

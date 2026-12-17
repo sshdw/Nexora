@@ -22,9 +22,10 @@
 //!   mandatory cleanup on completion, kill, error, and `Drop`. Read-only
 //!   subagents always share the parent workspace without copying.
 
+mod history;
 pub(crate) mod worktree;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -37,6 +38,7 @@ use crate::application::capabilities::resolve_model_capabilities_opt_db;
 use crate::application::execution::{AiMessage, ModelConfig, ProviderExecutor, ReasoningEffort};
 use crate::application::flags::RunFlags;
 use crate::infrastructure::database::Database;
+use crate::infrastructure::repository::agent_runs::RunIncarnation;
 
 use super::approval::{ApprovalDecision, ApprovalGate, AutonomyMode};
 use super::control::{AgentRunEvent, RunControl};
@@ -115,6 +117,8 @@ pub(crate) struct SubagentStepRecord {
     pub target: Option<String>,
     pub status: Option<String>,
     pub observation: Option<String>,
+    #[serde(skip)]
+    captured_at: Instant,
 }
 
 /// UI-facing snapshot of one subagent (`AgentRunEvent::SubagentUpdated` and
@@ -123,6 +127,8 @@ pub(crate) struct SubagentStepRecord {
 #[serde(rename_all = "snake_case")]
 pub(crate) struct SubagentSnapshot {
     pub subagent_id: String,
+    #[serde(skip)]
+    ordinal: usize,
     pub title: String,
     pub status: String,
     pub model: String,
@@ -133,8 +139,13 @@ pub(crate) struct SubagentSnapshot {
     pub max_turns: usize,
     pub started_at: i64,
     pub finished_at: Option<i64>,
+    pub turn_generation: u64,
     pub result_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_summary_generation: Option<u64>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<&'static str>,
     pub patch_applied: bool,
     pub patch_conflict: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -144,6 +155,7 @@ pub(crate) struct SubagentSnapshot {
 /// Parent-run context needed by [`SubagentManager`] to launch bounded children.
 pub(crate) struct SubagentManagerConfig {
     pub parent_run_id: i64,
+    pub snapshot_origin: Option<RunIncarnation>,
     pub db: Option<Database>,
     pub executor: Arc<dyn ProviderExecutor + Send + Sync>,
     pub workspace_root: PathBuf,
@@ -213,9 +225,13 @@ struct KillArgs {
 #[allow(clippy::struct_excessive_bools)]
 struct SubagentEntry {
     id: String,
+    ordinal: usize,
     title: String,
+    display_title: String,
+    persist_title: bool,
     status: SubagentStatus,
     model: String,
+    display_model: String,
     effort: Option<String>,
     requested_capability: TaskCapability,
     effective_capability: TaskCapability,
@@ -226,8 +242,10 @@ struct SubagentEntry {
     steps_taken: usize,
     started_at: i64,
     finished_at: Option<i64>,
+    turn_generation: u64,
     result: Option<String>,
     result_summary: Option<String>,
+    tool_result_summary: Option<String>,
     error: Option<String>,
     patch_applied: bool,
     patch_conflict: bool,
@@ -238,15 +256,50 @@ struct SubagentEntry {
     gate: ApprovalGate,
     killed: bool,
     step_seq: Arc<AtomicUsize>,
+    history_steps: history::Steps,
+    last_completed_summary: Option<(u64, String)>,
 }
 
 impl SubagentEntry {
+    fn history_snapshot(&self) -> SubagentSnapshot {
+        let mut snapshot = self.snapshot_with_error(false, None);
+        if !self.persist_title {
+            snapshot.title.clone_from(&self.id); // Never copy a fallback derived from the task.
+        }
+        snapshot.error = None;
+        snapshot.error_code = match self.status {
+            SubagentStatus::Cancelled => Some("cancelled"),
+            SubagentStatus::TimedOut => Some("timed_out"),
+            SubagentStatus::Failed if self.patch_conflict => Some("patch_conflict"),
+            SubagentStatus::Failed => Some("failed"),
+            _ => None,
+        };
+        snapshot.steps = self.history_steps.copy_records();
+        snapshot
+    }
+
     fn snapshot(&self, include_steps: bool) -> SubagentSnapshot {
+        self.snapshot_with_error(include_steps, self.error.clone())
+    }
+
+    fn snapshot_with_error(&self, include_steps: bool, error: Option<String>) -> SubagentSnapshot {
+        let (summary_generation, summary) = if let Some(summary) = self.result_summary.as_ref() {
+            (Some(self.turn_generation), Some(summary.clone()))
+        } else if let Some((generation, summary)) = self
+            .last_completed_summary
+            .as_ref()
+            .filter(|_| self.status == SubagentStatus::Cancelled)
+        {
+            (Some(*generation), Some(summary.clone()))
+        } else {
+            (None, None)
+        };
         SubagentSnapshot {
             subagent_id: self.id.clone(),
-            title: self.title.clone(),
+            ordinal: self.ordinal,
+            title: self.display_title.clone(),
             status: self.status.as_str().to_string(),
-            model: self.model.clone(),
+            model: self.display_model.clone(),
             effort: self.effort.clone(),
             access: self.effective_capability.as_str().to_string(),
             worktree_isolated: self.worktree_isolated,
@@ -254,8 +307,11 @@ impl SubagentEntry {
             max_turns: self.max_turns,
             started_at: self.started_at,
             finished_at: self.finished_at,
-            result_summary: self.result_summary.clone(),
-            error: self.error.clone(),
+            turn_generation: self.turn_generation,
+            result_summary: summary,
+            result_summary_generation: summary_generation,
+            error,
+            error_code: None,
             patch_applied: self.patch_applied,
             patch_conflict: self.patch_conflict,
             steps: if include_steps {
@@ -265,22 +321,42 @@ impl SubagentEntry {
             },
         }
     }
+
+    /// The existing tool contract is execution-facing, not Inspector state.
+    fn list_item(&self) -> serde_json::Value {
+        serde_json::json!({
+            "subagent_id": self.id,
+            "title": self.title,
+            "status": self.status.as_str(),
+            "model": self.model,
+            "effort": self.effort,
+            "access": self.effective_capability.as_str(),
+            "worktree_isolated": self.worktree_isolated,
+            "steps_taken": self.steps_taken,
+            "max_turns": self.max_turns,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "result_summary": self.tool_result_summary,
+            "error": self.error,
+            "patch_applied": self.patch_applied,
+            "patch_conflict": self.patch_conflict,
+        })
+    }
 }
 
 #[derive(Default)]
 struct ManagerState {
     next_seq: usize,
     order: Vec<String>,
+    // Bounded by max_concurrency; shutdown never scans the terminal archive.
+    active: HashSet<String>,
     entries: HashMap<String, SubagentEntry>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl ManagerState {
     fn active_count(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|entry| entry.status == SubagentStatus::Running)
-            .count()
+        self.active.len()
     }
 }
 
@@ -291,6 +367,7 @@ pub(crate) struct SubagentManager {
     state: Mutex<ManagerState>,
     changed: Condvar,
     patch_apply_lock: Mutex<()>,
+    snapshot_writer: Option<history::Writer>,
 }
 
 impl std::fmt::Debug for SubagentManager {
@@ -307,12 +384,18 @@ impl SubagentManager {
     #[must_use]
     pub(crate) fn new(config: SubagentManagerConfig) -> Arc<Self> {
         let max_concurrency = clamp_max_concurrency(config.max_concurrency);
+        let snapshot_writer = config
+            .snapshot_origin
+            .filter(|origin| origin.run_id() == config.parent_run_id)
+            .zip(config.db.clone())
+            .and_then(|(origin, db)| history::Writer::start(db, origin));
         Arc::new(Self {
             config,
             max_concurrency,
             state: Mutex::new(ManagerState::default()),
             changed: Condvar::new(),
             patch_apply_lock: Mutex::new(()),
+            snapshot_writer,
         })
     }
 
@@ -440,7 +523,7 @@ impl SubagentManager {
     /// Worktree cleanup is owned exclusively by the child turn thread so
     /// `git worktree remove` never races mid-flight against an active child.
     pub(crate) fn kill_subagent(&self, subagent_id: &str) -> bool {
-        let (control, snapshot) = {
+        let (control, transitioned) = {
             let mut guard = self
                 .state
                 .lock()
@@ -449,35 +532,36 @@ impl SubagentManager {
                 return false;
             };
             entry.killed = true;
-            let control = entry.control.clone();
-            if entry.status == SubagentStatus::Running {
+            let transitioned = entry.status == SubagentStatus::Running;
+            if transitioned {
                 entry.status = SubagentStatus::Cancelled;
                 entry.finished_at = Some(now_unix_secs());
                 if entry.error.is_none() {
                     entry.error = Some("Stopped by user".to_string());
                 }
             }
-            let snapshot = entry.snapshot(false);
-            self.changed.notify_all();
-            (control, snapshot)
+            let control = entry.control.clone();
+            if transitioned {
+                guard.active.remove(subagent_id);
+            }
+            (control, transitioned)
         };
         control.cancel();
-        self.emit_event(AgentRunEvent::SubagentUpdated { subagent: snapshot });
+        self.publish_stop_updates([(subagent_id, transitioned)]);
         true
     }
 
     /// Cancel all running subagents (called when parent run cancels or ends).
     /// Each child turn owns its temporary worktree and cleans it up upon exit.
     pub(crate) fn cancel_all(&self, shutdown: bool) {
-        let (controls, snapshots) = {
+        let controls = {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut controls = Vec::new();
-            let mut snapshots = Vec::new();
-            for entry in guard.entries.values_mut() {
-                if entry.status == SubagentStatus::Running {
+            let mut controls = Vec::with_capacity(guard.active.len());
+            for id in std::mem::take(&mut guard.active) {
+                if let Some(entry) = guard.entries.get_mut(&id) {
                     entry.killed = true;
                     entry.status = SubagentStatus::Cancelled;
                     entry.finished_at = Some(now_unix_secs());
@@ -488,23 +572,41 @@ impl SubagentManager {
                             "Cancelled with parent run".to_string()
                         });
                     }
-                    controls.push(entry.control.clone());
-                    snapshots.push(entry.snapshot(false));
+                    controls.push((id, entry.control.clone()));
                 }
             }
-            self.changed.notify_all();
-            (controls, snapshots)
+            controls
         };
-        for control in controls {
+        for (_, control) in &controls {
             if shutdown {
                 control.shutdown();
             } else {
                 control.cancel();
             }
         }
-        for snapshot in snapshots {
-            self.emit_event(AgentRunEvent::SubagentUpdated { subagent: snapshot });
+        if !controls.is_empty() {
+            self.publish_stop_updates(controls.iter().map(|(id, _)| (id.as_str(), true)));
         }
+    }
+
+    /// Re-read after signaling, so if a child's cleanup already finished we
+    /// publish its latest state rather than an older queued cancellation.
+    fn publish_stop_updates<'a>(&self, stopped: impl IntoIterator<Item = (&'a str, bool)>) {
+        let guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, changed) in stopped {
+            if let Some(entry) = guard.entries.get(id) {
+                if changed {
+                    self.queue_history(entry);
+                }
+                self.emit_event(AgentRunEvent::SubagentUpdated {
+                    subagent: entry.snapshot(false),
+                });
+            }
+        }
+        self.changed.notify_all();
     }
 
     /// Cancel any still-running subagents and join all child worker threads
@@ -521,6 +623,9 @@ impl SubagentManager {
         };
         for handle in handles {
             let _ = handle.join();
+        }
+        if let Some(writer) = &self.snapshot_writer {
+            writer.finish(|| !self.config.parent_control.token().is_shutdown());
         }
     }
 
@@ -590,13 +695,23 @@ impl SubagentManager {
         let requested_worktree = args.use_worktree.unwrap_or(false);
         let effective_use_worktree = requested_worktree && effective_cap.allows_writes();
 
-        let title = derive_title(args.title.as_deref(), task);
+        let explicit_title = args
+            .title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty());
+        let display_title =
+            derive_display_title(explicit_title, &args.task, &self.config.credential);
+        let display_model = truncate_chars(
+            &redact_display_text(&model, &self.config.credential),
+            nexora_core::config::MAX_MODEL_LEN,
+        );
+        let title = derive_title(explicit_title, task);
 
         // Reserve slot & check concurrency atomically. Constructing `child_gate`
         // from `parent_gate.mode()` under `self.state` serializes spawn against
         // `propagate_mode` so a concurrent `agent_set_mode` cannot slip between
         // reading the parent's mode and inserting the child entry.
-        let (subagent_id, worktree, snapshot) = {
+        let (subagent_id, worktree) = {
             let mut guard = self
                 .state
                 .lock()
@@ -640,9 +755,13 @@ impl SubagentManager {
 
             let entry = SubagentEntry {
                 id: id.clone(),
+                ordinal: guard.next_seq,
                 title,
+                display_title,
+                persist_title: explicit_title.is_some(),
                 status: SubagentStatus::Running,
                 model: model.clone(),
+                display_model,
                 effort: effort.clone(),
                 requested_capability: requested_cap,
                 effective_capability: effective_cap,
@@ -653,8 +772,10 @@ impl SubagentManager {
                 steps_taken: 0,
                 started_at: now_unix_secs(),
                 finished_at: None,
+                turn_generation: 1,
                 result: None,
                 result_summary: None,
+                tool_result_summary: None,
                 error: None,
                 patch_applied: false,
                 patch_conflict: false,
@@ -665,14 +786,16 @@ impl SubagentManager {
                 gate: child_gate,
                 killed: false,
                 step_seq: Arc::new(AtomicUsize::new(0)),
+                history_steps: history::Steps::default(),
+                last_completed_summary: None,
             };
-            let snapshot = entry.snapshot(false);
+            let subagent = entry.snapshot(false);
             guard.order.push(id.clone());
             guard.entries.insert(id.clone(), entry);
-            (id, worktree, snapshot)
+            guard.active.insert(id.clone());
+            self.emit_event(AgentRunEvent::SubagentUpdated { subagent });
+            (id, worktree)
         };
-
-        self.emit_event(AgentRunEvent::SubagentUpdated { subagent: snapshot });
         self.launch_child_turn(
             &subagent_id,
             task.to_string(),
@@ -714,7 +837,7 @@ impl SubagentManager {
             return Ok("Error: send_subagent_message requires a non-empty 'message'".to_string());
         }
 
-        let (history, max_turns, timeout_secs, snapshot, worktree) = {
+        let (history, max_turns, timeout_secs, worktree) = {
             let mut guard = self
                 .state
                 .lock()
@@ -784,8 +907,10 @@ impl SubagentManager {
             entry.gate = child_gate;
             entry.status = SubagentStatus::Running;
             entry.finished_at = None;
+            entry.turn_generation = entry.turn_generation.saturating_add(1);
             entry.result = None;
             entry.result_summary = None;
+            entry.tool_result_summary = None;
             entry.error = None;
             entry.patch_applied = false;
             entry.patch_conflict = false;
@@ -794,11 +919,11 @@ impl SubagentManager {
             entry.timeout_secs = timeout_secs;
 
             let history = entry.history.clone();
-            let snapshot = entry.snapshot(false);
-            (history, max_turns, timeout_secs, snapshot, worktree)
+            let subagent = entry.snapshot(false);
+            guard.active.insert(args.subagent_id.clone());
+            self.emit_event(AgentRunEvent::SubagentUpdated { subagent });
+            (history, max_turns, timeout_secs, worktree)
         };
-
-        self.emit_event(AgentRunEvent::SubagentUpdated { subagent: snapshot });
         self.launch_child_turn(
             &args.subagent_id,
             message.to_string(),
@@ -950,10 +1075,10 @@ impl SubagentManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let active_count = guard.active_count();
-        let items: Vec<SubagentSnapshot> = guard
+        let items: Vec<_> = guard
             .order
             .iter()
-            .filter_map(|id| guard.entries.get(id).map(|e| e.snapshot(false)))
+            .filter_map(|id| guard.entries.get(id).map(SubagentEntry::list_item))
             .collect();
         serde_json::json!({
             "max_concurrency": self.max_concurrency,
@@ -975,6 +1100,13 @@ impl SubagentManager {
             effective = TaskCapability::WorkspaceWrite;
         }
         effective
+    }
+
+    /// Enqueue only the changed child and its already bounded step projection.
+    fn queue_history(&self, entry: &SubagentEntry) {
+        if let Some(writer) = &self.snapshot_writer {
+            writer.submit(entry.history_snapshot());
+        }
     }
 
     fn emit_event(&self, event: AgentRunEvent) {
@@ -1057,14 +1189,19 @@ impl SubagentManager {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = guard.entries.get_mut(subagent_id) {
+            if let Some(entry) = guard
+                .entries
+                .get_mut(subagent_id)
+                .filter(|entry| entry.status == SubagentStatus::Running)
+            {
                 entry.status = SubagentStatus::Failed;
                 entry.finished_at = Some(now_unix_secs());
                 entry.error = Some("Failed to spawn subagent worker thread".to_string());
-                let snap = entry.snapshot(false);
+                let subagent = entry.snapshot(false);
+                self.queue_history(entry);
+                guard.active.remove(subagent_id);
+                self.emit_event(AgentRunEvent::SubagentUpdated { subagent });
                 self.changed.notify_all();
-                drop(guard);
-                self.emit_event(AgentRunEvent::SubagentUpdated { subagent: snap });
             }
         }
     }
@@ -1151,31 +1288,56 @@ impl SubagentManager {
                                 ref target,
                                 ref status,
                                 ref observation,
+                                verified_model_preview,
+                                ref verified_history_path,
                             } if sid == &id_copy => {
-                                let snap = {
-                                    let mut guard = mgr
-                                        .state
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    if let Some(entry) = guard.entries.get_mut(&id_copy) {
-                                        if kind == "model_turn" {
-                                            entry.steps_taken += 1;
-                                        }
-                                        entry.steps.push(SubagentStepRecord {
-                                            seq,
-                                            kind: kind.clone(),
-                                            tool_name: tool_name.clone(),
-                                            target: target.clone(),
-                                            status: status.clone(),
-                                            observation: observation.clone(),
-                                        });
-                                        Some(entry.snapshot(false))
-                                    } else {
-                                        None
+                                let mut guard = mgr
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                if let Some(entry) = guard.entries.get_mut(&id_copy) {
+                                    if kind == "model_turn" {
+                                        entry.steps_taken += 1;
                                     }
-                                };
-                                mgr.emit_event(ev);
-                                if let Some(subagent) = snap {
+                                    let captured_at = Instant::now();
+                                    if mgr.snapshot_writer.is_some() {
+                                        let is_model = verified_model_preview
+                                            && kind == "model_turn"
+                                            && tool_name.is_none();
+                                        entry.history_steps.push(SubagentStepRecord {
+                                            seq,
+                                            kind: if is_model { "model_turn" } else { "tool_call" }
+                                                .into(),
+                                            tool_name: tool_name
+                                                .as_ref()
+                                                .filter(|name| name.len() <= 128)
+                                                .cloned(),
+                                            target: verified_history_path
+                                                .as_ref()
+                                                .map(|path| path.as_str().to_owned()),
+                                            status: status
+                                                .as_ref()
+                                                .filter(|value| value.len() <= 32)
+                                                .cloned(),
+                                            observation: if is_model {
+                                                observation.clone()
+                                            } else {
+                                                None
+                                            },
+                                            captured_at,
+                                        });
+                                    }
+                                    entry.steps.push(SubagentStepRecord {
+                                        seq,
+                                        kind: kind.clone(),
+                                        tool_name: tool_name.clone(),
+                                        target: target.clone(),
+                                        status: status.clone(),
+                                        observation: observation.clone(),
+                                        captured_at,
+                                    });
+                                    let subagent = entry.snapshot(false);
+                                    mgr.emit_event(ev);
                                     mgr.emit_event(AgentRunEvent::SubagentUpdated { subagent });
                                 }
                             }
@@ -1292,7 +1454,18 @@ impl SubagentManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        let final_snapshot = {
+        // These sources can be large. Prepare text off the manager lock so
+        // neither app shutdown nor child Stop waits behind redaction.
+        let generic_error = outcome.as_ref().err().map(ToString::to_string);
+        let outcome = outcome.map(|text| {
+            let (result, _) = super::injection::redact_secrets(&text);
+            let display = redact_display_text(&text, &self.config.credential);
+            let tool_summary = step_preview_opt(Some(&result)).0;
+            let display_summary = step_preview_opt(Some(&display)).0;
+            (result, tool_summary, display_summary)
+        });
+
+        {
             let mut guard = self
                 .state
                 .lock()
@@ -1316,16 +1489,19 @@ impl SubagentManager {
                     entry.error = Some(format!("Subagent timed out after {timeout_secs}s"));
                 } else {
                     match outcome {
-                        Ok(text) => {
-                            let (redacted, _) = super::injection::redact_secrets(&text);
-                            let (preview, _, _) = step_preview_opt(Some(&redacted));
-                            entry.result = Some(redacted);
-                            entry.result_summary = preview;
+                        Ok((result, tool_summary, display_summary)) => {
+                            entry.tool_result_summary = tool_summary;
+                            entry.result = Some(result);
+                            entry.result_summary = display_summary;
                             if patch_conflict {
                                 entry.status = SubagentStatus::Failed;
                                 entry.error = patch_error;
                             } else {
                                 entry.status = SubagentStatus::Completed;
+                                if let Some(summary) = entry.result_summary.as_ref() {
+                                    entry.last_completed_summary =
+                                        Some((entry.turn_generation, summary.clone()));
+                                }
                             }
                         }
                         Err(AgentError::Cancelled) => {
@@ -1340,22 +1516,23 @@ impl SubagentManager {
                                 "Subagent reached max_turns limit ({max_iterations})"
                             ));
                         }
-                        Err(err) => {
+                        Err(_) => {
                             entry.status = SubagentStatus::Failed;
-                            entry.error = Some(err.to_string());
+                            entry.error = generic_error;
                         }
                     }
                 }
+                self.queue_history(entry);
                 Some(entry.snapshot(false))
             } else {
                 None
             };
+            if let Some(subagent) = snap {
+                guard.active.remove(subagent_id);
+                self.emit_event(AgentRunEvent::SubagentUpdated { subagent });
+            }
+            // Make terminal visible before a waiter can announce a new generation.
             self.changed.notify_all();
-            snap
-        };
-
-        if let Some(subagent) = final_snapshot {
-            self.emit_event(AgentRunEvent::SubagentUpdated { subagent });
         }
     }
 }
@@ -1426,12 +1603,30 @@ pub(crate) fn resolve_model_and_effort(
     Ok((model, effort))
 }
 
+pub(super) fn redact_display_text(text: &str, credential: &str) -> String {
+    let exact = if credential.is_empty() {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(text.replace(credential, "[REDACTED]"))
+    };
+    super::injection::redact_secrets(&exact).0
+}
+
 fn derive_title(explicit: Option<&str>, task: &str) -> String {
     if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return truncate_chars(raw, 80);
     }
     let first_line = task.lines().next().unwrap_or(task).trim();
     truncate_chars(first_line, 72)
+}
+
+fn derive_display_title(explicit: Option<&str>, task: &str, credential: &str) -> String {
+    if let Some(raw) = explicit {
+        return truncate_chars(redact_display_text(raw, credential).trim(), 80);
+    }
+    let display = redact_display_text(task, credential);
+    let trimmed = display.trim();
+    truncate_chars(trimmed.lines().next().unwrap_or(trimmed).trim(), 72)
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {

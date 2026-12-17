@@ -20,7 +20,7 @@ use crate::application::agent::persistence::{step_preview_opt, ActiveRunRecord, 
 use crate::application::agent::question::{AskQuestionArgs, QuestionRunContext, QuestionWaitEnd};
 use crate::application::agent::roles::TaskCapability;
 use crate::application::agent::subagents::{SubagentManager, MAX_SUBAGENT_DEPTH};
-use crate::application::agent::tools::ToolRegistry;
+use crate::application::agent::tools::{ResolvedMutationPath, ToolPresentation, ToolRegistry};
 use crate::application::execution::{AiMessage, AiRole, ToolCall};
 
 use super::errors::AgentError;
@@ -109,6 +109,8 @@ pub(crate) struct DispatchCtx<'a> {
     pub subagent_id: Option<&'a str>,
     /// Monotonic step sequence counter for child `AgentRunEvent::SubagentStep` frames.
     pub subagent_step_seq: Option<&'a AtomicUsize>,
+    /// Used only for child display; never modifies execution inputs.
+    pub subagent_display_credential: &'a str,
 }
 
 /// Emit a governance event on the optional channel, best-effort.
@@ -286,7 +288,7 @@ fn dispatch_one(
     if !allowed {
         let observation = "Error: tool is blocked by the effective access profile";
         messages.push(trusted_denial_message(call, observation));
-        emit_subagent_tool_step(ctx, call, "denied", Some(observation));
+        emit_subagent_tool_step(ctx, call, "denied", Some(observation), None);
         if let Some(rec) = record.as_mut() {
             rec.tool_call_with_provenance(
                 call,
@@ -305,7 +307,7 @@ fn dispatch_one(
             let observation =
                 "Error: subagent tools are not available (maximum subagent nesting depth of 1 reached)";
             messages.push(trusted_denial_message(call, observation));
-            emit_subagent_tool_step(ctx, call, "denied", Some(observation));
+            emit_subagent_tool_step(ctx, call, "denied", Some(observation), None);
             if let Some(rec) = record.as_mut() {
                 rec.tool_call_with_provenance(
                     call,
@@ -383,7 +385,7 @@ fn dispatch_one(
     // path below.
     if ctx.preset == RunPreset::Document && call.name == "execute_command" {
         messages.push(trusted_denial_message(call, DOCUMENT_SHELL_DENIAL));
-        emit_subagent_tool_step(ctx, call, "denied", Some(DOCUMENT_SHELL_DENIAL));
+        emit_subagent_tool_step(ctx, call, "denied", Some(DOCUMENT_SHELL_DENIAL), None);
         if let Some(rec) = record.as_mut() {
             rec.tool_call_with_provenance(
                 call,
@@ -406,7 +408,7 @@ fn dispatch_one(
                 capability.as_str()
             );
             messages.push(trusted_denial_message(call, &observation));
-            emit_subagent_tool_step(ctx, call, "denied", Some(&observation));
+            emit_subagent_tool_step(ctx, call, "denied", Some(&observation), None);
             if let Some(rec) = record.as_mut() {
                 rec.tool_call_with_provenance(
                     call,
@@ -428,7 +430,7 @@ fn dispatch_one(
                 if let Some(pattern) = super::shell_policy::blocked_long_running_command(command) {
                     let observation = super::shell_policy::long_running_denial_message(pattern);
                     messages.push(trusted_denial_message(call, &observation));
-                    emit_subagent_tool_step(ctx, call, "denied", Some(&observation));
+                    emit_subagent_tool_step(ctx, call, "denied", Some(&observation), None);
                     if let Some(rec) = record.as_mut() {
                         rec.tool_call_with_provenance(
                             call,
@@ -1137,6 +1139,7 @@ fn execute_bound(
     ctx: &DispatchCtx<'_>,
     call: &ToolCall,
     hook: Option<&mut CheckpointHook<'_>>,
+    changed_file: Option<&mut Option<ResolvedMutationPath>>,
 ) -> Result<String, super::tools::ToolError> {
     if permissions::is_mcp_tool(&call.name) {
         let Some(gate) = ctx.approval_gate else {
@@ -1206,16 +1209,23 @@ fn execute_bound(
             ctx.token,
             ctx.approval_gate,
             hook,
-            Some(&mut sink),
+            ToolPresentation {
+                on_stream: Some(&mut sink),
+                changed_file: None,
+            },
         );
     }
 
-    ToolRegistry::execute_agent_with_checkpoints(
+    ToolRegistry::execute_agent_with_checkpoints_streaming(
         call,
         ctx.workspace_root,
         ctx.token,
         ctx.approval_gate,
         hook,
+        ToolPresentation {
+            on_stream: None,
+            changed_file,
+        },
     )
 }
 
@@ -1230,7 +1240,13 @@ fn execute_and_record_bound(
         .checkpoints
         .map(|cp_ctx| CheckpointHook::new(cp_ctx, ctx.turn_index));
     let dispatch_started = Instant::now();
-    let outcome = execute_bound(ctx, call, hook.as_mut());
+    let mut changed_file = None;
+    let outcome = execute_bound(
+        ctx,
+        call,
+        hook.as_mut(),
+        ctx.subagent_id.is_some().then_some(&mut changed_file),
+    );
     let captured_checkpoint_id = hook.as_ref().and_then(CheckpointHook::captured_id);
     let invalidated = matches!(outcome, Err(super::tools::ToolError::ConsentInvalidated));
     let dispatch_ms = i64::try_from(dispatch_started.elapsed().as_millis()).unwrap_or(i64::MAX);
@@ -1242,7 +1258,13 @@ fn execute_and_record_bound(
         raw_observation
     };
     messages.push(observation_message(ctx, call, &observation));
-    emit_subagent_tool_step(ctx, call, tool_status, Some(&observation));
+    emit_subagent_tool_step(
+        ctx,
+        call,
+        tool_status,
+        Some(&observation),
+        changed_file.as_ref(),
+    );
     if let Some(rec) = record.as_mut() {
         let provenance = if invalidated {
             StepProvenance::system()
@@ -1297,28 +1319,79 @@ fn execute_tool_call(
     execute_and_record_bound(ctx, call, messages, record, valid_provenance);
 }
 
+/// A bounded secret-free display target from a successful typed file tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedSubagentPath(String);
+
+impl VerifiedSubagentPath {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn verified_subagent_path(
+    call: &ToolCall,
+    status: &str,
+    changed_file: Option<&ResolvedMutationPath>,
+    redact: &impl Fn(&str) -> String,
+) -> Option<VerifiedSubagentPath> {
+    #[derive(serde::Deserialize)]
+    struct PathArgument {
+        path: String,
+    }
+    if status != "succeeded"
+        || !matches!(
+            call.name.as_str(),
+            "read_file" | "write_file" | "edit_file" | "list_directory"
+        )
+    {
+        return None;
+    }
+    let path = if matches!(call.name.as_str(), "write_file" | "edit_file") {
+        changed_file?.as_str().to_owned()
+    } else {
+        let PathArgument { path } = serde_json::from_str(&call.arguments).ok()?;
+        path
+    };
+    if path.trim().is_empty() || path.len() > 512 || path.chars().any(char::is_control) {
+        return None;
+    }
+    (redact(&path) == path).then_some(VerifiedSubagentPath(path))
+}
+
 fn emit_subagent_tool_step(
     ctx: &DispatchCtx<'_>,
     call: &ToolCall,
     status: &str,
     observation: Option<&str>,
+    changed_file: Option<&ResolvedMutationPath>,
 ) {
     let (Some(subagent_id), Some(seq_counter)) = (ctx.subagent_id, ctx.subagent_step_seq) else {
         return;
     };
     let seq = seq_counter.fetch_add(1, Ordering::SeqCst) + 1;
-    let target = permissions::extract_path(&call.name, &call.arguments).or_else(|| {
+    let redact =
+        |text: &str| super::subagents::redact_display_text(text, ctx.subagent_display_credential);
+    let verified_history_path = verified_subagent_path(call, status, changed_file, &redact);
+    let target = if status == "succeeded"
+        && matches!(call.name.as_str(), "write_file" | "edit_file")
+    {
+        verified_history_path
+            .as_ref()
+            .map(|path| path.as_str().to_owned())
+    } else {
         serde_json::from_str::<serde_json::Value>(&call.arguments)
             .ok()
-            .and_then(|v| {
-                v.get("path")
-                    .or_else(|| v.get("pattern"))
-                    .or_else(|| v.get("command"))
+            .and_then(|args| {
+                args.get("path")
+                    .or_else(|| args.get("pattern"))
+                    .or_else(|| args.get("command"))
                     .and_then(serde_json::Value::as_str)
-                    .map(|s| injection::redact_secrets(s).0)
+                    .map(redact)
             })
-    });
-    let redacted_obs = observation.map(|text| injection::redact_secrets(text).0);
+            .or_else(|| permissions::extract_path(&call.name, &call.arguments).map(|p| redact(&p)))
+    };
+    let redacted_obs = observation.map(redact);
     let (preview, _, _) = step_preview_opt(redacted_obs.as_deref());
     emit(
         ctx.sender,
@@ -1326,10 +1399,12 @@ fn emit_subagent_tool_step(
             subagent_id: subagent_id.to_string(),
             seq,
             kind: "tool_call".to_string(),
-            tool_name: Some(call.name.clone()),
+            tool_name: Some(redact(&call.name)),
             target,
             status: Some(status.to_string()),
             observation: preview,
+            verified_model_preview: false,
+            verified_history_path,
         },
     );
 }

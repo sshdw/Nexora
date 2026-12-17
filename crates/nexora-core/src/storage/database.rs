@@ -1205,6 +1205,12 @@ CREATE INDEX idx_conversation_compactions_conv ON conversation_compactions(conve
         21,
         "ALTER TABLE conversations ADD COLUMN title_edited_by_user INTEGER NOT NULL DEFAULT 0;",
     ),
+    // v22 (Stage 15 PR 8, #63): bounded Inspector display history.
+    (
+        22,
+        "ALTER TABLE agent_runs ADD COLUMN subagent_snapshots TEXT \
+         CHECK (subagent_snapshots IS NULL OR length(CAST(subagent_snapshots AS BLOB)) <= 65536);",
+    ),
 ];
 
 /// Open the `SQLite` database at `path`, apply connection pragmas, and run any
@@ -1819,6 +1825,75 @@ mod core_storage_tests {
             "an upgraded backup must have the same schema as a fresh database"
         );
         assert_restored_fixture(&restored);
+    }
+
+    #[test]
+    fn v21_subagent_snapshot_upgrade_preserves_rows_and_enforces_byte_cap() {
+        let temp = TempDb::new("subagents-v21");
+        {
+            let mut conn = temp.config();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY CHECK(version > 0), applied_at INTEGER NOT NULL CHECK(applied_at > 0));").unwrap();
+            for &(version, sql) in MIGRATIONS.iter().take_while(|(v, _)| *v <= 21) {
+                apply_migration(&mut conn, version, sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO conversations(id,title) VALUES(1,'Existing thread');
+                 INSERT INTO agent_runs(id,conversation_id,model,mode) VALUES(2,1,'m','supervised');
+                 INSERT INTO agent_steps(id,run_id,seq,kind,observation) VALUES(3,2,1,'model_turn','retained');
+                 UPDATE agent_runs SET status='completed',finished_at=started_at,total_steps=1 WHERE id=2;",
+            ).unwrap();
+        }
+        let conn = open(&temp.path).unwrap();
+        assert_eq!(
+            version_rows(&conn),
+            (1..=target_version()).collect::<Vec<_>>()
+        );
+        let row = || {
+            conn.query_row(
+                "SELECT status,total_steps,subagent_snapshots FROM agent_runs WHERE id=2",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(row(), ("completed".into(), 1, None));
+        let snapshot = r#"[{"subagent_id":"sub-1","status":"completed"}]"#;
+        conn.execute(
+            "UPDATE agent_runs SET subagent_snapshots=?1 WHERE id=2",
+            [snapshot],
+        )
+        .unwrap();
+        assert!(conn
+            .execute(
+                "UPDATE agent_runs SET subagent_snapshots=?1 WHERE id=2",
+                ["é".repeat(32_769)]
+            )
+            .is_err());
+        assert_eq!(row(), ("completed".into(), 1, Some(snapshot.into())));
+        drop(conn);
+        let conn = open(&temp.path).unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT subagent_snapshots FROM agent_runs WHERE id=2",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            snapshot
+        );
+        assert_eq!(
+            conn.query_row("SELECT observation FROM agent_steps WHERE id=3", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "retained"
+        );
     }
 
     #[test]

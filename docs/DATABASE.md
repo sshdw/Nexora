@@ -330,6 +330,7 @@ v21 (Stage 14 PR 10, `#49`) adds `conversations.title_edited_by_user INTEGER NOT
 | error | Classified error text (terminal `error` only) | TEXT | YES | NULL | None | None | No | Agent roadmap (Task 4.2). |
 | spent_micro_usd | Total spend at finalize in micro-USD | INTEGER | YES | NULL | `spent_micro_usd IS NULL OR spent_micro_usd >= 0` | None | No | Task 4.3. Policy default pricing; stored only when persisted. |
 | limit_micro_usd | Per-run spend limit in micro-USD | INTEGER | YES | NULL | `limit_micro_usd IS NULL OR limit_micro_usd >= 0` | None | No | Task 4.3. NULL = no limit (opt-in). |
+| subagent_snapshots | Terminal subagent Inspector history (v22, `#63`); redacted display JSON, not execution state | TEXT | YES | NULL | 64 KiB UTF-8 byte limit | None | No | Additive; updates bind to the immutable start event and leave parent fields and journal history unchanged. |
 
 **Phase 1 interruption semantics (v15):** Only orphaned `running` runs selected under the existing startup live-instance lease gain `interrupted = 1`. The same atomic UPDATE retains SQL `status = 'error'` for compatibility with its existing CHECK, stores the existing fixed shutdown message, sets `finished_at = max(unixepoch(), started_at)`, and recomputes `total_steps` from linked step rows. It does not rewrite or delete steps, outputs, spend fields, or unrelated terminal runs; a repeated sweep changes no already-finalized run. Task recovery remains unchanged.
 
