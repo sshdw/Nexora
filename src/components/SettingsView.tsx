@@ -467,6 +467,8 @@ export default function SettingsView({
   const [retryAfterRegistry, setRetryAfterRegistry] = useState<number | null>(null);
   const currentReadProblem = resolvedReadProblem?.scope === resolvedScope ? resolvedReadProblem : null;
   const [scopedSaveError, setScopedSaveError] = useState<string | null>(null);
+  const accessWriteRef = useRef(false);
+  const [accessWriteInFlight, setAccessWriteInFlight] = useState(false);
   const [projectAccessWrite, setProjectAccessWrite] = useState<{
     scope: typeof resolvedScope;
     saving: boolean;
@@ -831,25 +833,35 @@ export default function SettingsView({
     profile: AccessProfile,
     options?: { acknowledgeFullAccess?: boolean }
   ): Promise<string | null> => {
-    setScopedSaveError(null);
-    if (saveScope === "project") {
-      const pending = { scope: resolvedScope, saving: true, error: null };
-      setProjectAccessWrite(pending);
-      let denial = tr(getLocale(), "access.saveFailed");
-      const ok = await persistProjectKey("agent.access_profile", profile, {
-        reportError: (message) => { denial = message; },
-      });
-      const error = ok ? null : denial;
-      setProjectAccessWrite((latest) => latest === pending
-        ? { ...pending, saving: false, error } : latest);
-      return error;
+    if (accessWriteRef.current || autonomy.access.saving) {
+      return tr(getLocale(), "access.saving");
     }
-    const err = await autonomy.access.setProfile(profile, options);
-    await refreshResolvedSettings();
-    if (err === null) {
-      onAccessProfileApplied?.(profile);
+    accessWriteRef.current = true;
+    setAccessWriteInFlight(true);
+    try {
+      setScopedSaveError(null);
+      if (saveScope === "project") {
+        const pending = { scope: resolvedScope, saving: true, error: null };
+        setProjectAccessWrite(pending);
+        let denial = tr(getLocale(), "access.saveFailed");
+        const ok = await persistProjectKey("agent.access_profile", profile, {
+          reportError: (message) => { denial = message; },
+        });
+        const error = ok ? null : denial;
+        setProjectAccessWrite((latest) => latest === pending
+          ? { ...pending, saving: false, error } : latest);
+        return error;
+      }
+      const err = await autonomy.access.setProfile(profile, options);
+      await refreshResolvedSettings();
+      if (err === null) {
+        onAccessProfileApplied?.(profile);
+      }
+      return err;
+    } finally {
+      accessWriteRef.current = false;
+      setAccessWriteInFlight(false);
     }
-    return err;
   };
 
   const handleProviderChange = async (name: string) => {
@@ -1123,8 +1135,9 @@ export default function SettingsView({
               spendValue={spendValue}
               onSpendDraftChange={setSpendDraft}
               onSpendCommit={commitSpendLimit}
+              accessWriteLocked={accessWriteInFlight || autonomy.access.saving}
               accessFeedback={saveScope === "project" ? {
-                saving: autonomy.access.saving || !!projectAccessFeedback?.saving,
+                saving: !!projectAccessFeedback?.saving,
                 error: projectAccessFeedback?.error ?? null,
               } : undefined}
               effectiveAccessProfile={effectiveAccessProfile}

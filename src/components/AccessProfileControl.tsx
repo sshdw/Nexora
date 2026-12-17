@@ -41,6 +41,7 @@ export default function AccessProfileControl({
   onProfileChange,
   showLabel = true,
   segmentedClassName,
+  activationLocked = false,
   variant = "segmented",
 }: {
   store: AccessProfileStore;
@@ -50,13 +51,15 @@ export default function AccessProfileControl({
   ) => Promise<string | null>;
   showLabel?: boolean;
   segmentedClassName?: string;
+  activationLocked?: boolean;
   variant?: "segmented" | "list";
 }) {
   const { t } = useStrings();
   const baseId = useId();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [confirmFullAccessOpen, setConfirmFullAccessOpen] = useState(false);
-  const disabled = store.loading || store.saving;
+  const writeLocked = activationLocked || store.saving;
+  const disabled = store.loading || writeLocked;
 
   const applyProfile = (
     target: AccessProfile,
@@ -93,7 +96,7 @@ export default function AccessProfileControl({
       body={t("access.fullAccessConfirmBody")}
       confirmLabel={t("access.fullAccessConfirmAction")}
       danger
-      busy={store.saving}
+      busy={writeLocked}
       onConfirm={() => void handleConfirmFullAccess()}
       onCancel={() => setConfirmFullAccessOpen(false)}
     />
@@ -133,7 +136,7 @@ export default function AccessProfileControl({
                 aria-describedby={descId}
                 tabIndex={selected ? 0 : -1}
                 disabled={store.loading}
-                aria-disabled={store.saving || undefined}
+                aria-disabled={writeLocked || undefined}
                 className="nex-access-option"
                 onClick={() => { if (!disabled) requestProfile(profile); }}
                 onKeyDown={(event) => {
@@ -202,11 +205,12 @@ export default function AccessProfileControl({
         label={t("access.label")}
         semantics="radio"
         value={store.profile}
+        activationLocked={writeLocked}
         onChange={requestProfile}
         options={ACCESS_PROFILES.map((profile) => ({
           value: profile,
           label: t(`access.${profile}`),
-          disabled,
+          disabled: store.loading,
         }))}
       />
       {/* Stack the localized hints in one track. Its intrinsic height follows

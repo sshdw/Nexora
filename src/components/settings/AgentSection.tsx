@@ -19,6 +19,7 @@ export interface AgentSectionProps {
   spendValue: string;
   onSpendDraftChange: (value: string) => void;
   onSpendCommit: () => void;
+  accessWriteLocked?: boolean;
   accessFeedback?: { saving: boolean; error: string | null };
   effectiveAccessProfile?: AccessProfile;
   onAccessProfileChange?: (
@@ -36,6 +37,7 @@ export default function AgentSection({
   spendValue,
   onSpendDraftChange,
   onSpendCommit,
+  accessWriteLocked,
   accessFeedback,
   effectiveAccessProfile,
   onAccessProfileChange,
@@ -87,7 +89,11 @@ export default function AgentSection({
             </div>
           </div>
           <div className="nex-settings-row-control">
-            <AccessProfileControl store={accessStore} showLabel={false} />
+            <AccessProfileControl
+              store={accessStore}
+              showLabel={false}
+              activationLocked={accessWriteLocked}
+            />
           </div>
         </div>
 

@@ -170,6 +170,11 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
           return state.settings.get((args as { key: string }).key) ?? null;
         case "set_setting": {
           const { key, value } = args as { key: string; value: string | null };
+          if (key === "agent.access_profile" && state.nextAccessWrite) {
+            const pending = state.nextAccessWrite;
+            state.nextAccessWrite = null;
+            await pending;
+          }
           if (value === null) state.settings.delete(key);
           else state.settings.set(key, value);
           return null;
@@ -225,7 +230,8 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
           }).config;
           const next = state.nextCompatSave;
           if (next !== null) {
-            state.nextCompatSave = null;
+            state.nextAccessWrite = null;
+  state.nextCompatSave = null;
             await next;
           }
           state.settings.set("openai_compat.base_url", cfg.base_url);
@@ -1477,24 +1483,78 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     const field = screen.getByRole("radiogroup", { name: "Access profile" })
       .closest(".nex-settings-field") as HTMLElement;
     const status = within(field).getByRole("status");
-    fireEvent.click(
-      within(
-        screen.getByRole("radiogroup", { name: "Access profile" })
-      ).getByRole("radio", { name: "Auto-approve safe" })
-    );
+    const ask = within(field).getByRole("radio", { name: "Ask permissions" });
+    const auto = within(field).getByRole("radio", { name: "Auto-approve safe" });
+    ask.focus();
+    fireEvent.keyDown(ask, { key: "ArrowRight" });
     await waitFor(() => expect(status).toHaveTextContent("Saving access profile"));
-    expect(within(field).getByRole("radio", { name: "Full access" })).toBeDisabled();
+    expect(auto).toHaveFocus();
+    expect(auto).not.toBeDisabled();
+    expect(auto).toHaveAttribute("aria-disabled", "true");
+    for (const key of ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End", "Enter", " "]) {
+      expect(fireEvent.keyDown(auto, { key })).toBe(false);
+      expect(auto).toHaveFocus();
+    }
+    expect(fireEvent.keyDown(auto, { key: "Tab" })).toBe(true);
+    fireEvent.click(within(field).getByRole("radio", { name: "Full access" }));
+    expect(screen.queryByRole("dialog", { name: "Enable Full access?" })).toBeNull();
+    expect(mockInvoke.mock.calls.filter(([command]) => command === "save_scoped_setting"))
+      .toHaveLength(1);
     await act(async () => release());
     await waitFor(() =>
       expect(within(field).getByRole("alert")).toHaveTextContent(
         "project config cannot elevate access profile"
       )
     );
+    expect(auto).toHaveFocus();
     expect(within(field).getByRole("status")).toBe(status);
     expect(status).toBeEmptyDOMElement();
     expect(within(field).getByRole("radio", { name: "Ask permissions" }))
       .toHaveAttribute("aria-checked", "true");
   });
+
+  it.each(["Personal", "Project (.nexora)"])(
+    "keeps feedback with %s during and after a held failed access save",
+    async (ownScope) => {
+      renderSettings({ workspaceRoot: "/tmp/workspace" });
+      fireEvent.click(railButton("Agent & budgets"));
+      const scopes = screen.getByRole("radiogroup", { name: "Save to" });
+      const personal = within(scopes).getByRole("radio", { name: "Personal" });
+      const project = within(scopes).getByRole("radio", { name: "Project (.nexora)" });
+      await waitFor(() => expect(project).toBeEnabled());
+      const own = ownScope === "Personal" ? personal : project;
+      const other = own === personal ? project : personal;
+      fireEvent.click(own);
+      const group = screen.getByRole("radiogroup", { name: "Access profile" });
+      const field = group.closest(".nex-settings-field") as HTMLElement;
+      const status = within(field).getByRole("status");
+      const ask = within(group).getByRole("radio", { name: "Ask permissions" });
+      await waitFor(() => expect(ask).toBeEnabled());
+      let deny!: (error: Error) => void;
+      state.nextAccessWrite = new Promise<void>((_, reject) => { deny = reject; });
+      fireEvent.click(ask);
+      await waitFor(() => expect(status).toHaveTextContent("Saving access profile"));
+
+      fireEvent.click(other);
+      expect(status).toBeEmptyDOMElement();
+      expect(ask).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(within(group).getByRole("radio", { name: "Full access" }));
+      expect(screen.queryByRole("dialog", { name: "Enable Full access?" })).toBeNull();
+      expect(mockInvoke.mock.calls.filter(([command, args]) =>
+        (command === "set_setting" || command === "save_scoped_setting") &&
+        (args as { key?: string }).key === "agent.access_profile"
+      )).toHaveLength(1);
+      await act(async () => deny(new Error("Denied by fixture")));
+      expect(within(field).queryByRole("alert")).toBeNull();
+      expect(ask).not.toHaveAttribute("aria-disabled");
+
+      fireEvent.click(own);
+      expect(within(field).getByRole("alert")).toBeInTheDocument();
+      expect(status).toBeEmptyDOMElement();
+      expect(within(group).getByRole("radio", { name: "Auto-approve safe" }))
+        .toHaveAttribute("aria-checked", "true");
+    }
+  );
 
   it("saves and clears manual model capability overrides in active scope", async () => {
     state.configured = [{ id: 1, name: "openai", display_name: "OpenAI" }];
