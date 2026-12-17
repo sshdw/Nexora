@@ -19,6 +19,7 @@ export interface AgentSectionProps {
   spendValue: string;
   onSpendDraftChange: (value: string) => void;
   onSpendCommit: () => void;
+  accessFeedback?: { saving: boolean; error: string | null };
   effectiveAccessProfile?: AccessProfile;
   onAccessProfileChange?: (
     profile: AccessProfile,
@@ -35,6 +36,7 @@ export default function AgentSection({
   spendValue,
   onSpendDraftChange,
   onSpendCommit,
+  accessFeedback,
   effectiveAccessProfile,
   onAccessProfileChange,
   resolvedEntries,
@@ -46,6 +48,7 @@ export default function AgentSection({
     effectiveAccessProfile !== undefined || onAccessProfileChange !== undefined
       ? {
           ...autonomy.access,
+          ...accessFeedback,
           profile: effectiveAccessProfile ?? autonomy.access.profile,
           setProfile: async (
             profile: AccessProfile,

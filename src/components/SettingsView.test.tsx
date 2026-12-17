@@ -69,6 +69,7 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
     >(),
     nextProviderId: 7,
     nextCompatConfig: null as Promise<CompatConfig> | null,
+    nextAccessWrite: null as Promise<void> | null,
     nextCompatSave: null as Promise<void> | null,
     nextResolvedRead: null as Promise<void> | null,
     nextOllamaProbe: null as Promise<void> | null,
@@ -345,6 +346,11 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
             key: string;
             value: string | null;
           };
+          if (key === "agent.access_profile" && state.nextAccessWrite) {
+            const pending = state.nextAccessWrite;
+            state.nextAccessWrite = null;
+            await pending;
+          }
           if (scope === "project" && !state.workspaceRootOverride) {
             throw {
               kind: "validation",
@@ -1466,16 +1472,28 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     );
 
     // Attempting to elevate access profile in Project scope surfaces the backend denial.
+    let release!: () => void;
+    state.nextAccessWrite = new Promise<void>((resolve) => { release = resolve; });
+    const field = screen.getByRole("radiogroup", { name: "Access profile" })
+      .closest(".nex-settings-field") as HTMLElement;
+    const status = within(field).getByRole("status");
     fireEvent.click(
       within(
         screen.getByRole("radiogroup", { name: "Access profile" })
       ).getByRole("radio", { name: "Auto-approve safe" })
     );
+    await waitFor(() => expect(status).toHaveTextContent("Saving access profile"));
+    expect(within(field).getByRole("radio", { name: "Full access" })).toBeDisabled();
+    await act(async () => release());
     await waitFor(() =>
-      expect(screen.getByRole("alert")).toHaveTextContent(
+      expect(within(field).getByRole("alert")).toHaveTextContent(
         "project config cannot elevate access profile"
       )
     );
+    expect(within(field).getByRole("status")).toBe(status);
+    expect(status).toBeEmptyDOMElement();
+    expect(within(field).getByRole("radio", { name: "Ask permissions" }))
+      .toHaveAttribute("aria-checked", "true");
   });
 
   it("saves and clears manual model capability overrides in active scope", async () => {

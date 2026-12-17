@@ -6,7 +6,6 @@ import type {
 } from "../lib/useAccessProfile";
 import { useStrings } from "../lib/useLocale";
 import SegmentedGroup from "./SegmentedGroup";
-import ComposerAutonomyHint from "./ComposerAutonomyHint";
 import ConfirmDialog from "./ConfirmDialog";
 import {
   CheckIcon,
@@ -133,9 +132,10 @@ export default function AccessProfileControl({
                 aria-label={title}
                 aria-describedby={descId}
                 tabIndex={selected ? 0 : -1}
-                disabled={disabled}
+                disabled={store.loading}
+                aria-disabled={store.saving || undefined}
                 className="nex-access-option"
-                onClick={() => requestProfile(profile)}
+                onClick={() => { if (!disabled) requestProfile(profile); }}
                 onKeyDown={(event) => {
                   if (disabled) return;
                   if (event.key === "ArrowDown" || event.key === "ArrowRight") {
@@ -193,7 +193,7 @@ export default function AccessProfileControl({
   }
 
   return (
-    <div className="nex-settings-field" aria-busy={disabled}>
+    <div className="nex-settings-field">
       {showLabel && (
         <span className="nex-settings-label">{t("access.label")}</span>
       )}
@@ -209,20 +209,29 @@ export default function AccessProfileControl({
           disabled,
         }))}
       />
-      <ComposerAutonomyHint
-        mode={store.profile}
-        text={t(`access.hint.${store.profile}`)}
-      />
-      {store.saving && (
+      {/* Stack the localized hints in one track. Its intrinsic height follows
+          the longest translation at the actual pane width, not the active mode. */}
+      <div className="nex-access-hints">
+        {ACCESS_PROFILES.map((profile) => (
+          <span
+            key={profile}
+            className="nex-autonomy-explain"
+            aria-hidden={profile !== store.profile || undefined}
+          >
+            {t(`access.hint.${profile}`)}
+          </span>
+        ))}
+      </div>
+      <div className="nex-access-feedback">
         <p className="nex-settings-hint" role="status">
-          {t("access.saving")}
+          {store.saving ? t("access.saving") : null}
         </p>
-      )}
-      {store.error && (
-        <p className="nex-settings-error" role="alert">
-          {store.error}
-        </p>
-      )}
+        {store.error && !store.saving && (
+          <p className="nex-settings-error" role="alert" tabIndex={0}>
+            {store.error}
+          </p>
+        )}
+      </div>
       {confirmModal}
     </div>
   );

@@ -467,6 +467,13 @@ export default function SettingsView({
   const [retryAfterRegistry, setRetryAfterRegistry] = useState<number | null>(null);
   const currentReadProblem = resolvedReadProblem?.scope === resolvedScope ? resolvedReadProblem : null;
   const [scopedSaveError, setScopedSaveError] = useState<string | null>(null);
+  const [projectAccessWrite, setProjectAccessWrite] = useState<{
+    scope: typeof resolvedScope;
+    saving: boolean;
+    error: string | null;
+  } | null>(null);
+  const projectAccessFeedback = projectAccessWrite?.scope === resolvedScope
+    ? projectAccessWrite : null;
 
   useLayoutEffect(() => {
     resolvedScopeRef.current = resolvedScope;
@@ -773,17 +780,18 @@ export default function SettingsView({
   const persistProjectKey = async (
     key: string,
     value: string | null,
-    options?: { suppressError?: boolean }
+    options?: { suppressError?: boolean; reportError?: (message: string) => void }
   ): Promise<boolean> => {
+    const reportError = options?.reportError ?? setScopedSaveError;
     if (resolvedScopeRef.current !== resolvedScope) return false;
     if (!hasProjectWorkspace) {
       if (!options?.suppressError) {
-        setScopedSaveError(t("settings.scopeWorkspaceRequired"));
+        reportError(t("settings.scopeWorkspaceRequired"));
       }
       return false;
     }
     if ((key === "provider.selected" || key === "provider.model") && !providerProjectScopeCurrent) {
-      if (!options?.suppressError) setScopedSaveError(t("settings.providerScopeLoadFailed"));
+      if (!options?.suppressError) reportError(t("settings.providerScopeLoadFailed"));
       return false;
     }
     setScopedSaveError(null);
@@ -799,7 +807,7 @@ export default function SettingsView({
           typeof e === "object" && e !== null && "message" in e
             ? String((e as { message: unknown }).message)
             : tr(getLocale(), "settings.scopeWorkspaceRequired");
-        setScopedSaveError(msg);
+        reportError(msg);
       }
       if (resolvedScopeRef.current === resolvedScope && request === resolvedRequest.current) {
         void refreshResolvedSettings();
@@ -825,8 +833,16 @@ export default function SettingsView({
   ): Promise<string | null> => {
     setScopedSaveError(null);
     if (saveScope === "project") {
-      const ok = await persistProjectKey("agent.access_profile", profile);
-      return ok ? null : tr(getLocale(), "access.saveFailed");
+      const pending = { scope: resolvedScope, saving: true, error: null };
+      setProjectAccessWrite(pending);
+      let denial = tr(getLocale(), "access.saveFailed");
+      const ok = await persistProjectKey("agent.access_profile", profile, {
+        reportError: (message) => { denial = message; },
+      });
+      const error = ok ? null : denial;
+      setProjectAccessWrite((latest) => latest === pending
+        ? { ...pending, saving: false, error } : latest);
+      return error;
     }
     const err = await autonomy.access.setProfile(profile, options);
     await refreshResolvedSettings();
@@ -1107,6 +1123,10 @@ export default function SettingsView({
               spendValue={spendValue}
               onSpendDraftChange={setSpendDraft}
               onSpendCommit={commitSpendLimit}
+              accessFeedback={saveScope === "project" ? {
+                saving: autonomy.access.saving || !!projectAccessFeedback?.saving,
+                error: projectAccessFeedback?.error ?? null,
+              } : undefined}
               effectiveAccessProfile={effectiveAccessProfile}
               onAccessProfileChange={(profile, options) =>
                 handleAccessProfileChange(profile, options)

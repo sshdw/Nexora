@@ -1804,7 +1804,7 @@
     var(--nex-sys-motion-easing-standard);
 }
 
-.nex-access-option:hover:not(:disabled),
+.nex-access-option:hover:not(:disabled, [aria-disabled="true"]),
 .nex-access-option[aria-checked="true"] {
   background: var(--bg-surface-2);
 }
@@ -1814,7 +1814,7 @@
   outline-offset: -2px;
 }
 
-.nex-access-option:disabled {
+.nex-access-option:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.5;
   cursor: default;
 }
