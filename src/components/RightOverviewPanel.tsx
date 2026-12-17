@@ -440,7 +440,6 @@ export default function RightOverviewPanel({
             className="nex-inspector-pane"
           >
             <FilesTab
-              key={workspaceRoot ?? ""}
               workspaceRoot={workspaceRoot}
               conversationId={conversationId}
               targetFile={targetFile?.workspaceRoot === workspaceRoot ? targetFile : null}
@@ -474,6 +473,7 @@ export default function RightOverviewPanel({
             className="nex-inspector-pane"
           >
             <SubagentsTab
+              workspaceRoot={workspaceRoot}
               runs={runs}
               selected={selectedSubagent}
               onSelect={onSelectSubagent}

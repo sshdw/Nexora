@@ -543,25 +543,6 @@
   gap: var(--space-xxs);
 }
 
-.nex-files-folder-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xxxs);
-}
-
-.nex-files-folder-label {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  padding: var(--space-xxs) 0;
-  font-family: var(--font-mono);
-  font-size: var(--type-size-label-small);
-  color: var(--text-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .nex-files-list {
   list-style: none;
   margin: 0;
@@ -569,6 +550,20 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-xxxs);
+}
+
+.nex-files-list .nex-files-list {
+  margin-inline-start: var(--space-sm);
+}
+
+.nex-files-folder-row {
+  font-weight: var(--type-weight-medium);
+}
+
+.nex-files-disclosure {
+  flex: none;
+  inline-size: var(--space-xs);
+  text-align: center;
 }
 
 .nex-files-row {
@@ -649,6 +644,75 @@
   white-space: nowrap;
 }
 
+.nex-files-preview-path ol,
+.nex-files-preview-path li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xxs);
+}
+
+.nex-files-preview-path ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.nex-files-preview-path li {
+  min-inline-size: 0;
+  color: var(--muted-foreground);
+}
+
+.nex-files-preview-path li > span:last-child,
+.nex-files-preview-path li > button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nex-files-preview-path svg {
+  flex: none;
+  inline-size: var(--space-sm);
+  block-size: var(--space-sm);
+}
+
+.nex-files-preview-path button {
+  min-inline-size: 0;
+  padding: var(--space-xxxs);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nex-files-preview-path button:focus-visible {
+  outline: var(--space-xxxs) solid var(--ring);
+  outline-offset: calc(-1 * var(--space-xxxs));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-files-preview-path button:hover { color: var(--foreground); }
+}
+
+.nex-files-preview-path li[aria-current="page"] {
+  flex-shrink: 0;
+  max-inline-size: 100%;
+  color: var(--foreground);
+}
+
+.nex-files-preview-meta {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: var(--type-size-label-small);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nex-files-search-field,
+  .nex-files-row { transition: none; }
+}
+
 .nex-files-preview-anchor {
   flex: none;
   padding: var(--space-xxxs) var(--space-1-5);
@@ -682,8 +746,8 @@
 
 .nex-files-code-line.is-highlighted {
   background: var(--bg-surface-2);
-  border-inline-start: 2px solid var(--tick);
-  padding-inline-start: calc(var(--space-md) - 2px);
+  border-inline-start: var(--space-xxxs) solid var(--foreground);
+  padding-inline-start: calc(var(--space-md) - var(--space-xxxs));
 }
 
 .nex-files-line-num {
@@ -697,6 +761,14 @@
 
 .nex-files-line-text {
   color: var(--foreground);
+}
+
+.nex-files-syntax-comment { color: var(--text-3); }
+.nex-files-syntax-punctuation { color: var(--muted-foreground); }
+.nex-files-syntax-string { color: var(--foreground); }
+.nex-files-syntax-keyword {
+  color: var(--foreground);
+  font-weight: var(--type-weight-medium);
 }
 
 .nex-files-notice {
@@ -801,6 +873,10 @@
   color: var(--muted-foreground);
 }
 
+.nex-subagents-status-dot {
+  display: none;
+}
+
 .nex-subagents-detail {
   min-width: 0;
   display: flex;
@@ -878,10 +954,28 @@
   .nex-subagents-rail-list > li { flex: none; }
 
   .nex-subagents-row {
-    width: auto;
-    max-width: var(--subagents-rail-width);
-    min-width: var(--control-h-std);
+    justify-content: center;
+    inline-size: var(--control-h-compact);
+    min-block-size: var(--control-h-compact);
+    padding: 0;
   }
+
+  .nex-subagents-row-title,
+  .nex-subagents-row-id,
+  .nex-subagents-status-icon { display: none; }
+
+  .nex-subagents-status-dot {
+    display: block;
+    inline-size: var(--space-xs);
+    block-size: var(--space-xs);
+    border-radius: var(--radius-full);
+    background: var(--muted-foreground);
+  }
+
+  .nex-subagents-row[data-status="running"] .nex-subagents-status-dot { background: var(--foreground); }
+  .nex-subagents-row[data-status="completed"] .nex-subagents-status-dot { background: var(--state-ok); }
+  .nex-subagents-row[data-status="failed"] .nex-subagents-status-dot { background: var(--state-err); }
+  .nex-subagents-row[data-status="timed_out"] .nex-subagents-status-dot { background: var(--state-warn); }
 }
 
 .nex-subagents-prompt-box {
@@ -910,6 +1004,26 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-xxs);
+}
+
+.nex-subagents-changed-file {
+  max-inline-size: 100%;
+  padding: var(--space-xxs) var(--space-xs);
+  border: 1px solid var(--input);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  text-align: start;
+  cursor: pointer;
+}
+
+.nex-subagents-changed-file:focus-visible {
+  outline: var(--space-xxxs) solid var(--ring);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nex-subagents-changed-file:hover { background: var(--bg-surface-2); }
 }
 
 /* ---- Tab 5: Background Tasks (`#28`, `#33`) ---- */

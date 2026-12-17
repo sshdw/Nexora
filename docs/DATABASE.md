@@ -55,7 +55,7 @@ FTS5 virtual tables are used for full-text search.
 
 ## 4. Schema Versioning
 
-Schema changes are tracked in the `schema_version` table. Each migration inserts exactly one new row containing a monotonically increasing version number and an application timestamp. Version numbers are unique and strictly increasing. The current schema version is determined by the maximum version number present (`MAX(version)`), which therefore always represents the current schema version. The current implemented schema version is **v21**. The Nexora 2.0.0 release has not shipped.
+Schema changes are tracked in the `schema_version` table. Each migration inserts exactly one new row containing a monotonically increasing version number and an application timestamp. Version numbers are unique and strictly increasing. The current schema version is determined by the maximum version number present (`MAX(version)`), which therefore always represents the current schema version. The current implemented schema version is **v22**. The Nexora 2.0.0 release has not shipped.
 
 **Rationale:** This provides an unambiguous, ordered migration path and prevents the application from running against an unrecognized schema version.
 
@@ -98,6 +98,8 @@ v19 adds `run_plans` and `run_continuations` (plus their indexes) for structured
 v20 rebuilds `durable_run_events` (using the v5/v7/v13 validated rebuild pattern with `PRAGMA foreign_keys=OFF/ON` outside the transaction) to support `context_compacted` journal events, and adds `conversation_compactions` for structured compaction checkpoints.
 
 v21 (Stage 14 PR 10, `#49`) adds `conversations.title_edited_by_user INTEGER NOT NULL DEFAULT 0` as a plain additive `ALTER TABLE ADD COLUMN` forward-only migration (no table rebuild, no FK toggle). Existing and newly created conversations default to `0`; manual renames set `1` so background auto-title generation never overwrites a user-chosen title, even when manually renamed to a default-looking title.
+
+v22 (Stage 15 PR 8, `#63`) adds the nullable `agent_runs.subagent_snapshots` column for bounded, redacted Inspector history, not executable state.
 
 ---
 

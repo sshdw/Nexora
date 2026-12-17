@@ -233,7 +233,14 @@ function mergeStoredSubagents(
   }
   if (!Array.isArray(parsed)) return current;
   let next = current;
-  for (const snap of parsed.filter(isStoredSubagent)) {
+  for (const stored of parsed.filter(isStoredSubagent)) {
+    const snap: SubagentSnapshot = {
+      ...stored,
+      steps: stored.steps?.map((step) => ({
+        ...step,
+        changed_file_workspace: undefined,
+      })),
+    };
     const prior = next?.find((child) => child.subagent_id === snap.subagent_id);
     if (!prior) {
       next = upsertSubagent(next, snap);
@@ -1237,6 +1244,7 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
                 target: gov.target,
                 status: gov.status,
                 observation: gov.observation,
+                changed_file_workspace: gov.changed_file_workspace,
               }),
             };
           }

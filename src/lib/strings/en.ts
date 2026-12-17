@@ -2150,6 +2150,9 @@ export const en = {
   "inspector.filesListTruncated":
     "Only part of the workspace could be listed. You can still open a file by path.",
   "inspector.filesListAria": "Workspace files",
+  "inspector.filesAllIgnored": "Everything here is ignored by .gitignore.",
+  "inspector.filesBreadcrumb": "File path",
+  "inspector.filesLineCount": "Lines: {n}",
   "inspector.filesEmptyTitle": "No files discovered",
   "inspector.filesEmpty": "No workspace files discovered yet.",
   "inspector.filesNoMatchTitle": "No matching files",

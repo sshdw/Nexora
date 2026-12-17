@@ -17,6 +17,7 @@ export function getWorkspaceRoot(): Promise<string> {
 export interface WorkspaceFileTree {
   files: string[];
   truncated: boolean;
+  all_ignored?: boolean;
 }
 
 /** List paths under the active workspace. The root identifies the requested

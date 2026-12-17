@@ -1226,15 +1226,15 @@
 .nex-setup-check {
   width: 14px;
   height: 14px;
-  color: var(--state-ok);
+  color: var(--foreground);
 }
 
-.nex-setup-dot {
-  display: block;
-  width: 6px;
-  height: 6px;
+.nex-setup-ring {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--text-3);
   border-radius: var(--radius-full);
-  background: var(--text-3);
 }
 
 .nex-setup-step-label {

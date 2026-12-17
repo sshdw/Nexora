@@ -1262,6 +1262,7 @@ impl<'a> AgentRunner<'a> {
                         status: Some("succeeded".to_string()),
                         observation: preview,
                         verified_model_preview: true,
+                        changed_file_workspace: None,
                         verified_history_path: None,
                     },
                 );

@@ -14,6 +14,7 @@ import {
 import Button from "../Button";
 import MessageMarkdown from "../MessageMarkdown";
 import { RobotIcon } from "../icons";
+import { parseFileTarget } from "./FilesTab";
 import PanelEmptyState from "./PanelEmptyState";
 
 export { resolveSubagentPrompt } from "../../lib/subagentPrompt";
@@ -30,6 +31,7 @@ export interface SubagentsTabProps {
   onKillSubagent?: (runId: number, subagentId: string) => void;
   onLoadRunSteps?: (runId: number) => void;
   onOpenFile?: (path: string) => void;
+  workspaceRoot?: string | null;
 }
 
 interface SubagentItem {
@@ -85,7 +87,7 @@ export function extractSubagentChangedFiles(subagent: SubagentView): string[] {
       // Never reinterpret an older absolute or ambiguous display target
       // as a file relative to the active workspace.
       if (
-        path && !path.includes("\\") && !path.includes(":") &&
+        path && !/[\\:]/.test(path) && !Array.from(path).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) &&
         path.split("/").every((part) => part && !part.endsWith(".") && !part.endsWith(" "))
       ) found.add(path);
     }
@@ -94,7 +96,7 @@ export function extractSubagentChangedFiles(subagent: SubagentView): string[] {
 }
 
 export default function SubagentsTab({
-  runs, selected, onSelect, onKillSubagent, onLoadRunSteps, onOpenFile,
+  runs, selected, onSelect, onKillSubagent, onLoadRunSteps, onOpenFile, workspaceRoot,
 }: SubagentsTabProps) {
   const { t } = useStrings();
   const items = useMemo(() => runs.flatMap((run) =>
@@ -142,9 +144,10 @@ export default function SubagentsTab({
                 return (
                   <li key={childKey}>
                     <button type="button" className="nex-subagents-row" title={label} aria-label={label}
-                      data-subagent-rail-key={childKey} aria-pressed={item === child}
+                      data-subagent-rail-key={childKey} data-status={subagent.status} aria-pressed={item === child}
                       onClick={() => onSelect({ runId: run.run_id, subagentId: subagent.subagent_id })}>
                       <SubagentStatusGlyph status={subagent.status} />
+                      <span className="nex-subagents-status-dot" aria-hidden="true" />
                       <span className="nex-subagents-row-title">{subagent.title}</span>
                       <span className="nex-subagents-row-id">{childKey}</span>
                     </button>
@@ -158,7 +161,8 @@ export default function SubagentsTab({
       <div className="nex-inspector-scroll nex-subagents-reader"
         key={item ? `${conversationId}:${runId}:${item.subagent.subagent_id}` : "empty"}>
         {item ? (
-          <SubagentReader item={item} onKillSubagent={onKillSubagent} onOpenFile={onOpenFile} />
+          <SubagentReader item={item} onKillSubagent={onKillSubagent} onOpenFile={onOpenFile}
+            workspaceRoot={workspaceRoot} />
         ) : (
           <PanelEmptyState icon={<RobotIcon size={20} />}
             title={t(items.length ? "inspector.subagentsSelect" : "inspector.subagentsEmptyTitle")}
@@ -176,15 +180,24 @@ function displayStepTarget(step: SubagentView["steps"][number]): string | null {
 }
 
 function SubagentReader({
-  item: { run, subagent }, onKillSubagent, onOpenFile,
+  item: { run, subagent }, onKillSubagent, onOpenFile, workspaceRoot,
 }: {
   item: SubagentItem;
   onKillSubagent: SubagentsTabProps["onKillSubagent"];
   onOpenFile: SubagentsTabProps["onOpenFile"];
+  workspaceRoot: SubagentsTabProps["workspaceRoot"];
 }) {
   const { t, locale } = useStrings();
   const prompt = resolveSubagentPrompt(run, subagent);
   const files = extractSubagentChangedFiles(subagent);
+  // A historical filename is not proof of where it was written. Only the
+  // live native dispatcher can attest a successful write in this exact root.
+  const openableFiles = new Set(workspaceRoot && onOpenFile
+    ? subagent.steps.filter((step) =>
+      step.changed_file_workspace === workspaceRoot && step.status === "succeeded" &&
+      (step.tool_name === "write_file" || step.tool_name === "edit_file")
+    ).map((step) => step.target)
+    : []);
   const duration = formatRunDuration(subagent.started_at, subagent.finished_at, locale);
   const parentCanStop = run.finished_at === null &&
     ["running", "paused", "budget_exhausted", "spend_limit_exceeded"].includes(run.status);
@@ -263,11 +276,15 @@ function SubagentReader({
       {files.length > 0 && (
         <section className="nex-subagents-detail-section">
           <h4 className="nex-inspector-group-title">{t("inspector.subagentsChangedFilesHeading", { n: files.length })}</h4>
-          {/* A verified relative path does not prove the original execution
-              root matches the Files reader's current authorized root. */}
           <ul className="nex-subagents-changed-list">
             {files.map((file) => (
-              <li key={file}><code>{file}</code></li>
+              <li key={file}>
+                {onOpenFile && openableFiles.has(file) && parseFileTarget(file).path === file ? (
+                  <button type="button" className="nex-subagents-changed-file" onClick={() => onOpenFile(file)}>
+                    <code>{file}</code>
+                  </button>
+                ) : <code>{file}</code>}
+              </li>
             ))}
           </ul>
         </section>

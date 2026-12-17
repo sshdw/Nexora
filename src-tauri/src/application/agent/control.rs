@@ -261,6 +261,9 @@ pub(crate) enum AgentRunEvent {
         /// Set only by the model-turn producer, after display redaction.
         #[serde(skip)]
         verified_model_preview: bool,
+        /// Set by the manager only for a certified live change in the parent workspace.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        changed_file_workspace: Option<String>,
         /// Tool path certified by the dispatcher, never serialized to the live wire.
         #[serde(skip)]
         verified_history_path: Option<super::dispatch::VerifiedSubagentPath>,

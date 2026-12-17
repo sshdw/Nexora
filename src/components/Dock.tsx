@@ -488,7 +488,7 @@ export function LeftSidebar({
                           onClick={step.onAction}
                         >
                           <span className="nex-setup-glyph" aria-hidden="true">
-                            <span className="nex-setup-dot" />
+                            <span className="nex-setup-ring" />
                           </span>
                           <span className="nex-setup-step-label">
                             {step.label}
@@ -524,10 +524,7 @@ export function LeftSidebar({
                                 className="nex-setup-glyph"
                                 aria-hidden="true"
                               >
-                                <CheckIcon
-                                  size={16}
-                                  className="nex-setup-check"
-                                />
+                                <CheckIcon size={16} className="nex-setup-check" />
                               </span>
                               <span className="nex-setup-step-label">
                                 {step.label}
@@ -543,7 +540,7 @@ export function LeftSidebar({
                                 className="nex-setup-glyph"
                                 aria-hidden="true"
                               >
-                                <span className="nex-setup-dot" />
+                                <span className="nex-setup-ring" />
                               </span>
                               <span className="nex-setup-step-label">
                                 {step.label}
