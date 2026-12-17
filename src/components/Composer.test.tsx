@@ -706,6 +706,54 @@ describe("composer — the one action (D2 / R5-07)", () => {
     expect(props.onSubmit).toHaveBeenCalledOnce();
   });
 
+  it.each(["Enter", "Space", "assistive click"])(
+    "keeps a stale pointer press guarded across an independent %s activation",
+    (activation) => {
+      const { props, rerender } = renderComposer({
+        liveRunId: 7,
+        draft: "keep",
+        canSend: true,
+        onClarifyNow: vi.fn(),
+      });
+      const primary = screen.getByRole("button", { name: "Send clarification" });
+      fireEvent.pointerDown(primary, { pointerId: 4, button: 0 });
+      rerender(<LocaleProvider><Composer {...props} liveRunId={null} /></LocaleProvider>);
+      if (activation === "Enter") fireEvent.keyDown(primary, { key: "Enter" });
+      if (activation === "Space") {
+        fireEvent.keyDown(primary, { key: " " });
+        expect(fireEvent.keyUp(primary, { key: " " })).toBe(true);
+      }
+      fireEvent.click(primary, { detail: 0 });
+      expect(props.onSubmit).toHaveBeenCalledOnce();
+
+      rerender(<LocaleProvider><Composer {...props} draft="" liveRunId={8} /></LocaleProvider>);
+      expect(screen.getByRole("button", { name: "Stop agent run" })).toBe(primary);
+      fireEvent.pointerUp(primary, { pointerId: 4, button: 0 });
+      fireEvent.lostPointerCapture(primary, { pointerId: 4 });
+      fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, pointerId: 4 }));
+      expect(props.onStop).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(primary, { pointerId: 4, button: 0 });
+      fireEvent.pointerUp(primary, { pointerId: 4, button: 0 });
+      fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, pointerId: 4 }));
+      expect(props.onStop).toHaveBeenCalledOnce();
+    }
+  );
+
+  it("consumes only the matching pointer record on cancel or click", () => {
+    const { props, rerender } = renderComposer({ liveRunId: 7 });
+    const primary = screen.getByRole("button", { name: "Stop agent run" });
+    fireEvent.pointerDown(primary, { pointerId: 4, button: 0 });
+    fireEvent.pointerDown(primary, { pointerId: 9, button: 0 });
+    fireEvent.pointerCancel(primary, { pointerId: 9 });
+    rerender(<LocaleProvider><Composer {...props} liveRunId={8} /></LocaleProvider>);
+    fireEvent.pointerDown(primary, { pointerId: 11, button: 0 });
+    fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, pointerId: 11 }));
+    expect(props.onStop).toHaveBeenCalledOnce();
+    fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, pointerId: 4 }));
+    expect(props.onStop).toHaveBeenCalledOnce();
+  });
+
   it("cancels held Space when live Steer becomes Send, without eating fresh or AT activation", () => {
     const { props, rerender } = renderComposer({
       draft: "keep",

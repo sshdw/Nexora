@@ -393,12 +393,43 @@ export default function Composer({
   const showStop = live && !canLiveSteer;
   const primaryAction = showStop ? "stop" : canLiveSteer ? "steer" : "send";
   const primaryDisabled = live ? canLiveSteer && liveActionBusy : !canSend;
-  const pressedAction = useRef<{ action: typeof primaryAction; run: number | null } | null>(null);
+  const primaryButtonRef = useRef<HTMLButtonElement>(null);
+  const pointerPresses = useRef(
+    new Map<number, { action: typeof primaryAction; run: number | null }>()
+  );
+  const releasedPointer = useRef<number | null>(null);
   const spacePressed = useRef(false);
   useLayoutEffect(() => {
     spacePressed.current = false;
   }, [primaryAction, liveRunId, primaryDisabled]);
   const canAttach = !busy && !attachmentsBusy && !live;
+
+  useEffect(() => {
+    const finishPointer = (event: PointerEvent) => {
+      if (!pointerPresses.current.has(event.pointerId)) return;
+      if (
+        event.type === "pointerup" &&
+        event.target instanceof Node &&
+        primaryButtonRef.current?.contains(event.target)
+      ) {
+        // A legacy MouseEvent click can follow pointerup without carrying
+        // its ID. Keep the release for that path. Capture loss is not a
+        // cancellation: a click can follow implicit capture release.
+        releasedPointer.current = event.pointerId;
+      } else {
+        pointerPresses.current.delete(event.pointerId);
+        if (releasedPointer.current === event.pointerId) {
+          releasedPointer.current = null;
+        }
+      }
+    };
+    document.addEventListener("pointerup", finishPointer, true);
+    document.addEventListener("pointercancel", finishPointer, true);
+    return () => {
+      document.removeEventListener("pointerup", finishPointer, true);
+      document.removeEventListener("pointercancel", finishPointer, true);
+    };
+  }, []);
 
   // Cancel any pending handoff animation frame on unmount.
   useEffect(() => {
@@ -2021,6 +2052,7 @@ export default function Composer({
                   stop   light plate + filled square (live run, empty draft)
                   steer  light plate + arrow (clarify, with Stop still available beside it) */}
               <Button
+                ref={primaryButtonRef}
                 size="icon"
                 variant="default"
                 className={
@@ -2068,17 +2100,34 @@ export default function Composer({
                 onBlur={() => {
                   spacePressed.current = false;
                 }}
-                onPointerDown={() => {
-                  pressedAction.current = { action: primaryAction, run: liveRunId };
+                onPointerDown={(event) => {
+                  if (event.button !== 0) return;
+                  pointerPresses.current.set(event.pointerId, {
+                    action: primaryAction,
+                    run: liveRunId,
+                  });
                 }}
-                onPointerCancel={() => { pressedAction.current = null; }}
                 onClick={(event) => {
-                  const pressed = pressedAction.current;
-                  pressedAction.current = null;
-                  // A run can finish while the pointer is held. Never turn
-                  // that release into a different operation on the same seat.
-                  if (event.detail > 0 && pressed &&
-                      (pressed.action !== primaryAction || pressed.run !== liveRunId)) return;
+                  const native = event.nativeEvent;
+                  const pointerId =
+                    "pointerId" in native && typeof native.pointerId === "number"
+                      ? native.pointerId
+                      : event.detail > 0
+                        ? releasedPointer.current
+                        : null;
+                  if (pointerId !== null && pointerId >= 0) {
+                    const pressed = pointerPresses.current.get(pointerId);
+                    pointerPresses.current.delete(pointerId);
+                    if (releasedPointer.current === pointerId) {
+                      releasedPointer.current = null;
+                    }
+                    // A fresh keyboard/AT click never consumes a held
+                    // pointer. Its later release must not act on a new run.
+                    if (
+                      pressed &&
+                      (pressed.action !== primaryAction || pressed.run !== liveRunId)
+                    ) return;
+                  }
                   if (showStop) onStop();
                   else if (canLiveSteer) onClarifyNow?.();
                   else submitDraft();
