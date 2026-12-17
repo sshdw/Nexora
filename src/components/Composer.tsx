@@ -394,12 +394,14 @@ export default function Composer({
   const primaryAction = showStop ? "stop" : canLiveSteer ? "steer" : "send";
   const primaryDisabled = live ? canLiveSteer && liveActionBusy : !canSend;
   const primaryButtonRef = useRef<HTMLButtonElement>(null);
-  const pointerPresses = useRef(
-    new Map<number, { action: typeof primaryAction; run: number | null }>()
-  );
+  const primaryGeneration = useRef(0);
+  const pointerPresses = useRef(new Map<number, number>());
   const releasedPointer = useRef<number | null>(null);
   const spacePressed = useRef(false);
   useLayoutEffect(() => {
+    // Age held gestures on every committed change, even if the seat later
+    // returns to its original operation (e.g. Send → Stop → Send).
+    primaryGeneration.current += 1;
     spacePressed.current = false;
   }, [primaryAction, liveRunId, primaryDisabled]);
   const canAttach = !busy && !attachmentsBusy && !live;
@@ -2102,10 +2104,10 @@ export default function Composer({
                 }}
                 onPointerDown={(event) => {
                   if (event.button !== 0) return;
-                  pointerPresses.current.set(event.pointerId, {
-                    action: primaryAction,
-                    run: liveRunId,
-                  });
+                  pointerPresses.current.set(
+                    event.pointerId,
+                    primaryGeneration.current
+                  );
                 }}
                 onClick={(event) => {
                   const native = event.nativeEvent;
@@ -2116,7 +2118,7 @@ export default function Composer({
                         ? releasedPointer.current
                         : null;
                   if (pointerId !== null && pointerId >= 0) {
-                    const pressed = pointerPresses.current.get(pointerId);
+                    const pressedGeneration = pointerPresses.current.get(pointerId);
                     pointerPresses.current.delete(pointerId);
                     if (releasedPointer.current === pointerId) {
                       releasedPointer.current = null;
@@ -2124,8 +2126,8 @@ export default function Composer({
                     // A fresh keyboard/AT click never consumes a held
                     // pointer. Its later release must not act on a new run.
                     if (
-                      pressed &&
-                      (pressed.action !== primaryAction || pressed.run !== liveRunId)
+                      pressedGeneration !== undefined &&
+                      pressedGeneration !== primaryGeneration.current
                     ) return;
                   }
                   if (showStop) onStop();

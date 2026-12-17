@@ -740,6 +740,60 @@ describe("composer — the one action (D2 / R5-07)", () => {
     }
   );
 
+  it("rejects held Send after Enter, a complete intervening run, and a new unsent draft", () => {
+    const { props, rerender } = renderComposer({
+      draft: "First draft",
+      canSend: true,
+      onClarifyNow: vi.fn(),
+    });
+    const show = (changes: Partial<ComposerProps>) =>
+      rerender(<LocaleProvider><Composer {...props} {...changes} /></LocaleProvider>);
+    const primary = screen.getByRole("button", { name: "Send message" });
+    const pointer = { pointerId: 4, button: 0 };
+    const release = () => {
+      fireEvent.pointerUp(primary, pointer);
+      fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, ...pointer }));
+    };
+    fireEvent.pointerDown(primary, pointer);
+    fireEvent.keyDown(primary, { key: "Enter" });
+    fireEvent.click(primary, { detail: 0 });
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+
+    show({ draft: "", canSend: false, liveRunId: 7 });
+    expect(screen.getByRole("button", { name: "Stop agent run" })).toBe(primary);
+    show({ draft: "Next unfinished draft", canSend: false, liveRunId: 7 });
+    expect(screen.getByRole("button", { name: "Send clarification" })).toBe(primary);
+    show({ draft: "Next unfinished draft" });
+    expect(screen.getByRole("button", { name: "Send message" })).toBe(primary);
+    release();
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+    expect(props.onStop).not.toHaveBeenCalled();
+    expect(props.onClarifyNow).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Message")).toHaveValue("Next unfinished draft");
+
+    fireEvent.pointerDown(primary, pointer);
+    release();
+    expect(props.onSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates a held pointer on a disabled pulse but not an unrelated commit", () => {
+    const { props, rerender } = renderComposer({ draft: "ready", canSend: true });
+    const primary = screen.getByRole("button", { name: "Send message" });
+    fireEvent.pointerDown(primary);
+    rerender(<LocaleProvider><Composer {...props} canSend={false} /></LocaleProvider>);
+    expect(primary).toBeDisabled();
+    rerender(<LocaleProvider><Composer {...props} /></LocaleProvider>);
+    fireEvent.pointerUp(primary);
+    fireEvent.click(primary, { detail: 1 }); // Legacy MouseEvent.
+    expect(props.onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(primary);
+    rerender(<LocaleProvider><Composer {...props} contextRevision="unrelated" /></LocaleProvider>);
+    fireEvent.pointerUp(primary);
+    fireEvent.click(primary, { detail: 1 });
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+  });
+
   it("consumes only the matching pointer record on cancel or click", () => {
     const { props, rerender } = renderComposer({ liveRunId: 7 });
     const primary = screen.getByRole("button", { name: "Stop agent run" });
