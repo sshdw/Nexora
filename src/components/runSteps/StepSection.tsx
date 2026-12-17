@@ -334,6 +334,7 @@ export const StepSection = memo(function StepSection({
   onCollapseStep,
   checkpoint = null,
   onRevertCheckpoint,
+  revertDisabled = false,
   reverting = false,
 }: {
   step: AgentStepView;
@@ -348,7 +349,11 @@ export const StepSection = memo(function StepSection({
   onExpandStep?: (runId: number, seq: number) => void;
   onCollapseStep?: (runId: number, seq: number) => void;
   checkpoint?: FileCheckpoint | null;
-  onRevertCheckpoint?: (checkpointId: number) => void;
+  onRevertCheckpoint?: (
+    checkpoint: FileCheckpoint,
+    origin: HTMLButtonElement
+  ) => void;
+  revertDisabled?: boolean;
   reverting?: boolean;
 }) {
   const { locale, t } = useStrings();
@@ -484,8 +489,10 @@ export const StepSection = memo(function StepSection({
                       <Button
                         variant="quiet"
                         size="sm"
-                        disabled={reverting}
-                        onClick={() => onRevertCheckpoint(checkpoint.id)}
+                        disabled={revertDisabled || reverting}
+                        onClick={(event) =>
+                          onRevertCheckpoint(checkpoint, event.currentTarget)
+                        }
                       >
                         {reverting
                           ? t("agent.checkpointReverting")

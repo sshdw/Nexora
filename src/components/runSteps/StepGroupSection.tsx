@@ -36,6 +36,7 @@ export const StepGroupSection = memo(function StepGroupSection({
   onCollapseStep,
   checkpointForStep,
   onRevertCheckpoint,
+  revertDisabled = false,
   revertingKey,
 }: {
   group: StepGroup;
@@ -46,7 +47,11 @@ export const StepGroupSection = memo(function StepGroupSection({
   onExpandStep?: (runId: number, seq: number) => void;
   onCollapseStep?: (runId: number, seq: number) => void;
   checkpointForStep?: (step: AgentStepView) => FileCheckpoint | null;
-  onRevertCheckpoint?: (checkpointId: number) => void;
+  onRevertCheckpoint?: (
+    checkpoint: FileCheckpoint,
+    origin: HTMLButtonElement
+  ) => void;
+  revertDisabled?: boolean;
   revertingKey?: string | null;
 }) {
   const { locale, t } = useStrings();
@@ -110,6 +115,7 @@ export const StepGroupSection = memo(function StepGroupSection({
               onCollapseStep={onCollapseStep}
               checkpoint={cp}
               onRevertCheckpoint={onRevertCheckpoint}
+              revertDisabled={revertDisabled}
               reverting={cp !== null && revertingKey === `file:${cp.id}`}
             />
           );

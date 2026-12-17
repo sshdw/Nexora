@@ -2508,3 +2508,200 @@ describe("folded activity recovery", () => {
     }
   );
 });
+
+describe("scoped revert decisions", () => {
+  function runWithEdits(overrides: Partial<AgentRunView> = {}) {
+    const steps = [1, 2].map((id) =>
+      stepView({
+        id,
+        step_id: id,
+        seq: id,
+        tool_name: "edit_file",
+        arguments: JSON.stringify({ path: `src/file${id}.ts` }),
+        status: "failed",
+      })
+    );
+    return runView({
+      steps,
+      checkpoints_loaded: true,
+      checkpoints: steps.map(({ id }) =>
+        checkpointRow({
+          id: 100 + id,
+          step_id: id,
+          turn_index: id,
+          relative_path: `src/file${id}.ts`,
+          tool_name: "edit_file",
+        })
+      ),
+      ...overrides,
+    });
+  }
+
+  function delayedReverts() {
+    const replies: ((result: RevertOutcome) => void)[] = [];
+    const revert = vi.fn<NonNullable<AgentRunStepsProps["onRevertCheckpoint"]>>(
+      () =>
+        new Promise<RevertOutcome>((reply) => {
+          replies.push(reply);
+        })
+    );
+    const resolve = async (
+      n: number,
+      result: RevertOutcome = {
+        status: "conflict",
+        message: "Synthetic conflict",
+      }
+    ) => act(async () => replies[n](result));
+    return { revert, resolve };
+  }
+
+  function revealFoldedEdits(container: HTMLElement) {
+    fireEvent.click(disclosure(container)!);
+    for (const row of screen.getAllByRole("button", { name: /Edited.*file/ })) {
+      fireEvent.click(row);
+    }
+    return screen.getAllByRole("button", { name: "Revert" });
+  }
+
+  it("serializes same-frame file activation, pending decision, and explicit Force", async () => {
+    const { revert, resolve } = delayedReverts();
+    const ui = renderRun(runWithEdits(), { onRevertCheckpoint: revert });
+    const [first, second] = revealFoldedEdits(ui.container);
+    act(() => {
+      first.focus();
+      first.click();
+      second.click();
+      first.click();
+    });
+    expect(revert.mock.calls).toEqual([[7, 101, false]]);
+    expect(second).toBeDisabled();
+    await resolve(0);
+    const firstDialog = screen.getByRole("alertdialog");
+    expect(firstDialog).toHaveAccessibleDescription(/src\/file1\.ts/);
+    const cancel = within(firstDialog).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    expect(second).toBeDisabled();
+    fireEvent.click(cancel);
+    expect(first).toHaveFocus();
+    expect(second).toBeEnabled();
+    expect(revert.mock.calls).toEqual([[7, 101, false]]);
+
+    act(() => {
+      second.focus();
+      second.click();
+    });
+    await resolve(1);
+    const secondDialog = screen.getByRole("alertdialog");
+    expect(secondDialog).not.toBe(firstDialog);
+    expect(secondDialog).toHaveAccessibleDescription(/src\/file2\.ts/);
+    const force = within(secondDialog).getByRole("button", {
+      name: "Force revert",
+    });
+    act(() => {
+      force.focus();
+      force.click();
+      force.click();
+      first.click();
+    });
+    expect(revert.mock.calls).toEqual([
+      [7, 101, false],
+      [7, 102, false],
+      [7, 102, true],
+    ]);
+    await resolve(2);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Synthetic conflict");
+    expect(first).toBeEnabled();
+    fireEvent.click(force);
+    expect(revert).toHaveBeenCalledTimes(3);
+    fireEvent.click(first);
+    expect(revert.mock.calls[3]).toEqual([7, 101, false]);
+    await resolve(3, { status: "reverted" });
+  });
+
+  it.each(["conversation", "run"] as const)(
+    "ignores a late conflict and restores no stale focus after switching %s",
+    async (scope) => {
+      const { revert, resolve } = delayedReverts();
+      const ui = renderRun(runWithEdits(), { onRevertCheckpoint: revert });
+      const [old] = revealFoldedEdits(ui.container);
+      act(() => {
+        old.focus();
+        old.click();
+      });
+      const next =
+        scope === "conversation" ? { conversation_id: 2 } : { run_id: 8 };
+      ui.rerenderRun(runWithEdits(next));
+      const dialogRunId = next.run_id ?? 7;
+      const [, current] = revealFoldedEdits(ui.container);
+      act(() => {
+        current.focus();
+        current.click();
+      });
+      await resolve(1);
+      const currentDialog = screen.getByRole("alertdialog");
+      expect(currentDialog).toHaveAccessibleDescription(/src\/file2\.ts/);
+      const cancel = within(currentDialog).getByRole("button", {
+        name: "Cancel",
+      });
+      await resolve(0);
+      expect(screen.getByRole("alertdialog")).toBe(currentDialog);
+      expect(currentDialog).toHaveAccessibleDescription(/src\/file2\.ts/);
+      expect(cancel).toHaveFocus();
+      fireEvent.click(
+        within(currentDialog).getByRole("button", { name: "Force revert" })
+      );
+      expect(revert.mock.calls).toEqual([
+        [7, 101, false],
+        [dialogRunId, 102, false],
+        [dialogRunId, 102, true],
+      ]);
+      await resolve(2, { status: "reverted" });
+    }
+  );
+
+  it("blocks grouped rows, checkpoint-list buttons, and turn reverts while one turn decision owns the run", async () => {
+    const { revert, resolve } = delayedReverts();
+    const onRevertCheckpoint = vi
+      .fn()
+      .mockResolvedValue({ status: "reverted" });
+    const original = runWithEdits();
+    const repeated = original.steps.map((step) => ({
+      ...step,
+      arguments: '{"path":"src/file1.ts"}',
+    }));
+    renderRun(runWithEdits({ steps: repeated }), {
+      onRevertCheckpoint,
+      onRevertTurn: revert,
+    });
+    const group = screen.getByRole("button", { name: /Hide 2 tool calls/ });
+    const groupRows = within(
+      document.getElementById(group.getAttribute("aria-controls")!)!
+    ).getAllByRole("button", { name: /Edited.*file/ });
+    for (const row of groupRows) fireEvent.click(row);
+    expect(screen.getAllByRole("button", { name: "Revert" })).toHaveLength(4);
+    const turn = screen.getAllByRole("button", { name: "Revert turn" })[0];
+    act(() => {
+      turn.focus();
+      turn.click();
+    });
+    for (const file of screen.getAllByRole("button", { name: "Revert" })) {
+      expect(file).toBeDisabled();
+    }
+    await resolve(0);
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveAccessibleDescription(/Turn 2/);
+    for (const file of screen.getAllByRole("button", { name: "Revert" })) {
+      expect(file).toBeDisabled();
+    }
+    expect(onRevertCheckpoint).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Force revert" })
+    );
+    expect(revert.mock.calls).toEqual([
+      [7, 1, false],
+      [7, 1, true],
+    ]);
+    await resolve(1, { status: "reverted" });
+  });
+});

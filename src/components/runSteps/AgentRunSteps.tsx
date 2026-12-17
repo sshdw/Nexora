@@ -90,8 +90,28 @@ export interface AgentRunStepsProps {
 }
 
 type RevertTarget =
-  | { kind: "file"; checkpointId: number }
-  | { kind: "turn"; turnIndex: number };
+  | Readonly<{ kind: "file"; checkpointId: number; path: string }>
+  | Readonly<{ kind: "turn"; turnIndex: number }>;
+
+type RevertOperation = Readonly<{ id: number; target: RevertTarget }>;
+type RevertRequest = Readonly<{
+  phase: "checking" | "forcing";
+  operation: RevertOperation;
+}>;
+type RevertDecision = Readonly<{
+  phase: "conflict";
+  operation: RevertOperation;
+}>;
+type RevertFlow =
+  | RevertRequest
+  | RevertDecision
+  | { phase: "error"; message: string };
+
+function revertTargetKey(target: RevertTarget) {
+  return target.kind === "file"
+    ? `file:${target.checkpointId}`
+    : `turn:${target.turnIndex}`;
+}
 
 function AgentRunSteps({
   run,
@@ -241,7 +261,6 @@ function AgentRunSteps({
     onLoadCheckpoints,
     run.run_id,
   ]);
-  const runRegion = useRef<HTMLElement>(null);
   const runDisclosure = useRef<HTMLButtonElement>(null);
   const revertOrigin = useRef<HTMLElement | null>(null);
   const conflictRegion = useRef<HTMLDivElement>(null);
@@ -259,12 +278,30 @@ function AgentRunSteps({
       .sort(([a], [b]) => a - b)
       .map(([turnIndex, items]) => ({ turnIndex, items }));
   }, [run.checkpoints]);
-  const [revertingKey, setRevertingKey] = useState<string | null>(null);
-  const [conflict, setConflict] = useState<{
-    target: RevertTarget;
-    message: string;
-  } | null>(null);
-  const [revertError, setRevertError] = useState<string | null>(null);
+  const [revertFlow, setRevertFlow] = useState<RevertFlow | null>(null);
+  const revertFlowRef = useRef<RevertFlow | null>(null);
+  const nextRevertId = useRef(0);
+  const publishRevertFlow = useCallback((flow: RevertFlow | null) => {
+    // Claim or release synchronously; two events can precede a React commit.
+    revertFlowRef.current = flow;
+    setRevertFlow(flow);
+  }, []);
+  useLayoutEffect(
+    () => () => {
+      revertFlowRef.current = null;
+    },
+    []
+  );
+
+  const revertLocked = revertFlow !== null && revertFlow.phase !== "error";
+  const decision = revertFlow?.phase === "conflict" ? revertFlow : null;
+  const conflict =
+    decision ?? (revertFlow?.phase === "forcing" ? revertFlow : null);
+  const revertingKey =
+    revertFlow?.phase === "checking" || revertFlow?.phase === "forcing"
+      ? revertTargetKey(revertFlow.operation.target)
+      : null;
+  const revertError = revertFlow?.phase === "error" ? revertFlow.message : null;
   useLayoutEffect(() => {
     const origin = revertOrigin.current;
     if (!origin || revertingKey !== null) return;
@@ -367,51 +404,74 @@ function AgentRunSteps({
       : null;
 
   const executeRevert = useCallback(
-    async (target: RevertTarget, force = false) => {
-      if (target.kind === "file" && !onRevertCheckpoint) return;
-      if (target.kind === "turn" && !onRevertTurn) return;
-      const key =
-        target.kind === "file"
-          ? `file:${target.checkpointId}`
-          : `turn:${target.turnIndex}`;
-      if (!force) {
-        const active = document.activeElement;
-        revertOrigin.current =
-          active instanceof HTMLButtonElement && runRegion.current?.contains(active)
-            ? active
-            : null;
-        setConflict(null);
-      }
-      setRevertingKey(key);
-      setRevertError(null);
+    async (request: RevertRequest) => {
+      const { target } = request.operation;
+      const force = request.phase === "forcing";
+      let outcome: RevertOutcome;
       try {
-        const outcome =
+        outcome =
           target.kind === "file"
             ? await onRevertCheckpoint!(run.run_id, target.checkpointId, force)
             : await onRevertTurn!(run.run_id, target.turnIndex, force);
-        if (outcome.status === "reverted") {
-          setConflict(null);
-        } else if (outcome.status === "conflict") {
-          setConflict({ target, message: outcome.message });
-        } else {
-          setConflict(null);
-          setRevertError(outcome.message);
-        }
       } catch (cause) {
-        setConflict(null);
-        setRevertError(formatIpcError(cause));
-      } finally {
-        setRevertingKey((prev) => (prev === key ? null : prev));
+        outcome = { status: "error", message: formatIpcError(cause) };
+      }
+      // Only the exact outstanding request in this mounted run can settle.
+      if (revertFlowRef.current !== request) return;
+      if (outcome.status === "reverted") {
+        publishRevertFlow(null);
+      } else if (outcome.status === "conflict" && !force) {
+        publishRevertFlow({ phase: "conflict", operation: request.operation });
+      } else {
+        // Force is a single explicit decision; its failure needs a fresh check.
+        publishRevertFlow({ phase: "error", message: outcome.message });
       }
     },
-    [onRevertCheckpoint, onRevertTurn, run.run_id]
+    [onRevertCheckpoint, onRevertTurn, publishRevertFlow, run.run_id]
   );
 
-  const handleStepRevert = useCallback(
-    (checkpointId: number) => {
-      void executeRevert({ kind: "file", checkpointId });
+  const beginRevert = useCallback(
+    (target: RevertTarget, origin: HTMLButtonElement) => {
+      const current = revertFlowRef.current;
+      if (current !== null && current.phase !== "error") return;
+      if (target.kind === "file" ? !onRevertCheckpoint : !onRevertTurn) return;
+      revertOrigin.current = origin;
+      const request: RevertRequest = {
+        phase: "checking",
+        operation: { id: ++nextRevertId.current, target },
+      };
+      publishRevertFlow(request);
+      void executeRevert(request);
     },
-    [executeRevert]
+    [executeRevert, onRevertCheckpoint, onRevertTurn, publishRevertFlow]
+  );
+
+  const decideRevert = (offered: RevertDecision, force: boolean) => {
+    if (revertFlowRef.current !== offered) return;
+    const kind = offered.operation.target.kind;
+    if (!force || (kind === "file" ? !onRevertCheckpoint : !onRevertTurn)) {
+      publishRevertFlow(null);
+      return;
+    }
+    const request: RevertRequest = {
+      phase: "forcing",
+      operation: offered.operation,
+    };
+    publishRevertFlow(request);
+    void executeRevert(request);
+  };
+  const handleStepRevert = useCallback(
+    (checkpoint: FileCheckpoint, origin: HTMLButtonElement) => {
+      beginRevert(
+        {
+          kind: "file",
+          checkpointId: checkpoint.id,
+          path: checkpoint.relative_path,
+        },
+        origin
+      );
+    },
+    [beginRevert]
   );
   // Stable per group: the identity is the head step's seq — unique within the
   // run (only one group starts at a given seq) and invariant across the
@@ -580,7 +640,6 @@ function AgentRunSteps({
 
   return (
     <section
-      ref={runRegion}
       className={
         "nex-agent-run " +
         runStateClass(effectiveStatus) +
@@ -753,6 +812,7 @@ function AgentRunSteps({
                 onCollapseStep={onCollapseStep}
                 checkpoint={cp}
                 onRevertCheckpoint={onRevertCheckpoint ? handleStepRevert : undefined}
+                revertDisabled={revertLocked}
                 reverting={cp !== null && revertingKey === `file:${cp.id}`}
               />
             );
@@ -771,14 +831,27 @@ function AgentRunSteps({
       )}
       {conflict && (
         <div
+          key={conflict.operation.id}
           className="nex-agent-checkpoint-conflict"
           role="alertdialog"
           ref={conflictRegion}
-          aria-describedby={`${timelineId}-conflict`}
+          aria-describedby={`${timelineId}-conflict-target ${timelineId}-conflict`}
           aria-label={t("agent.checkpointConflictTitle")}
         >
           <div className="nex-agent-checkpoint-conflict-title">
             {t("agent.checkpointConflictTitle")}
+          </div>
+          <div
+            id={`${timelineId}-conflict-target`}
+            className="nex-agent-checkpoint-conflict-target"
+          >
+            {conflict.operation.target.kind === "file" ? (
+              <code dir="auto">{conflict.operation.target.path}</code>
+            ) : (
+              t("agent.checkpointTurnLabel", {
+                turn: conflict.operation.target.turnIndex + 1,
+              })
+            )}
           </div>
           <p
             id={`${timelineId}-conflict`}
@@ -790,17 +863,17 @@ function AgentRunSteps({
             <Button
               variant="primary"
               size="sm"
-              disabled={revertingKey !== null}
-              onClick={() => void executeRevert(conflict.target, true)}
+              disabled={!decision}
+              onClick={() => decision && decideRevert(decision, true)}
             >
               {t("agent.checkpointForceRevert")}
             </Button>
             <Button
               variant="quiet"
               size="sm"
-              disabled={revertingKey !== null}
+              disabled={!decision}
               data-revert-cancel=""
-              onClick={() => setConflict(null)}
+              onClick={() => decision && decideRevert(decision, false)}
             >
               {t("agent.checkpointCancelRevert")}
             </Button>
@@ -900,6 +973,7 @@ function AgentRunSteps({
                         onRevertCheckpoint={
                           onRevertCheckpoint ? handleStepRevert : undefined
                         }
+                        revertDisabled={revertLocked}
                         reverting={
                           cp !== null && revertingKey === `file:${cp.id}`
                         }
@@ -931,6 +1005,7 @@ function AgentRunSteps({
                         onRevertCheckpoint={
                           onRevertCheckpoint ? handleStepRevert : undefined
                         }
+                        revertDisabled={revertLocked}
                         reverting={
                           cp !== null && revertingKey === `file:${cp.id}`
                         }
@@ -952,6 +1027,7 @@ function AgentRunSteps({
                       onRevertCheckpoint={
                         onRevertCheckpoint ? handleStepRevert : undefined
                       }
+                      revertDisabled={revertLocked}
                       revertingKey={revertingKey}
                     />
                   </div>
@@ -994,9 +1070,12 @@ function AgentRunSteps({
                             <Button
                               variant="secondary"
                               size="sm"
-                              disabled={revertingKey !== null}
-                              onClick={() =>
-                                void executeRevert({ kind: "turn", turnIndex })
+                              disabled={revertLocked}
+                              onClick={(event) =>
+                                beginRevert(
+                                  { kind: "turn", turnIndex },
+                                  event.currentTarget
+                                )
                               }
                             >
                               {revertingKey === turnKey
@@ -1066,12 +1145,9 @@ function AgentRunSteps({
                                         <Button
                                           variant="quiet"
                                           size="sm"
-                                          disabled={revertingKey !== null}
-                                          onClick={() =>
-                                            void executeRevert({
-                                              kind: "file",
-                                              checkpointId: cp.id,
-                                            })
+                                          disabled={revertLocked}
+                                          onClick={(event) =>
+                                            handleStepRevert(cp, event.currentTarget)
                                           }
                                         >
                                           {revertingKey === fileKey
@@ -1194,4 +1270,9 @@ function AgentRunSteps({
   );
 }
 
-export default memo(AgentRunSteps);
+// A different conversation/run must not reuse this run's in-flight request,
+// disclosure, focus origin or Force decision, even if a caller reuses the view.
+export default memo(function ScopedAgentRunSteps(props: AgentRunStepsProps) {
+  const { conversation_id, run_id } = props.run;
+  return <AgentRunSteps key={`${conversation_id}:${run_id}`} {...props} />;
+});

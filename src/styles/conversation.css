@@ -2420,6 +2420,11 @@
   color: var(--color-on-surface);
 }
 
+.nex-agent-checkpoint-conflict-target {
+  overflow-wrap: anywhere;
+  color: var(--color-on-surface);
+}
+
 .nex-agent-checkpoint-conflict-body {
   margin: 0;
   font-size: var(--type-size-body-small);
