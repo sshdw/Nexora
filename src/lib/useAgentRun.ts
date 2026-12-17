@@ -94,6 +94,8 @@ export interface AgentRunView {
   status: string;
   model: string;
   started_at: number;
+  /** A live frame arrived before persisted run metadata; its receive clock is not a database timestamp. */
+  started_at_provisional?: boolean;
   finished_at: number | null;
   error: string | null;
   steps: AgentStepView[];
@@ -500,6 +502,7 @@ function placeholder(runId: number, conversationId: number): AgentRunView {
     status: "running",
     model: "",
     started_at: Date.now() / 1000,
+    started_at_provisional: true,
     finished_at: null,
     error: null,
     steps: [],
@@ -791,6 +794,7 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
             old?.steps_loaded === true && row.total_steps <= old.steps.length,
           model: row.model,
           started_at: row.started_at,
+          started_at_provisional: false,
           status: preserve ? old.status : status,
           interrupted: Boolean(row.interrupted),
           finished_at: preserve ? old.finished_at : row.finished_at,

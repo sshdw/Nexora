@@ -68,6 +68,36 @@ describe("admitted turn order", () => {
     ).toEqual(["m71", "r19", "m72", "r20", "m73"]);
   });
 
+  it("temporarily anchors a frame-started run by receipt, never by its receive clock", () => {
+    const messages = [prompt(71), { ...prompt(72), created_at: 1001 }];
+    const frameFirst = {
+      ...run(19),
+      started_at: 1002.25,
+      started_at_provisional: true,
+    };
+    const links = new Map([[19, 71]]);
+    expect(ids(orderThread(messages, [frameFirst], links))).toEqual([
+      "m71",
+      "r19",
+      "m72",
+    ]);
+    expect(ids(orderThread(messages, [frameFirst], new Map()))).toEqual([
+      "m71",
+      "m72",
+      "r19",
+    ]);
+    const hydrated = {
+      ...frameFirst,
+      started_at: 1002,
+      started_at_provisional: false,
+    };
+    expect(ids(orderThread(messages, [hydrated], links))).toEqual([
+      "m71",
+      "m72",
+      "r19",
+    ]);
+  });
+
   it("does not synthesize an input, link a foreign or assistant row, or move a run across a clock boundary", () => {
     const messages = [
       prompt(71),

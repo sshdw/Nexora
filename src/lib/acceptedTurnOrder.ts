@@ -60,9 +60,12 @@ export function orderThread(
     if (
       message?.role === "user" &&
       message.conversation_id === run.conversation_id &&
-      message.created_at === run.started_at
+      (run.started_at_provisional === true ||
+        message.created_at === run.started_at)
     ) {
-      // Only break a clock tie when the actual admission identified the row.
+      // For an actual receipt, the persisted prompt is a better position
+      // than a frame's local receive clock (which can drift by seconds).
+      // After hydration only true database-time ties use this placement.
       const group = attached.get(message.id) ?? [];
       group.push(item);
       attached.set(message.id, group);

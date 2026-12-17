@@ -992,6 +992,56 @@ describe("agent admission and authoritative thread history", () => {
     expect(thread.querySelector('[data-message-id="77"]')?.nextElementSibling).toBe(run);
   });
 
+  it("orders two same-second automatic admissions from real live run frames", async () => {
+    const stored: Message[] = [];
+    await routeStoredHistory(stored);
+    const actualRunHook = await vi.importActual<typeof import("../lib/useAgentRun")>("../lib/useAgentRun");
+    const runHook = await import("../lib/useAgentRun");
+    vi.spyOn(runHook, "useAgentRun").mockImplementation(actualRunHook.useAgentRun);
+    const api = await import("../lib/tauri");
+    vi.spyOn(api, "listAgentRuns").mockResolvedValue([]);
+    vi.spyOn(api, "listConversationRunEvents").mockResolvedValue({
+      events: [], next_cursor: 0, high_water_event_id: 0, has_more: false,
+    });
+    vi.spyOn(api, "listWorkQueue").mockResolvedValue([]);
+    const events = await captureThreadEvents();
+    let now = 1_000_100;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    render(pane("Unsent"));
+    const thread = screen.getByRole("log");
+    const runEvent = events.get("agent-run-event")!;
+    const queueEvent = events.get("work-queue-updated")!;
+
+    function promote(runId: number, messageId: number) {
+      // Both SQLite rows use second 1000; network delivery creates distinct
+      // fractional clock estimates in real useAgentRun placeholders.
+      stored.push({ id: messageId, conversation_id: 1, role: "user", content: "Repeat",
+        provider_id: null, model_name: null, created_at: 1000 });
+      runEvent({ type: "step", conversation_id: 1, run_id: runId, event: {
+        step_id: runId * 10, seq: 1, kind: "tool_call", status: "running",
+        tool_name: "read_file", arguments: "{}", observation: null,
+        observation_len: null, observation_truncated: false, duration_ms: null,
+      } });
+      queueEvent({ conversation_id: 1, auto_started_run_id: runId, user_message_id: messageId });
+    }
+    await act(async () => { promote(19, 71); });
+    await within(thread).findByRole("region", { name: "Agent run 19" });
+    await act(async () => {
+      runEvent({ type: "finished", run_id: 19, event: {
+        conversation_id: 1, status: "completed", final_content: null, error: null,
+      } });
+    });
+    now = 1_000_200;
+    await act(async () => { promote(20, 72); });
+    const completed = within(thread).getByRole("region", { name: "Agent run 19" });
+    const held = await within(thread).findByRole("region", { name: "Agent run 20" });
+    expect(within(thread).getAllByText("Repeat")).toHaveLength(2);
+    expect(thread.querySelector('[data-message-id="71"]')?.nextElementSibling).toBe(completed);
+    expect(thread.querySelector('[data-message-id="72"]')?.nextElementSibling).toBe(held);
+    expect(api.listAgentRuns).toHaveBeenCalledTimes(1); // No persisted metadata replaced the live runs.
+    expect(startAgentRunMock).not.toHaveBeenCalled();
+  });
+
   it("keeps two identical same-second inputs with the runs identified by direct and automatic receipts", async () => {
     const stored: Message[] = [];
     const history = await routeStoredHistory(stored);
@@ -1091,19 +1141,37 @@ describe("agent admission and authoritative thread history", () => {
   async function captureThreadEvents(firstQueueReady?: Promise<void>, disposeFirst = vi.fn()) {
     const events = await import("@tauri-apps/api/event");
     const handlers = new Map<string, (payload: unknown) => void>();
+    const subscribers = new Map<string, Set<(payload: unknown) => void>>();
     let held = false;
     vi.spyOn(events, "listen").mockReset().mockImplementation(async (name, handler) => {
-      const install = () => handlers.set(
-        name, (payload) => handler({ event: name, id: 0, payload: payload as never }),
-      );
+      const relay = (payload: unknown) => handler({ event: name, id: 0, payload: payload as never });
+      const install = () => {
+        let group = subscribers.get(name);
+        if (!group) {
+          group = new Set();
+          subscribers.set(name, group);
+        }
+        const listeners = group;
+        listeners.add(relay);
+        // A saved emitter represents the subscriptions of that visit. Old
+        // emitters must not deliver to a newer A → B → A subscription.
+        handlers.set(name, (payload) => {
+          for (const subscriber of listeners) subscriber(payload);
+        });
+        return () => {
+          listeners.delete(relay);
+          if (listeners.size === 0 && subscribers.get(name) === listeners) {
+            subscribers.delete(name);
+          }
+        };
+      };
       if (name === "work-queue-updated" && firstQueueReady && !held) {
         held = true;
         await firstQueueReady;
-        install();
-        return disposeFirst;
+        const stop = install();
+        return () => { stop(); disposeFirst(); };
       }
-      install();
-      return () => {};
+      return install();
     });
     return handlers;
   }
