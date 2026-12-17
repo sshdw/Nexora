@@ -868,9 +868,10 @@ mod tests {
     fn tree_fixture_slow_completion_cannot_impersonate_tree_termination() {
         // Even if a broken kill is followed by the watchdog ending the child,
         // the resulting shell return, absent PID and closed witness cannot pass.
-        assert!(tree_fixture_proof_is_timely(
-            TREE_FIXTURE_PROOF_LIMIT - Duration::from_millis(1)
-        ));
+        let just_before = TREE_FIXTURE_PROOF_LIMIT
+            .checked_sub(Duration::from_millis(1))
+            .expect("proof cutoff exceeds one millisecond");
+        assert!(tree_fixture_proof_is_timely(just_before));
         assert!(!tree_fixture_proof_is_timely(TREE_FIXTURE_PROOF_LIMIT));
         assert!(!tree_fixture_proof_is_timely(TREE_FIXTURE_WATCHDOG));
     }
