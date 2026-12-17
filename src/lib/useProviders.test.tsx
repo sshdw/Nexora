@@ -14,6 +14,7 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatGptOAuthStatus, CompatStatus } from "./tauri";
 
 import {
   formatLocalGroupName,
@@ -70,6 +71,22 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
         | null,
       models: [] as { slug: string; display_name: string }[],
     },
+    nextOAuthStart: null as Promise<void> | null,
+    nextOAuthStatus: null as ChatGptOAuthStatus | null,
+    nextOAuthStatusRead: null as Promise<void> | null,
+    nextCredentialAdd: null as Promise<void> | null,
+    nextOAuthRefreshFailure: null as (() => never) | null,
+    nextOAuthDisconnectFailure: null as (() => never) | null,
+    readyLocalProviders: [] as string[],
+    nextCompatStatus: null as Promise<CompatStatus | null> | null,
+    queuedCompatStatuses: [] as (CompatStatus | null | Promise<CompatStatus | null>)[],
+    nextCompatWrite: null as Promise<void> | null,
+    nextProviderListRead: null as Promise<void> | null,
+    nextSupportedRead: null as Promise<void> | null,
+    nextSelectedProviderRead: null as Promise<string | null> | null,
+    nextSelectedProviderWrite: null as Promise<void> | null,
+    nextSelectedModelWrite: null as Promise<void> | null,
+    localConnectionFails: false,
     refreshedByConnection: new Map<
       string,
       {
@@ -93,14 +110,46 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
         throw { kind: "db", message: "backend refused" };
       }
       switch (command) {
-        case "supported_providers":
+        case "supported_providers": {
+          const next = state.nextSupportedRead;
+          if (next) {
+            state.nextSupportedRead = null;
+            await next;
+          }
           return JSON.parse(JSON.stringify(state.supported));
-        case "list_providers":
-          return JSON.parse(JSON.stringify(state.configured));
-        case "get_setting":
-          return state.settings.get((args as { key: string }).key) ?? null;
+        }
+        case "list_providers": {
+          const snapshot = JSON.parse(JSON.stringify(state.configured));
+          const next = state.nextProviderListRead;
+          if (next) {
+            state.nextProviderListRead = null;
+            await next;
+          }
+          return snapshot;
+        }
+        case "list_ready_local_providers":
+          return [...state.readyLocalProviders];
+        case "get_setting": {
+          const { key } = args as { key: string };
+          if (key === "provider.selected" && state.nextSelectedProviderRead) {
+            const pending = state.nextSelectedProviderRead;
+            state.nextSelectedProviderRead = null;
+            return pending;
+          }
+          return state.settings.get(key) ?? null;
+        }
         case "set_setting": {
           const { key, value } = args as { key: string; value: string | null };
+          if (key === "provider.selected" && state.nextSelectedProviderWrite) {
+            const pending = state.nextSelectedProviderWrite;
+            state.nextSelectedProviderWrite = null;
+            await pending;
+          }
+          if (key === "provider.model" && state.nextSelectedModelWrite) {
+            const pending = state.nextSelectedModelWrite;
+            state.nextSelectedModelWrite = null;
+            await pending;
+          }
           if (value === null) state.settings.delete(key);
           else state.settings.set(key, value);
           return null;
@@ -117,9 +166,13 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
           });
           return state.configured.length + 6;
         case "add_provider_credential":
-        case "update_provider_credential":
+        case "update_provider_credential": {
+          const pending = state.nextCredentialAdd;
+          state.nextCredentialAdd = null;
+          if (pending) await pending;
           state.credentialed.add((args as { provider: string }).provider);
           return null;
+        }
         case "remove_provider_credential":
           state.credentialed.delete((args as { provider: string }).provider);
           return null;
@@ -128,9 +181,30 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
             (provider) => provider.id !== (args as { id: number }).id
           );
           return null;
-        case "chatgpt_oauth_status":
+        case "chatgpt_oauth_status": {
+          const status = JSON.parse(JSON.stringify(state.nextOAuthStatus ?? state.chatgptOAuth));
+          const pending = state.nextOAuthStatusRead;
+          state.nextOAuthStatus = null;
+          state.nextOAuthStatusRead = null;
+          if (pending) await pending;
+          return status;
+        }
+        case "chatgpt_oauth_refresh": {
+          const fail = state.nextOAuthRefreshFailure;
+          state.nextOAuthRefreshFailure = null;
+          if (fail) fail();
           return JSON.parse(JSON.stringify(state.chatgptOAuth));
-        case "chatgpt_oauth_disconnect":
+        }
+        case "chatgpt_oauth_start": {
+          const pending = state.nextOAuthStart;
+          state.nextOAuthStart = null;
+          if (pending !== null) await pending;
+          return JSON.parse(JSON.stringify(state.chatgptOAuth));
+        }
+        case "chatgpt_oauth_disconnect": {
+          const fail = state.nextOAuthDisconnectFailure;
+          state.nextOAuthDisconnectFailure = null;
+          if (fail) fail();
           state.chatgptOAuth = {
             connected: false,
             has_refresh_token: false,
@@ -141,6 +215,7 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
             models: [],
           };
           return null;
+        }
         case "list_model_capabilities":
           return JSON.parse(JSON.stringify(state.capabilities));
         case "get_model_capabilities": {
@@ -172,6 +247,15 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
           );
         }
         case "test_provider_connection": {
+          if (state.localConnectionFails) {
+            return {
+              ok: false,
+              latency_ms: 14,
+              discovered_count: 0,
+              category: "auth_failed",
+              hint: "Local test failed",
+            };
+          }
           const { connectionId } = args as {
             connectionId: string;
             compatUrl?: string | null;
@@ -211,6 +295,11 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
               };
             }
           ).config;
+          const next = state.nextCompatWrite;
+          if (next) {
+            state.nextCompatWrite = null;
+            await next;
+          }
           state.settings.set("openai_compat.base_url", cfg.base_url);
           state.settings.set("openai_compat.model", cfg.model);
           if (cfg.organization) {
@@ -225,6 +314,14 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
           return null;
         }
         case "compat_status": {
+          if (state.nextCompatStatus) {
+            const next = state.nextCompatStatus;
+            state.nextCompatStatus = null;
+            return next;
+          }
+          if (state.queuedCompatStatuses.length > 0) {
+            return state.queuedCompatStatuses.shift();
+          }
           const baseUrl = state.settings.get("openai_compat.base_url") ?? "";
           const model = state.settings.get("openai_compat.model") ?? "";
           const baseValid = validateCompatBaseUrl(baseUrl) === null;
@@ -286,6 +383,22 @@ beforeEach(() => {
     models: [],
   };
   state.refreshedByConnection = new Map();
+  state.nextOAuthStart = null;
+  state.nextOAuthStatus = null;
+  state.nextOAuthStatusRead = null;
+  state.nextCredentialAdd = null;
+  state.nextOAuthRefreshFailure = null;
+  state.nextOAuthDisconnectFailure = null;
+  state.readyLocalProviders = [];
+  state.nextCompatStatus = null;
+  state.queuedCompatStatuses = [];
+  state.nextCompatWrite = null;
+  state.nextProviderListRead = null;
+  state.nextSupportedRead = null;
+  state.nextSelectedProviderRead = null;
+  state.nextSelectedProviderWrite = null;
+  state.nextSelectedModelWrite = null;
+  state.localConnectionFails = false;
 });
 
 describe("useProviders — isCustomModelId (backend rule mirror)", () => {
@@ -337,6 +450,222 @@ describe("useProviders — load", () => {
     expect(result.current.selectedProvider).toBe("openai");
     expect(result.current.selectedModel).toBe("gpt-5.2");
     expect(result.current.error).toBeNull();
+  });
+
+  it("retries initial Composer hydration after an overlapping OAuth setup write", async () => {
+    state.settings.set("provider.effort", "medium");
+    const capability = {
+      connection_id: "openai", model_id: "gpt-5.2", context_window: 123_000,
+      max_output_tokens: 16_000, supported_efforts: ["medium"], supports_thinking: true,
+      supports_attachments: false, supports_tools: true, provenance: "built_in_catalog",
+      has_manual_override: false,
+    };
+    state.capabilities = [capability];
+    let finishInitial!: (provider: string) => void;
+    state.nextSelectedProviderRead = new Promise((resolve) => { finishInitial = resolve; });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(state.nextSelectedProviderRead).toBeNull());
+    expect(result.current.loading).toBe(true);
+
+    await act(async () => {
+      expect(await result.current.startChatGptOAuth?.()).toBe(true);
+    });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.selectedProvider).toBe("openai");
+    expect(result.current.selectedModel).toBe("gpt-5.2");
+    expect(result.current.selectedEffort).toBe("medium");
+    expect(result.current.selectedCapabilities).toEqual(capability);
+
+    await act(async () => finishInitial("anthropic"));
+    expect(result.current.selectedProvider).toBe("openai");
+    mockInvoke.mockClear();
+    await act(async () => {
+      expect(await result.current.startChatGptOAuth?.()).toBe(true);
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_setting", { key: "provider.selected" });
+    expect(mockInvoke).not.toHaveBeenCalledWith("list_model_capabilities");
+  });
+
+  it("hydrates initially selected Compat, then fills its missing badge from late global status", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("provider.model", "stored-default");
+    state.settings.set("openai_compat.base_url", "https://configured.example/v1");
+    state.settings.set("openai_compat.model", "stored-default");
+    let finishGlobalStatus!: (status: CompatStatus) => void;
+    let failFormStatus!: (reason: unknown) => void;
+    state.nextCompatStatus = new Promise((resolve) => { finishGlobalStatus = resolve; });
+    state.queuedCompatStatuses = [new Promise((_resolve, reject) => { failFormStatus = reject; })];
+
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.compatConfig?.model).toBe("stored-default"));
+    expect(result.current.loading).toBe(false);
+    expect(result.current.selectedProvider).toBe("openai_compat");
+    expect(result.current.selectedModel).toBe("stored-default");
+    expect(result.current.selectedCapabilities?.model_id).toBe("stored-default");
+    expect(result.current.compatSetupReady).toBeNull();
+    expect(result.current.compatStatus).toBeNull();
+
+    const ready: CompatStatus = {
+      has_base_url: true, base_url_valid: true, has_model: true,
+      has_organization: false, header_count: 0, has_credential: true, ready: true,
+    };
+    await act(async () => failFormStatus({ kind: "request", message: "Status unavailable" }));
+    expect(result.current.compatStatus).toBeNull();
+    await act(async () => finishGlobalStatus(ready));
+    expect(result.current.compatSetupReady).toBe(true);
+    expect(result.current.compatStatus?.ready).toBe(true);
+    expect(result.current.compatConfig?.model).toBe("stored-default");
+  });
+
+  it("settles a setup write and hydrates its new bound form without waiting for Compat status", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => result.current.selectProvider("openai_compat"));
+    await waitFor(() => expect(result.current.compatConfig).not.toBeNull());
+
+    let finishWrite!: () => void;
+    let saving!: Promise<boolean> | undefined;
+    state.nextCompatWrite = new Promise((resolve) => { finishWrite = resolve; });
+    act(() => { saving = result.current.saveCompatConfig?.({
+      base_url: "https://configured.example/v1", model: "saved-model",
+      organization: null, headers: [], supports_tools: true,
+    }); });
+    await waitFor(() => expect(state.nextCompatWrite).toBeNull());
+    const newForm = { updatesGlobalModel: false };
+    act(() => { result.current.bindCompatSettingsForm?.(newForm); });
+    expect(result.current.compatConfig).toBeNull();
+
+    let finishGlobalStatus!: () => void;
+    let finishFormStatus!: () => void;
+    state.nextCompatStatus = new Promise((resolve) => { finishGlobalStatus = () => resolve(null); });
+    state.queuedCompatStatuses = [new Promise((resolve) => { finishFormStatus = () => resolve(null); })];
+    await act(async () => { finishWrite(); expect(await saving).toBe(true); });
+    expect(result.current.compatSaving).toBe(false);
+    expect(result.current.compatConfigForm).toBe(newForm);
+    expect(result.current.compatConfig?.model).toBe("saved-model");
+    expect(result.current.compatSetupReady).toBeNull();
+    expect(result.current.compatStatus).toBeNull();
+
+    await act(async () => { finishGlobalStatus(); finishFormStatus(); });
+    expect(result.current.compatSetupReady).toBe(false);
+  });
+
+  it.each(["configuration", "credential"] as const)(
+    "does not retain stale Compat ready after a %s change and failed status reconciliation",
+    async (mutation) => {
+      state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+      state.settings.set("provider.selected", "openai_compat");
+      state.settings.set("provider.model", "stored-default");
+      state.settings.set("openai_compat.base_url", "https://configured.example/v1");
+      state.settings.set("openai_compat.model", "stored-default");
+      state.credentialed.add("openai_compat");
+      const { result } = renderHook(useProviders);
+      await waitFor(() => expect(result.current.compatStatus?.ready).toBe(true));
+      const form = result.current.compatConfigForm;
+      expect(form).not.toBeNull();
+
+      failNext.command = "compat_status";
+      await act(async () => {
+        const changed = mutation === "configuration"
+          ? await result.current.saveCompatConfig?.({
+              base_url: "https://new.example/v1", model: "new-default",
+              organization: null, headers: [], supports_tools: true,
+            })
+          : await result.current.connect("openai_compat", "Compatible", "test-credential");
+        expect(changed).toBe(true);
+      });
+
+      expect(failNext.command).toBe("");
+      expect(result.current.compatSetupReady).toBe(false);
+      expect(result.current.compatStatus).toBeNull();
+      expect(result.current.compatConfigForm).toBe(form);
+      expect(result.current.compatConfig?.model).toBe(
+        mutation === "configuration" ? "new-default" : "stored-default"
+      );
+    }
+  );
+
+  it("hydrates the editable Compat config without waiting for optional status", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    state.settings.set("openai_compat.base_url", "https://configured.example/v1");
+    state.settings.set("openai_compat.model", "stored-default");
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let finishStatus!: () => void;
+    state.nextCompatStatus = new Promise((resolve) => { finishStatus = () => resolve(null); });
+
+    await act(async () => result.current.selectProvider("openai_compat"));
+    await waitFor(() => expect(state.nextCompatStatus).toBeNull());
+    expect(result.current.compatConfig).toMatchObject({
+      base_url: "https://configured.example/v1", model: "stored-default",
+    });
+    expect(result.current.compatStatus).toBeNull();
+
+    await act(async () => finishStatus());
+  });
+
+  it("keeps initial hydration retryable after a hard startup rejection", async () => {
+    state.settings.set("provider.effort", "high");
+    let rejectInitial!: (reason: unknown) => void;
+    const startupError = { kind: "db", message: "initial provider read failed" };
+    state.nextSupportedRead = new Promise((_resolve, reject) => { rejectInitial = reject; });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(state.nextSupportedRead).toBeNull());
+    await act(async () => rejectInitial(startupError));
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toEqual(startupError);
+    expect(result.current.selectedProvider).toBeNull();
+
+    let finishRecovery!: () => void;
+    state.nextSupportedRead = new Promise((resolve) => { finishRecovery = resolve; });
+    let setup: Promise<boolean> | undefined;
+    act(() => { setup = result.current.startChatGptOAuth?.(); });
+    await waitFor(() => expect(state.nextSupportedRead).toBeNull());
+    expect(result.current.error).toEqual(startupError);
+    await act(async () => {
+      finishRecovery();
+      expect(await setup).toBe(true);
+    });
+
+    expect(result.current.selectedProvider).toBe("openai");
+    expect(result.current.selectedModel).toBe("gpt-5.2");
+    expect(result.current.selectedEffort).toBe("high");
+    expect(result.current.selectedCapabilities).toMatchObject({ connection_id: "openai", model_id: "gpt-5.2" });
+    expect(result.current.error).toBeNull();
+  });
+
+  it("does not restore an older provider/model over a pending explicit pick during startup recovery", async () => {
+    state.settings.set("provider.effort", "medium");
+    let finishInitial!: (provider: string) => void;
+    state.nextSelectedProviderRead = new Promise((resolve) => { finishInitial = resolve; });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(state.nextSelectedProviderRead).toBeNull());
+
+    let finishProviderWrite!: () => void;
+    state.nextSelectedProviderWrite = new Promise((resolve) => { finishProviderWrite = resolve; });
+    let picking!: Promise<void>;
+    act(() => {
+      picking = result.current.selectProviderAndModel("anthropic", "claude-sonnet-4");
+    });
+    await waitFor(() => expect(state.nextSelectedProviderWrite).toBeNull());
+
+    await act(async () => {
+      expect(await result.current.startChatGptOAuth?.()).toBe(true);
+    });
+    expect(result.current.selectedProvider).toBeNull();
+    expect(result.current.selectedModel).toBeNull();
+    expect(result.current.selectedEffort).toBe("medium");
+
+    await act(async () => {
+      finishProviderWrite();
+      await picking;
+      finishInitial("openai");
+    });
+    expect(result.current.selectedProvider).toBe("anthropic");
+    expect(result.current.selectedModel).toBe("claude-sonnet-4");
+    expect(result.current.selectedEffort).toBe("medium");
   });
 
   it("falls back to no selection when the persisted model is stale or hand-edited", async () => {
@@ -678,6 +1007,484 @@ describe("useProviders — connect / disconnect (credential lifecycle)", () => {
     expect(result.current.chatgptOAuth?.connected).toBe(false);
   });
 
+  it("clears the selected ChatGPT subscription on explicit disconnect", async () => {
+    state.supported.push({
+      name: "chatgpt_subscription", display_name: "ChatGPT", models: [],
+    });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", "visible-model");
+    state.chatgptOAuth.connected = true;
+    state.chatgptOAuth.models = [{ slug: "visible-model", display_name: "Visible model" }];
+
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.selectedModel).toBe("visible-model"));
+    await act(async () => result.current.disconnectChatGptOAuth?.());
+
+    expect(result.current.selectedProvider).toBeNull();
+    expect(result.current.selectedModel).toBeNull();
+    expect(state.settings.has("provider.selected")).toBe(false);
+    expect(state.settings.has("provider.model")).toBe(false);
+    expect(result.current.chatgptOAuth?.connected).toBe(false);
+  });
+
+  it.each([
+    { scenario: "owned cleanup", cleanup: true, newer: false },
+    { scenario: "cleanup older than a new pick", cleanup: true, newer: true },
+    { scenario: "rejected status IPC", cleanup: false, newer: false },
+  ])("reconciles a failed explicit Disconnect without erasing saved settings: $scenario", async ({
+    cleanup, newer,
+  }) => {
+    const savedModel = "saved-plan-model";
+    const newerModel = "newer-plan-model";
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", savedModel);
+    const signedIn = {
+      ...state.chatgptOAuth, connected: true, auth_mode: "oauth" as const,
+      models: [savedModel, newerModel].map((slug) => ({ slug, display_name: slug })),
+    };
+    state.chatgptOAuth = signedIn;
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.selectedModel).toBe(savedModel));
+
+    const error = { kind: "request", message: "Native cleanup could not finish" };
+    state.nextOAuthDisconnectFailure = () => {
+      if (cleanup) {
+        state.chatgptOAuth = {
+          ...signedIn, connected: false, auth_mode: "none", problem: "cleanup_required", models: [],
+        };
+      } else {
+        failNext.command = "chatgpt_oauth_status";
+      }
+      throw error;
+    };
+    mockInvoke.mockClear();
+
+    if (newer) {
+      let finishStatus!: () => void;
+      state.nextOAuthStatusRead = new Promise((resolve) => { finishStatus = resolve; });
+      let disconnect: Promise<void> | undefined;
+      act(() => { disconnect = result.current.disconnectChatGptOAuth?.(); });
+      await waitFor(() => expect(state.nextOAuthStatusRead).toBeNull());
+      await act(async () => result.current.selectModel(newerModel));
+      await act(async () => { finishStatus(); await disconnect; });
+    } else {
+      await act(async () => result.current.disconnectChatGptOAuth?.());
+    }
+
+    expect(result.current.chatgptOAuth).toMatchObject({ connected: false, problem: "cleanup_required" });
+    expect(result.current.chatgptOAuthError).toEqual(error);
+    expect(result.current.selectedProvider).toBe("chatgpt_subscription");
+    expect(result.current.selectedModel).toBe(newer ? newerModel : cleanup ? null : savedModel);
+    expect(state.settings.get("provider.selected")).toBe("chatgpt_subscription");
+    expect(state.settings.get("provider.model")).toBe(newer ? newerModel : savedModel);
+    expect(mockInvoke.mock.calls.filter(([command]) => command === "set_setting")).toEqual(
+      newer ? [["set_setting", { key: "provider.model", value: newerModel }]] : [],
+    );
+
+    if (cleanup && !newer) {
+      state.chatgptOAuth = signedIn;
+      await act(async () => { expect(await result.current.startChatGptOAuth?.()).toBe(true); });
+      expect(result.current.selectedModel).toBeNull();
+      expect(state.settings.get("provider.model")).toBe(savedModel);
+    }
+  });
+
+  it.each([
+    { scenario: "disconnected startup", problem: null, catalog: ["saved-plan-model"], expected: "saved-plan-model" },
+    { scenario: "reauth at startup", problem: "reauthorization_required", catalog: ["saved-plan-model"], expected: "saved-plan-model" },
+    { scenario: "a different Start catalog", problem: null, catalog: ["another-account-model"], expected: null },
+    { scenario: "an empty Start catalog", problem: null, catalog: [], expected: null },
+    {
+      scenario: "a newer different catalog", problem: null, catalog: ["saved-plan-model"],
+      observedCatalog: ["another-account-model"], expected: null,
+    },
+  ] as const)("restores a saved startup Plan model only when the current Start confirms it ($scenario)", async ({
+    problem, catalog, expected, ...options
+  }) => {
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", "saved-plan-model");
+    state.chatgptOAuth.problem = problem;
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.chatgptOAuth).toMatchObject({ connected: false, problem });
+    expect(result.current.selectedProvider).toBe("chatgpt_subscription");
+    expect(result.current.selectedModel).toBeNull();
+    mockInvoke.mockClear();
+
+    state.chatgptOAuth.connected = true;
+    state.chatgptOAuth.auth_mode = "oauth";
+    state.chatgptOAuth.problem = null;
+    state.chatgptOAuth.models = catalog.map((slug) => ({ slug, display_name: slug }));
+    if (options.observedCatalog !== undefined) {
+      state.nextOAuthStatus = {
+        ...state.chatgptOAuth,
+        models: options.observedCatalog.map((slug) => ({ slug, display_name: slug })),
+      };
+    }
+    await act(async () => { expect(await result.current.startChatGptOAuth?.()).toBe(true); });
+
+    expect(result.current.selectedProvider).toBe("chatgpt_subscription");
+    expect(result.current.selectedModel).toBe(expected);
+    if (expected) {
+      await waitFor(() => expect(result.current.selectedCapabilities).toMatchObject({
+        connection_id: "chatgpt_subscription", model_id: expected,
+      }));
+    }
+    expect(state.settings.get("provider.model")).toBe("saved-plan-model");
+    expect(mockInvoke.mock.calls.some(([command]) => command === "set_setting")).toBe(false);
+  });
+
+  it("does not revive the startup Plan model after a newer provider choice returns to Plan", async () => {
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", "saved-plan-model");
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.selectedModel).toBeNull();
+
+    let finishStart!: () => void;
+    state.nextOAuthStart = new Promise((resolve) => { finishStart = resolve; });
+    let start: Promise<boolean> | undefined;
+    act(() => { start = result.current.startChatGptOAuth?.(); });
+    await act(async () => result.current.selectProvider("anthropic"));
+    expect(result.current.selectedProvider).toBe("anthropic");
+    await act(async () => result.current.selectProvider("chatgpt_subscription"));
+    expect(result.current.selectedProvider).toBe("chatgpt_subscription");
+
+    state.chatgptOAuth.connected = true;
+    state.chatgptOAuth.auth_mode = "oauth";
+    state.chatgptOAuth.models = [{ slug: "saved-plan-model", display_name: "Saved Plan model" }];
+    await act(async () => { finishStart(); expect(await start).toBe(true); });
+
+    expect(result.current.selectedModel).toBeNull();
+    expect(state.settings.get("provider.model")).toBe("saved-plan-model");
+  });
+
+  it.each([
+    { action: "startChatGptOAuth", name: "a different catalog", slugs: ["new-model"], expected: null },
+    { action: "refreshChatGptOAuth", name: "a refreshed catalog", slugs: ["new-model"], expected: null },
+    { action: "startChatGptOAuth", name: "an unknown catalog", slugs: [], expected: "previous-model" },
+  ] as const)("revalidates the current ChatGPT model after $action with $name", async ({ action, slugs, expected }) => {
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", "previous-model");
+    state.chatgptOAuth.connected = true;
+    state.chatgptOAuth.auth_mode = "oauth";
+    state.chatgptOAuth.models = [{ slug: "previous-model", display_name: "Previous model" }];
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.selectedModel).toBe("previous-model"));
+    mockInvoke.mockClear();
+
+    state.chatgptOAuth.models = slugs.map((slug) => ({ slug, display_name: slug }));
+    await act(async () => { expect(await result.current[action]?.()).toBe(true); });
+
+    expect(result.current.selectedProvider).toBe("chatgpt_subscription");
+    expect(result.current.selectedModel).toBe(expected);
+    expect(state.settings.get("provider.model")).toBe("previous-model");
+    expect(mockInvoke.mock.calls.some(([command]) => command === "set_setting")).toBe(false);
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_setting", { key: "provider.model" });
+  });
+
+  it.each([true, false])(
+    "invalidates a failed Refresh only on observed reauthorization state (%s)",
+    async (terminal) => {
+      state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+      state.settings.set("provider.selected", "chatgpt_subscription");
+      state.settings.set("provider.model", "previous-model");
+      state.chatgptOAuth.connected = true;
+      state.chatgptOAuth.auth_mode = "oauth";
+      state.chatgptOAuth.models = [{ slug: "previous-model", display_name: "Previous model" }];
+      const { result } = renderHook(useProviders);
+      await waitFor(() => expect(result.current.selectedModel).toBe("previous-model"));
+      mockInvoke.mockClear();
+
+      const message = terminal
+        ? "ChatGPT OAuth authorization expired or was revoked; please sign in again"
+        : "ChatGPT OAuth token refresh failed temporarily; please try again";
+      state.nextOAuthRefreshFailure = () => {
+        if (terminal) {
+          state.chatgptOAuth = {
+            connected: false, has_refresh_token: false, expires_at: null, connected_at: null,
+            auth_mode: "none", problem: "reauthorization_required", models: [],
+          };
+        } else {
+          failNext.command = "chatgpt_oauth_status";
+        }
+        throw { kind: "request", message };
+      };
+      await act(async () => { expect(await result.current.refreshChatGptOAuth?.()).toBe(false); });
+
+      expect(mockInvoke).toHaveBeenCalledWith("chatgpt_oauth_status");
+      expect(result.current.chatgptOAuthError).toEqual({ kind: "request", message });
+      expect(result.current.selectedProvider).toBe("chatgpt_subscription");
+      expect(result.current.selectedModel).toBe(terminal ? null : "previous-model");
+      expect(state.settings.get("provider.model")).toBe("previous-model");
+      expect(mockInvoke.mock.calls.some(([command]) => command === "set_setting")).toBe(false);
+      expect(mockInvoke).not.toHaveBeenCalledWith("get_setting", { key: "provider.model" });
+    }
+  );
+
+  it.each([
+    { problem: "reauthorization_required", disconnect: false },
+    { problem: null, disconnect: false },
+    { problem: "cleanup_required", disconnect: false },
+    { problem: "reauthorization_required", disconnect: true },
+  ] as const)("recovers a credential-gated Plan model after $problem unless explicitly disconnected ($disconnect)", async ({
+    problem, disconnect,
+  }) => {
+    const savedModel = "saved-plan-model";
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", savedModel);
+    const signedIn = {
+      ...state.chatgptOAuth,
+      connected: true,
+      auth_mode: "oauth" as const,
+      models: [{ slug: savedModel, display_name: "Saved Plan model" }],
+    };
+    state.chatgptOAuth = signedIn;
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.selectedModel).toBe(savedModel));
+
+    state.nextOAuthRefreshFailure = () => {
+      state.chatgptOAuth = {
+        ...signedIn, connected: false, auth_mode: "none", problem, models: [],
+      };
+      throw { kind: "request", message: "Sign in again" };
+    };
+    await act(async () => { expect(await result.current.refreshChatGptOAuth?.()).toBe(false); });
+    expect(result.current.chatgptOAuth).toMatchObject({ connected: false, problem });
+    expect(result.current.selectedProvider).toBe("chatgpt_subscription");
+    expect(result.current.selectedModel).toBeNull();
+    expect(state.settings.get("provider.model")).toBe(savedModel);
+
+    if (disconnect) {
+      await act(async () => result.current.disconnectChatGptOAuth?.());
+      expect(state.settings.has("provider.selected")).toBe(false);
+      expect(state.settings.has("provider.model")).toBe(false);
+    }
+    mockInvoke.mockClear();
+    state.chatgptOAuth = signedIn;
+    await act(async () => { expect(await result.current.startChatGptOAuth?.()).toBe(true); });
+
+    expect(result.current.selectedProvider).toBe(disconnect ? null : "chatgpt_subscription");
+    expect(result.current.selectedModel).toBe(disconnect ? null : savedModel);
+    expect(state.settings.get("provider.model")).toBe(disconnect ? undefined : savedModel);
+    expect(mockInvoke.mock.calls.some(([command]) => command === "set_setting")).toBe(false);
+  });
+
+  it("does not park a model displaced by an authoritative different Plan catalog", async () => {
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", "previous-model");
+    state.chatgptOAuth.connected = true;
+    state.chatgptOAuth.auth_mode = "oauth";
+    state.chatgptOAuth.models = [{ slug: "previous-model", display_name: "Previous model" }];
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.selectedModel).toBe("previous-model"));
+
+    state.chatgptOAuth.models = [{ slug: "different-model", display_name: "Different model" }];
+    await act(async () => { expect(await result.current.refreshChatGptOAuth?.()).toBe(true); });
+    expect(result.current.selectedModel).toBeNull();
+
+    state.chatgptOAuth.models = [{ slug: "previous-model", display_name: "Previous model" }];
+    await act(async () => { expect(await result.current.startChatGptOAuth?.()).toBe(true); });
+    expect(result.current.selectedModel).toBeNull();
+    expect(state.settings.get("provider.model")).toBe("previous-model");
+  });
+
+  it.each(["credential loss", "cleanup required", "different catalog", "empty catalog", "malformed catalog", "status failure"] as const)(
+    "reconciles only authoritative Plan evidence after unrelated credential setup: %s",
+    async (observation) => {
+      const savedModel = "saved-plan-model";
+      state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+      state.settings.set("provider.selected", "chatgpt_subscription");
+      state.settings.set("provider.model", savedModel);
+      const signedIn = {
+        ...state.chatgptOAuth, connected: true, auth_mode: "oauth" as const,
+        models: [{ slug: savedModel, display_name: "Saved Plan model" }],
+      };
+      state.chatgptOAuth = signedIn;
+      const { result } = renderHook(useProviders);
+      await waitFor(() => expect(result.current.selectedModel).toBe(savedModel));
+      mockInvoke.mockClear();
+
+      switch (observation) {
+        case "credential loss":
+        case "cleanup required":
+          state.chatgptOAuth = {
+            ...signedIn, connected: false, auth_mode: "none",
+            problem: observation === "cleanup required" ? "cleanup_required" : "reauthorization_required",
+            models: [],
+          };
+          break;
+        case "different catalog":
+          state.chatgptOAuth = {
+            ...signedIn, models: [{ slug: "other-model", display_name: "Other model" }],
+          };
+          break;
+        case "empty catalog":
+          state.chatgptOAuth = { ...signedIn, models: [] };
+          break;
+        case "malformed catalog":
+          state.nextOAuthStatus = { ...signedIn, models: [null] as unknown as ChatGptOAuthStatus["models"] };
+          break;
+        case "status failure":
+          failNext.command = "chatgpt_oauth_status";
+          break;
+      }
+      await act(async () => { expect(await result.current.connect("anthropic", "Anthropic", "fixture")).toBe(true); });
+      const lostModel = observation === "credential loss" || observation === "cleanup required" ||
+        observation === "different catalog";
+      expect(result.current.selectedProvider).toBe("chatgpt_subscription");
+      expect(result.current.selectedModel).toBe(lostModel ? null : savedModel);
+      expect(state.settings.get("provider.model")).toBe(savedModel);
+      expect(mockInvoke.mock.calls.some(([command]) => command === "set_setting")).toBe(false);
+
+      state.chatgptOAuth = signedIn;
+      await act(async () => { expect(await result.current.startChatGptOAuth?.()).toBe(true); });
+      expect(result.current.selectedModel).toBe(observation === "different catalog" ? null : savedModel);
+      expect(state.settings.get("provider.model")).toBe(savedModel);
+      expect(mockInvoke.mock.calls.some(([command]) => command === "set_setting")).toBe(false);
+    },
+  );
+
+  it("recovers the owned Plan model after Check again finds terminal credentials", async () => {
+    const savedModel = "saved-plan-model";
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", savedModel);
+    const signedIn = {
+      ...state.chatgptOAuth, connected: true, auth_mode: "oauth" as const,
+      models: [{ slug: savedModel, display_name: "Saved Plan model" }],
+    };
+    state.chatgptOAuth = signedIn;
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.selectedModel).toBe(savedModel));
+
+    state.chatgptOAuth = { ...signedIn, connected: false, auth_mode: "none", problem: "other_instance", models: [] };
+    await act(async () => { expect(await result.current.connect("anthropic", "Anthropic", "fixture")).toBe(true); });
+    expect(result.current.chatgptOAuth?.problem).toBe("other_instance");
+    expect(result.current.selectedModel).toBe(savedModel);
+
+    // Only the other-instance credential state exposes Check again.
+    state.chatgptOAuth.problem = "reauthorization_required";
+    await act(async () => result.current.reload());
+    expect(result.current.selectedModel).toBeNull();
+    state.chatgptOAuth = signedIn;
+    await act(async () => { expect(await result.current.startChatGptOAuth?.()).toBe(true); });
+    expect(result.current.selectedModel).toBe(savedModel);
+    expect(state.settings.get("provider.model")).toBe(savedModel);
+    expect(mockInvoke.mock.calls.some(([command]) => command === "set_setting")).toBe(false);
+  });
+
+  it("does not let an older credential-setup status read hide a newer explicit Plan model", async () => {
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", "prior-model");
+    state.chatgptOAuth.connected = true;
+    state.chatgptOAuth.auth_mode = "oauth";
+    state.chatgptOAuth.models = [
+      { slug: "prior-model", display_name: "Prior model" },
+      { slug: "newer-model", display_name: "Newer model" },
+    ];
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.selectedModel).toBe("prior-model"));
+
+    let releaseStatus!: () => void;
+    state.nextOAuthStatusRead = new Promise((resolve) => { releaseStatus = resolve; });
+    state.nextOAuthStatus = {
+      ...state.chatgptOAuth, connected: false, auth_mode: "none",
+      problem: "reauthorization_required", models: [],
+    };
+    let connect: Promise<boolean> | undefined;
+    act(() => { connect = result.current.connect("anthropic", "Anthropic", "fixture"); });
+    await waitFor(() => expect(state.nextOAuthStatusRead).toBeNull());
+    await act(async () => result.current.selectModel("newer-model"));
+    await act(async () => { releaseStatus(); expect(await connect).toBe(true); });
+
+    expect(result.current.selectedProvider).toBe("chatgpt_subscription");
+    expect(result.current.selectedModel).toBe("newer-model");
+    expect(state.settings.get("provider.model")).toBe("newer-model");
+  });
+
+  it.each([true, false])("waits for shared setup reconciliation before restoring a signed-in model (%s)", async (matches) => {
+    const savedModel = "saved-plan-model";
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", savedModel);
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.selectedModel).toBeNull();
+
+    let finishCredential!: () => void;
+    state.nextCredentialAdd = new Promise((resolve) => { finishCredential = resolve; });
+    let connect: Promise<boolean> | undefined;
+    act(() => { connect = result.current.connect("anthropic", "Anthropic", "fixture"); });
+    await waitFor(() => expect(state.nextCredentialAdd).toBeNull());
+
+    state.chatgptOAuth.connected = true;
+    state.chatgptOAuth.auth_mode = "oauth";
+    state.chatgptOAuth.models = [{ slug: savedModel, display_name: "Saved Plan model" }];
+    await act(async () => { expect(await result.current.startChatGptOAuth?.()).toBe(true); });
+    expect(result.current.selectedModel).toBeNull();
+
+    if (!matches) state.chatgptOAuth.models = [{ slug: "other-model", display_name: "Other model" }];
+    await act(async () => { finishCredential(); expect(await connect).toBe(true); });
+    expect(result.current.selectedModel).toBe(matches ? savedModel : null);
+    expect(state.settings.get("provider.model")).toBe(savedModel);
+  });
+
+  it("does not let a pending OAuth action clear a newer explicit Composer model", async () => {
+    state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+    state.settings.set("provider.selected", "chatgpt_subscription");
+    state.settings.set("provider.model", "previous-model");
+    state.chatgptOAuth.connected = true;
+    state.chatgptOAuth.auth_mode = "oauth";
+    state.chatgptOAuth.models = [
+      { slug: "previous-model", display_name: "Previous model" },
+      { slug: "chosen-model", display_name: "Chosen model" },
+    ];
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.selectedModel).toBe("previous-model"));
+    let finishOAuth!: () => void;
+    state.nextOAuthStart = new Promise((resolve) => { finishOAuth = resolve; });
+    let reauth: Promise<boolean> | undefined;
+    act(() => { reauth = result.current.startChatGptOAuth?.(); });
+    expect(result.current.chatgptOAuthWorking).toBe(true);
+    await act(async () => result.current.selectModel("chosen-model"));
+
+    state.chatgptOAuth.models = [{ slug: "new-model", display_name: "New account model" }];
+    await act(async () => { finishOAuth(); expect(await reauth).toBe(true); });
+
+    expect(result.current.selectedModel).toBe("chosen-model");
+    expect(state.settings.get("provider.model")).toBe("chosen-model");
+  });
+
+  it.each(["supported_providers", "chatgpt_oauth_status"] as const)(
+    "keeps successful OAuth command status if %s fails during reconciliation",
+    async (failedCommand) => {
+      state.supported.push({ name: "chatgpt_subscription", display_name: "ChatGPT", models: [] });
+      const { result } = renderHook(useProviders);
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      state.chatgptOAuth.connected = true;
+      state.chatgptOAuth.auth_mode = "oauth";
+      state.chatgptOAuth.models = [{ slug: "visible-model", display_name: "Visible model" }];
+      failNext.command = failedCommand;
+
+      await act(async () => {
+        expect(await result.current.startChatGptOAuth?.()).toBe(true);
+      });
+      expect(result.current.chatgptOAuth).toMatchObject({
+        connected: true, models: [{ slug: "visible-model" }],
+      });
+      expect(result.current.chatgptOAuthWorking).toBe(false);
+      expect(result.current.providers.find((p) => p.supported.name === "anthropic")?.available).toBe(false);
+    },
+  );
+
   it("keeps cleanup available when connection status cannot be read", async () => {
     failNext.command = "chatgpt_oauth_status";
     const { result } = renderHook(() => useProviders());
@@ -779,6 +1586,10 @@ describe("useProviders — OpenAI-compatible validation & config", () => {
     state.credentialed.add("openai_compat");
     const { result } = renderHook(() => useProviders());
     await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.compatStatus).toBeNull();
+    expect(result.current.compatSetupReady).toBe(false);
+    expect(mockInvoke).toHaveBeenCalledWith("compat_status");
+    expect(mockInvoke.mock.calls.some(([command]) => command === "get_compat_config")).toBe(false);
 
     await act(async () => {
       await result.current.selectProvider("openai_compat");
@@ -802,6 +1613,364 @@ describe("useProviders — OpenAI-compatible validation & config", () => {
     expect(result.current.compatConfig?.model).toBe("custom-deepseek-v4");
     expect(result.current.compatStatus?.ready).toBe(true);
     expect(result.current.selectedModel).toBe("custom-deepseek-v4");
+  });
+
+  it("ignores compatible status from a previous selection or before a save", async () => {
+    state.supported.push({
+      name: "openai_compat",
+      display_name: "OpenAI Compatible",
+      models: [],
+    });
+    state.credentialed.add("openai_compat");
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const initial: CompatStatus = {
+      has_base_url: false,
+      base_url_valid: false,
+      has_model: false,
+      has_organization: false,
+      header_count: 0,
+      has_credential: true,
+      ready: false,
+    };
+    let finishOld!: (status: CompatStatus) => void;
+    state.nextCompatStatus = new Promise((resolve) => { finishOld = resolve; });
+    await act(async () => result.current.selectProvider("openai_compat"));
+    await waitFor(() => expect(state.nextCompatStatus).toBeNull());
+    await act(async () => result.current.selectProvider("openai"));
+    await act(async () => finishOld({ ...initial, ready: true }));
+    expect(result.current.compatSetupReady).toBe(false);
+    expect(result.current.compatStatus).toBeNull();
+
+    state.nextCompatStatus = new Promise((resolve) => { finishOld = resolve; });
+    await act(async () => result.current.selectProvider("openai_compat"));
+    await waitFor(() => expect(state.nextCompatStatus).toBeNull());
+    await act(async () => {
+      expect(await result.current.saveCompatConfig?.({
+        base_url: "https://configured.example/v1",
+        model: "configured-model",
+        organization: null,
+        headers: [],
+        supports_tools: true,
+      })).toBe(true);
+    });
+    await act(async () => finishOld({ ...initial, ready: false }));
+    expect(result.current.compatStatus?.ready).toBe(true);
+    expect(result.current.compatConfig?.model).toBe("configured-model");
+    expect(result.current.compatSetupReady).toBe(true);
+
+    // A global checklist reload must finish even if Settings switches away.
+    state.nextCompatStatus = new Promise((resolve) => { finishOld = resolve; });
+    let reloading!: Promise<void>;
+    act(() => { reloading = result.current.reload(); });
+    await waitFor(() => expect(state.nextCompatStatus).toBeNull());
+    await act(async () => result.current.selectProvider("openai"));
+    await act(async () => {
+      finishOld({ ...initial, has_credential: false });
+      await reloading;
+    });
+    expect(result.current.selectedProvider).toBe("openai");
+    expect(result.current.compatSetupReady).toBe(false);
+  });
+
+  it("ignores an older whole reload and keeps loading until the current credential snapshot arrives", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    state.settings.set("openai_compat.base_url", "https://configured.example/v1");
+    state.settings.set("openai_compat.model", "configured");
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let finishOld!: () => void;
+    let old!: Promise<void>;
+    state.nextProviderListRead = new Promise((resolve) => { finishOld = resolve; });
+    act(() => { old = result.current.reload(); });
+    await waitFor(() => expect(state.nextProviderListRead).toBeNull());
+
+    let finishNew!: () => void;
+    let connect!: Promise<boolean>;
+    state.nextProviderListRead = new Promise((resolve) => { finishNew = resolve; });
+    act(() => { connect = result.current.connect("openai_compat", "Compatible", "fixture"); });
+    await waitFor(() => expect(state.nextProviderListRead).toBeNull());
+    await act(async () => { finishOld(); await old; });
+    expect(result.current.loading).toBe(true);
+
+    await act(async () => {
+      finishNew();
+      expect(await connect).toBe(true);
+    });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.compatSetupReady).toBe(true);
+    expect(result.current.providers.find((entry) =>
+      entry.supported.name === "openai_compat"
+    )?.configured).toBe(true);
+  });
+
+  it("reconciles once after an overlapping compatible config save and credential write", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => result.current.selectProvider("openai_compat"));
+    await waitFor(() => expect(result.current.compatStatus?.ready).toBe(false));
+    let finishSaveWrite!: () => void;
+    let saving!: Promise<boolean> | undefined;
+    state.nextCompatWrite = new Promise((resolve) => { finishSaveWrite = resolve; });
+    act(() => {
+      saving = result.current.saveCompatConfig?.({
+        base_url: "https://configured.example/v1",
+        model: "configured",
+        organization: null,
+        headers: [],
+        supports_tools: true,
+      });
+    });
+    await waitFor(() => expect(state.nextCompatWrite).toBeNull());
+    mockInvoke.mockClear();
+    await act(async () => {
+      expect(await result.current.connect("openai_compat", "Compatible", "fixture")).toBe(true);
+    });
+    expect(result.current.loading).toBe(true);
+    expect(mockInvoke).not.toHaveBeenCalledWith("list_providers");
+    await act(async () => {
+      finishSaveWrite();
+      expect(await saving).toBe(true);
+    });
+    expect(result.current.compatSetupReady).toBe(true);
+    expect(result.current.compatStatus?.ready).toBe(true);
+    expect(result.current.compatConfig?.base_url).toBe("https://configured.example/v1");
+    expect(mockInvoke.mock.calls.filter(([name]) => name === "list_providers")).toHaveLength(1);
+  });
+
+  it("keeps a newer explicit model selection after a compatible-save write is already in flight", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => result.current.selectProvider("openai_compat"));
+    let release!: () => void;
+    let saving!: Promise<boolean> | undefined;
+    state.nextSelectedModelWrite = new Promise((resolve) => { release = resolve; });
+    act(() => {
+      saving = result.current.saveCompatConfig?.({
+        base_url: "https://configured.example/v1",
+        model: "compatible-model",
+        organization: null,
+        headers: [],
+        supports_tools: true,
+      });
+    });
+    await waitFor(() => expect(state.nextSelectedModelWrite).toBeNull());
+    let selecting!: Promise<void>;
+    act(() => { selecting = result.current.selectProviderAndModel("openai", "gpt-5.2"); });
+    await act(async () => {
+      release();
+      expect(await saving).toBe(true);
+      await selecting;
+    });
+    expect(result.current.selectedProvider).toBe("openai");
+    expect(result.current.selectedModel).toBe("gpt-5.2");
+    expect(state.settings.get("provider.model")).toBe("gpt-5.2");
+  });
+
+  it("publishes an authorized model write that finishes after the Compat form closes", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => result.current.selectProvider("openai_compat"));
+    await waitFor(() => expect(result.current.compatConfig).not.toBeNull());
+
+    let finishDispatchedModel!: () => void;
+    state.nextSelectedModelWrite = new Promise((resolve) => { finishDispatchedModel = resolve; });
+    let saving!: Promise<boolean> | undefined;
+    act(() => {
+      saving = result.current.saveCompatConfig?.({
+        base_url: "https://configured.example/v1", model: "saved-default",
+        organization: null, headers: [], supports_tools: true,
+      });
+    });
+    await waitFor(() => expect(state.nextSelectedModelWrite).toBeNull());
+    act(() => { result.current.bindCompatSettingsForm?.(null); });
+    expect(result.current.compatConfig).toBeNull();
+    await act(async () => {
+      finishDispatchedModel();
+      expect(await saving).toBe(true);
+    });
+
+    expect(state.settings.get("provider.model")).toBe("saved-default");
+    expect(result.current.selectedModel).toBe("saved-default");
+    expect(result.current.compatConfig).toBeNull();
+  });
+
+  it("skips a queued default-model write when the Compat form scope changes", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => result.current.selectProvider("openai_compat"));
+    await waitFor(() => expect(result.current.compatConfig).not.toBeNull());
+
+    let finishExplicitModel!: () => void;
+    state.nextSelectedModelWrite = new Promise((resolve) => { finishExplicitModel = resolve; });
+    let selecting!: Promise<void>;
+    act(() => { selecting = result.current.selectModel("explicit-model"); });
+    await waitFor(() => expect(state.nextSelectedModelWrite).toBeNull());
+
+    let saving!: Promise<boolean> | undefined;
+    act(() => {
+      saving = result.current.saveCompatConfig?.({
+        base_url: "https://configured.example/v1", model: "saved-default",
+        organization: null, headers: [], supports_tools: true,
+      });
+    });
+    // The endpoint has saved and the default-model write is now queued behind
+    // the earlier explicit selection.
+    await waitFor(() => expect(result.current.compatConfig?.model).toBe("saved-default"));
+    act(() => { result.current.bindCompatSettingsForm?.({ updatesGlobalModel: false }); });
+    expect(result.current.compatConfig).toBeNull();
+    await act(async () => {
+      finishExplicitModel();
+      await selecting;
+      expect(await saving).toBe(true);
+    });
+
+    expect(state.settings.get("provider.model")).toBe("explicit-model");
+    expect(result.current.selectedModel).toBe("explicit-model");
+    expect(mockInvoke).not.toHaveBeenCalledWith("set_setting", {
+      key: "provider.model", value: "saved-default",
+    });
+  });
+
+  it("reconciles setup without restoring an older provider and model selection", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const status: CompatStatus = {
+      has_base_url: true, base_url_valid: true, has_model: true,
+      has_organization: false, header_count: 0, has_credential: false, ready: false,
+    };
+    let finishSaveWrite!: () => void;
+    let saving!: Promise<boolean> | undefined;
+    state.nextCompatWrite = new Promise((resolve) => { finishSaveWrite = resolve; });
+    act(() => {
+      saving = result.current.saveCompatConfig?.({
+        base_url: "https://configured.example/v1", model: "compatible-model",
+        organization: null, headers: [], supports_tools: true,
+      });
+    });
+    await waitFor(() => expect(state.nextCompatWrite).toBeNull());
+
+    let finishProviderWrite!: () => void;
+    let selecting!: Promise<void>;
+    state.nextSelectedProviderWrite = new Promise((resolve) => { finishProviderWrite = resolve; });
+    act(() => {
+      selecting = result.current.selectProviderAndModel("anthropic", "claude-sonnet-4");
+    });
+    await waitFor(() => expect(state.nextSelectedProviderWrite).toBeNull());
+
+    mockInvoke.mockClear();
+    let finishReadiness!: (value: CompatStatus) => void;
+    state.nextCompatStatus = new Promise((resolve) => { finishReadiness = resolve; });
+    act(() => { finishSaveWrite(); });
+    await waitFor(() => expect(state.nextCompatStatus).toBeNull());
+    await act(async () => {
+      finishProviderWrite();
+      await selecting;
+    });
+    await act(async () => {
+      finishReadiness(status);
+      expect(await saving).toBe(true);
+    });
+
+    expect(result.current.selectedProvider).toBe("anthropic");
+    expect(result.current.selectedModel).toBe("claude-sonnet-4");
+    expect(state.settings.get("provider.selected")).toBe("anthropic");
+    expect(state.settings.get("provider.model")).toBe("claude-sonnet-4");
+    for (const key of ["provider.selected", "provider.model", "provider.effort"]) {
+      expect(mockInvoke).not.toHaveBeenCalledWith("get_setting", { key });
+    }
+  });
+
+  it("hydrates only the current Compat form after returning during a pending save", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    state.credentialed.add("openai_compat");
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => result.current.selectProvider("openai_compat"));
+    await waitFor(() => expect(result.current.compatStatus?.ready).toBe(false));
+
+    let finishSaveWrite!: () => void;
+    let saving!: Promise<boolean> | undefined;
+    state.nextCompatWrite = new Promise((resolve) => { finishSaveWrite = resolve; });
+    act(() => {
+      saving = result.current.saveCompatConfig?.({
+        base_url: "https://configured.example/v1", model: "configured",
+        organization: null, headers: [], supports_tools: true,
+      });
+    });
+    await waitFor(() => expect(state.nextCompatWrite).toBeNull());
+    await act(async () => result.current.selectProvider("openai"));
+    await act(async () => result.current.selectProvider("openai_compat"));
+    expect(result.current.compatStatus).toBeNull();
+    expect(result.current.compatConfig).toBeNull();
+
+    const ready: CompatStatus = {
+      has_base_url: true, base_url_valid: true, has_model: true,
+      has_organization: false, header_count: 0, has_credential: true, ready: true,
+    };
+    // The global status lands before form hydration, whose independent
+    // status request then fails transiently. The ready global result must
+    // still reach the newly hydrated form without changing its fields.
+    state.queuedCompatStatuses = [ready, null];
+    await act(async () => {
+      finishSaveWrite();
+      expect(await saving).toBe(true);
+    });
+    expect(state.queuedCompatStatuses).toEqual([]);
+    expect(result.current.compatSetupReady).toBe(true);
+    expect(result.current.compatStatus?.ready).toBe(true);
+    expect(result.current.compatConfig?.base_url).toBe("https://configured.example/v1");
+    expect(result.current.compatConfig?.model).toBe("configured");
+
+    // Presence failure is conservative for setup, not a reason to destroy
+    // hydrated form state or fetch its editable config again.
+    mockInvoke.mockClear();
+    state.nextCompatStatus = Promise.resolve(null);
+    await act(async () => result.current.reload());
+    expect(result.current.compatSetupReady).toBe(false);
+    expect(result.current.compatStatus?.ready).toBe(true);
+    await act(async () => result.current.reload());
+    expect(result.current.compatSetupReady).toBe(true);
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_compat_config");
+  });
+
+  it("preserves a newer effort choice during post-save provider reconciliation", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "Compatible", models: [] });
+    state.credentialed.add("openai_compat");
+    state.settings.set("provider.effort", "low");
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    let finishSaveWrite!: () => void;
+    let finishReloadStatus!: (value: CompatStatus) => void;
+    let saving!: Promise<boolean> | undefined;
+    state.nextCompatWrite = new Promise((resolve) => { finishSaveWrite = resolve; });
+    act(() => {
+      saving = result.current.saveCompatConfig?.({
+        base_url: "https://configured.example/v1", model: "configured",
+        organization: null, headers: [], supports_tools: true,
+      });
+    });
+    await waitFor(() => expect(state.nextCompatWrite).toBeNull());
+    const ready: CompatStatus = {
+      has_base_url: true, base_url_valid: true, has_model: true,
+      has_organization: false, header_count: 0, has_credential: true, ready: true,
+    };
+    state.nextCompatStatus = new Promise((resolve) => { finishReloadStatus = resolve; });
+    await act(async () => finishSaveWrite());
+    await waitFor(() => expect(state.nextCompatStatus).toBeNull());
+    await act(async () => result.current.selectEffort("high"));
+    await act(async () => {
+      finishReloadStatus(ready);
+      expect(await saving).toBe(true);
+    });
+    expect(result.current.selectedEffort).toBe("high");
+    expect(state.settings.get("provider.effort")).toBe("high");
   });
 });
 
@@ -878,7 +2047,11 @@ describe("useProviders — dedicated local runtimes (Stage 12)", () => {
       value: "http://127.0.0.1:11435",
     });
 
-    // Test connection discovers models and refreshes capabilities.
+    expect(result.current.readyLocalProviders).toEqual([]);
+
+    // Explicit native verification changes readiness, after which the hook
+    // refreshes the backend projection rather than inferring from the URL.
+    state.readyLocalProviders = ["ollama"];
     await act(async () => {
       const res = await result.current.testLocalConnection?.(
         "ollama",
@@ -890,6 +2063,7 @@ describe("useProviders — dedicated local runtimes (Stage 12)", () => {
     expect(
       mergeConnectionModels([], "ollama", result.current.capabilities)
     ).toEqual(["gemma4:latest", "qwen2.5:7b"]);
+    expect(result.current.readyLocalProviders).toEqual(["ollama"]);
     expect(
       result.current.providers.find((p) => p.supported.name === "ollama")
         ?.available
@@ -905,5 +2079,24 @@ describe("useProviders — dedicated local runtimes (Stage 12)", () => {
     expect(
       mergeConnectionModels([], "ollama", result.current.capabilities)
     ).toEqual(["gemma4:latest"]);
+
+    state.readyLocalProviders = [];
+    await act(async () => {
+      await result.current.saveLocalEndpoint?.("ollama", "https://changed.example");
+    });
+    expect(result.current.readyLocalProviders).toEqual([]);
+    expect(mockInvoke).not.toHaveBeenCalledWith("has_provider_credential", {
+      provider: "ollama",
+    });
+
+    state.readyLocalProviders = ["ollama"];
+    await act(async () => result.current.reload());
+    expect(result.current.readyLocalProviders).toEqual(["ollama"]);
+    state.localConnectionFails = true;
+    state.readyLocalProviders = [];
+    await act(async () => {
+      expect((await result.current.testLocalConnection?.("ollama"))?.ok).toBe(false);
+    });
+    expect(result.current.readyLocalProviders).toEqual([]);
   });
 });

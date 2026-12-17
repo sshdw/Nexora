@@ -131,12 +131,14 @@ const SNAPSHOT: readonly string[] = [
   "listPermissionRules",
   "listPrompts",
   "listProviders",
+  "listReadyLocalProviders",
   "listRunCheckpoints",
   "listRunPlans",
   "listRunQuestions",
   "listTaskSteps",
   "listTasks",
   "listWorkQueue",
+  "listWorkspaceFileTree",
   "listWorkspaceRecent",
   "mcpClearAuth",
   "mcpListServerTools",
@@ -441,5 +443,32 @@ it("routes setConversationWorkspace and createConversation with camelCase worksp
   await barrel.createConversation("Default chat");
   expect(invoke).toHaveBeenLastCalledWith("create_conversation", {
     title: "Default chat",
+  });
+});
+
+it("lists workspace files through IPC with camelCase identity arguments", async () => {
+  await barrel.listWorkspaceFileTree("/workspace/source");
+  expect(invoke).toHaveBeenCalledWith("list_workspace_file_tree", {
+    workspaceRoot: "/workspace/source",
+  });
+});
+
+it("requests local setup readiness without sending credential material", async () => {
+  await barrel.listReadyLocalProviders();
+  expect(invoke).toHaveBeenCalledWith("list_ready_local_providers");
+});
+
+it("keeps legacy prompt previews unchanged and scopes inspector previews by identity", async () => {
+  const selector = { kind: "file", path: "sample.txt" } as const;
+  await barrel.previewPromptContext(1, selector);
+  expect(invoke).toHaveBeenLastCalledWith("preview_prompt_context", {
+    conversationId: 1,
+    selector,
+  });
+  await barrel.previewPromptContext(1, selector, "/workspace/source");
+  expect(invoke).toHaveBeenLastCalledWith("preview_prompt_context", {
+    conversationId: 1,
+    selector,
+    workspaceRoot: "/workspace/source",
   });
 });

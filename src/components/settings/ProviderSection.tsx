@@ -7,6 +7,8 @@ import { useEffect, useState } from "react";
 
 import {
   testProviderConnection,
+  type CompatConfig,
+  type CompatStatus,
   type ConnectionModelCapabilities,
   type ConnectionTestResult,
   type ResolvedSettingEntry,
@@ -18,6 +20,7 @@ import {
   LOCAL_PROVIDER_DEFAULT_URLS,
   isLocalProvider,
   validateCompatBaseUrl,
+  type CompatConfigLoadProblem,
   type LocalProviderId,
   type ProvidersStore,
 } from "../../lib/useProviders";
@@ -31,6 +34,15 @@ import SettingSourceBadge from "./SettingSourceBadge";
 
 export interface ProviderSectionProps {
   store: ProvidersStore;
+  compatContextKey?: string | null;
+  compatFormConfig?: CompatConfig | null;
+  compatFormStatus?: CompatStatus | null;
+  compatScopePending?: boolean;
+  compatConfigLoadProblem?: CompatConfigLoadProblem;
+  onRetryCompatConfig?: () => void;
+  providerScopeReadFailed?: boolean;
+  providerScopeRetrying?: boolean;
+  onRetryProviderScope?: () => void;
   selectedDefinition: SupportedProvider | null;
   selectedModels: string[];
   /** The persisted selection, or the provider default. */
@@ -51,6 +63,15 @@ export interface ProviderSectionProps {
 
 export default function ProviderSection({
   store,
+  compatContextKey,
+  compatFormConfig,
+  compatFormStatus,
+  compatScopePending,
+  compatConfigLoadProblem,
+  onRetryCompatConfig,
+  providerScopeReadFailed = false,
+  providerScopeRetrying = false,
+  onRetryProviderScope,
   selectedDefinition,
   selectedModels,
   effectiveModel,
@@ -105,50 +126,6 @@ export default function ProviderSection({
   const [localTestResults, setLocalTestResults] = useState<
     Partial<Record<LocalProviderId, ConnectionTestResult>>
   >({});
-  const [compatBaseUrl, setCompatBaseUrl] = useState("");
-  const [compatModel, setCompatModel] = useState("");
-  const [compatOrg, setCompatOrg] = useState("");
-  const [compatSupportsTools, setCompatSupportsTools] = useState(true);
-  const [compatSubmitted, setCompatSubmitted] = useState(false);
-  const [compatDirty, setCompatDirty] = useState(false);
-
-  useEffect(() => {
-    setCompatDirty(false);
-    setCompatSubmitted(false);
-  }, [selectedDefinition?.name]);
-
-  useEffect(() => {
-    if (!store.compatConfig || compatDirty) return;
-    setCompatBaseUrl(store.compatConfig.base_url);
-    setCompatModel(store.compatConfig.model);
-    setCompatOrg(store.compatConfig.organization ?? "");
-    setCompatSupportsTools(store.compatConfig.supports_tools);
-    setCompatSubmitted(false);
-  }, [store.compatConfig, compatDirty]);
-
-  const compatUrlError = isCompat ? validateCompatBaseUrl(compatBaseUrl) : null;
-  const compatModelError =
-    isCompat && compatModel.trim() === ""
-      ? ("settings.compatErrMissingModel" as const)
-      : null;
-  const showCompatUrlError =
-    compatUrlError !== null && (compatSubmitted || compatBaseUrl.trim() !== "");
-
-  const handleSaveCompat = () => {
-    setCompatSubmitted(true);
-    if (compatUrlError || compatModelError || !store.saveCompatConfig) {
-      return;
-    }
-    setCompatDirty(false);
-    void store.saveCompatConfig({
-      base_url: compatBaseUrl.trim(),
-      model: compatModel.trim(),
-      organization: compatOrg.trim() || null,
-      headers: store.compatConfig?.headers ?? [],
-      supports_tools: compatSupportsTools,
-    });
-  };
-
   useEffect(() => {
     if (!activeCapabilities) return;
     setCtxDraft(
@@ -306,6 +283,16 @@ export default function ProviderSection({
         </h3>
         <p className="nex-settings-hint">{t("settings.providerHint")}</p>
         <p className="nex-settings-hint">{t("settings.providerStaleHint")}</p>
+        {providerScopeReadFailed && (
+          <>
+            <p className="nex-settings-error" role="alert">{t("settings.providerScopeLoadFailed")}</p>
+            {onRetryProviderScope && (
+              <Button variant="secondary" disabled={providerScopeRetrying} onClick={onRetryProviderScope}>
+                {t(providerScopeRetrying ? "common.loading" : "common.retry")}
+              </Button>
+            )}
+          </>
+        )}
       </div>
 
       <div className="nex-settings-group">
@@ -444,113 +431,17 @@ export default function ProviderSection({
       )}
 
       {isCompat && (
-        <div className="nex-settings-details">
-          <div className="nex-capabilities-panel">
-            <h4 className="nex-settings-label">
-              {t("settings.compatHeading")}
-            </h4>
-            {store.compatStatus && (
-              <p className="nex-settings-hint">
-                {store.compatStatus.ready
-                  ? t("settings.compatReady")
-                  : t("settings.compatNotReady")}
-              </p>
-            )}
-            <div className="nex-settings-field">
-              <label className="nex-settings-label" htmlFor="compat-base-url">
-                {t("settings.compatBaseUrl")}
-              </label>
-              <input
-                id="compat-base-url"
-                className="nex-input"
-                type="url"
-                value={compatBaseUrl}
-                placeholder={t("settings.compatBaseUrlPh")}
-                onChange={(event) => {
-                  setCompatDirty(true);
-                  setCompatBaseUrl(event.target.value);
-                }}
-              />
-              {showCompatUrlError ? (
-                <p className="nex-settings-error" role="alert">
-                  {t(compatUrlError)}
-                </p>
-              ) : (
-                <p className="nex-settings-hint">
-                  {t("settings.compatBaseUrlHint")}
-                </p>
-              )}
-            </div>
-
-            <div className="nex-settings-field">
-              <label className="nex-settings-label" htmlFor="compat-model">
-                {t("settings.compatModel")}
-              </label>
-              <input
-                id="compat-model"
-                className="nex-input"
-                type="text"
-                value={compatModel}
-                placeholder={t("settings.compatModelPh")}
-                onChange={(event) => {
-                  setCompatDirty(true);
-                  setCompatModel(event.target.value);
-                }}
-              />
-              {compatSubmitted && compatModelError && (
-                <p className="nex-settings-error" role="alert">
-                  {t(compatModelError)}
-                </p>
-              )}
-            </div>
-
-            <div className="nex-settings-field">
-              <label
-                className="nex-settings-label"
-                htmlFor="compat-organization"
-              >
-                {t("settings.compatOrganization")}
-              </label>
-              <input
-                id="compat-organization"
-                className="nex-input"
-                type="text"
-                value={compatOrg}
-                placeholder={t("settings.compatOrganizationPh")}
-                onChange={(event) => {
-                  setCompatDirty(true);
-                  setCompatOrg(event.target.value);
-                }}
-              />
-            </div>
-
-            <div className="nex-settings-field">
-              <label className="nex-capabilities-check">
-                <Checkbox
-                  id="compat-supports-tools"
-                  checked={compatSupportsTools}
-                  onCheckedChange={(checked) => {
-                    setCompatDirty(true);
-                    setCompatSupportsTools(checked);
-                  }}
-                />
-                <span>{t("settings.compatSupportsTools")}</span>
-              </label>
-            </div>
-
-            <div className="nex-capabilities-actions">
-              <Button
-                variant="secondary"
-                disabled={store.compatSaving}
-                onClick={handleSaveCompat}
-              >
-                {store.compatSaving
-                  ? t("settings.compatSaving")
-                  : t("settings.compatSave")}
-              </Button>
-            </div>
-          </div>
-        </div>
+        // Only the scope-bound editor should reset when its ownership changes.
+        <CompatEndpointEditor
+          key={compatContextKey ?? undefined}
+          store={store}
+          compatFormConfig={compatFormConfig}
+          compatFormStatus={compatFormStatus}
+          compatScopePending={compatScopePending}
+          compatConfigLoadProblem={compatConfigLoadProblem}
+          onRetryCompatConfig={onRetryCompatConfig}
+          providerScopeReadFailed={providerScopeReadFailed}
+        />
       )}
 
       {selectedDefinition && activeModelId && activeCapabilities && (
@@ -805,5 +696,199 @@ export default function ProviderSection({
         </section>
       )}
     </section>
+  );
+}
+
+type CompatEndpointEditorProps = Pick<
+  ProviderSectionProps,
+  | "store"
+  | "compatFormConfig"
+  | "compatFormStatus"
+  | "compatScopePending"
+  | "compatConfigLoadProblem"
+  | "onRetryCompatConfig"
+  | "providerScopeReadFailed"
+>;
+
+function CompatEndpointEditor({
+  store,
+  compatFormConfig = store.compatConfig,
+  compatFormStatus = store.compatStatus,
+  compatScopePending = false,
+  compatConfigLoadProblem,
+  onRetryCompatConfig,
+  providerScopeReadFailed,
+}: CompatEndpointEditorProps) {
+  const { t } = useStrings();
+  const [compatDraft, setCompatDraft] = useState<{
+    baseUrl?: string;
+    model?: string;
+    organization?: string;
+    supportsTools?: boolean;
+  }>({});
+  const [compatSubmitted, setCompatSubmitted] = useState(false);
+
+  // A newly loaded config fills only pristine fields. Never copy it into
+  // input state after the user has started editing.
+  const compatBaseUrl = compatDraft.baseUrl ?? compatFormConfig?.base_url ?? "";
+  const compatModel = compatDraft.model ?? compatFormConfig?.model ?? "";
+  const compatOrg = compatDraft.organization ?? compatFormConfig?.organization ?? "";
+  const compatSupportsTools = compatDraft.supportsTools ?? compatFormConfig?.supports_tools ?? true;
+
+  const compatUrlError = validateCompatBaseUrl(compatBaseUrl);
+  const compatModelError =
+    compatModel.trim() === ""
+      ? ("settings.compatErrMissingModel" as const)
+      : null;
+  const showCompatUrlError =
+    compatUrlError !== null && (compatSubmitted || compatBaseUrl.trim() !== "");
+
+  const updateCompatDraft = (update: typeof compatDraft) => {
+    if (!compatScopePending) {
+      setCompatDraft((current) => ({ ...current, ...update }));
+    }
+  };
+
+  const handleSaveCompat = () => {
+    const currentConfig = compatFormConfig;
+    if (compatScopePending || !currentConfig || store.compatSaving) return;
+    setCompatSubmitted(true);
+    if (compatUrlError || compatModelError || !store.saveCompatConfig) {
+      return;
+    }
+    const submittedDraft = compatDraft;
+    void store.saveCompatConfig({
+      ...currentConfig,
+      base_url: compatBaseUrl.trim(),
+      model: compatModel.trim(),
+      organization: compatDraft.organization === undefined
+        ? currentConfig.organization
+        : compatOrg.trim() || null,
+      supports_tools: compatSupportsTools,
+    }).then((saved) => {
+      if (!saved) return;
+      setCompatDraft((current) => current === submittedDraft ? {} : current);
+      setCompatSubmitted(false);
+    });
+  };
+
+  return (
+    <div className="nex-settings-details">
+      <div className="nex-capabilities-panel">
+        <h4 className="nex-settings-label">
+          {t("settings.compatHeading")}
+        </h4>
+        {((compatScopePending && !providerScopeReadFailed) ||
+          (onRetryCompatConfig && !compatFormConfig && !compatConfigLoadProblem)) && (
+          <p className="nex-settings-hint" role="status">{t("common.loading")}</p>
+        )}
+        {compatConfigLoadProblem && (
+          <>
+            <p className="nex-settings-error" role="alert">
+              {t(compatConfigLoadProblem === "invalidStoredData"
+                ? "settings.compatLoadInvalid"
+                : "settings.compatLoadFailed")}
+            </p>
+            {onRetryCompatConfig && (
+              <Button variant="secondary" onClick={onRetryCompatConfig}>
+                {t("common.retry")}
+              </Button>
+            )}
+          </>
+        )}
+        {compatFormStatus && (
+          <p className="nex-settings-hint">
+            {compatFormStatus.ready
+              ? t("settings.compatReady")
+              : t("settings.compatNotReady")}
+          </p>
+        )}
+        <div className="nex-settings-field">
+          <label className="nex-settings-label" htmlFor="compat-base-url">
+            {t("settings.compatBaseUrl")}
+          </label>
+          <input
+            id="compat-base-url"
+            className="nex-input"
+            type="url"
+            value={compatBaseUrl}
+            placeholder={t("settings.compatBaseUrlPh")}
+            disabled={compatScopePending}
+            onChange={(event) => updateCompatDraft({ baseUrl: event.target.value })}
+          />
+          {showCompatUrlError ? (
+            <p className="nex-settings-error" role="alert">
+              {t(compatUrlError)}
+            </p>
+          ) : (
+            <p className="nex-settings-hint">
+              {t("settings.compatBaseUrlHint")}
+            </p>
+          )}
+        </div>
+
+        <div className="nex-settings-field">
+          <label className="nex-settings-label" htmlFor="compat-model">
+            {t("settings.compatModel")}
+          </label>
+          <input
+            id="compat-model"
+            className="nex-input"
+            type="text"
+            value={compatModel}
+            placeholder={t("settings.compatModelPh")}
+            disabled={compatScopePending}
+            onChange={(event) => updateCompatDraft({ model: event.target.value })}
+          />
+          {compatSubmitted && compatModelError && (
+            <p className="nex-settings-error" role="alert">
+              {t(compatModelError)}
+            </p>
+          )}
+        </div>
+
+        <div className="nex-settings-field">
+          <label
+            className="nex-settings-label"
+            htmlFor="compat-organization"
+          >
+            {t("settings.compatOrganization")}
+          </label>
+          <input
+            id="compat-organization"
+            className="nex-input"
+            type="text"
+            value={compatOrg}
+            placeholder={t("settings.compatOrganizationPh")}
+            disabled={compatScopePending}
+            onChange={(event) => updateCompatDraft({ organization: event.target.value })}
+          />
+        </div>
+
+        <div className="nex-settings-field">
+          <label className="nex-capabilities-check">
+            <Checkbox
+              id="compat-supports-tools"
+              checked={compatSupportsTools}
+              disabled={compatScopePending}
+              onCheckedChange={(supportsTools) => updateCompatDraft({ supportsTools })}
+            />
+            <span>{t("settings.compatSupportsTools")}</span>
+          </label>
+        </div>
+
+        <div className="nex-capabilities-actions">
+          <Button
+            variant="secondary"
+            disabled={compatScopePending || store.compatSaving || !compatFormConfig}
+            onClick={handleSaveCompat}
+          >
+            {store.compatSaving
+              ? t("settings.compatSaving")
+              : t("settings.compatSave")}
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }

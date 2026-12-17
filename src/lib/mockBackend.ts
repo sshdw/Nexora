@@ -277,6 +277,36 @@ const settings = new Map<string, string>([
   ["agent.access_profile", "standard"],
   ["agent.spend_limit_micro_usd", "1000000"],
 ]);
+const mockLocalDefaults = new Map<string, string>([
+  ["ollama", "http://127.0.0.1:11434"],
+  ["lmstudio", "http://127.0.0.1:1234"],
+  ["llama_cpp", "http://127.0.0.1:8080"],
+  ["local_openai_compatible", ""],
+]);
+
+function mockLocalBaseUrl(provider: string): string {
+  return (settings.get(`local.${provider}.base_url`) ?? "").trim() ||
+    mockLocalDefaults.get(provider) || "";
+}
+
+function isMockLoopbackEndpoint(raw: string): boolean {
+  if (!raw || new TextEncoder().encode(raw).length > 2048 || raw.includes("#")) {
+    return false;
+  }
+  if ([...raw].some((character) => {
+    const code = character.charCodeAt(0);
+    return code <= 0x20 || code === 0x7f;
+  })) return false;
+  try {
+    const url = new URL(raw);
+    return (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username && !url.password &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 const projectSettings = new Map<string, string>();
 const MOCK_LAYERED_DEFAULTS: Record<string, string | null> = {
   "appearance.theme": "dark",
@@ -329,7 +359,7 @@ function buildMockResolvedSettings(
 
   for (const [key, defVal] of Object.entries(MOCK_LAYERED_DEFAULTS)) {
     const sessVal = sessionOverrides?.[key];
-    let projVal = projectSettings.get(key);
+    let projVal = mockWorkspaceConfigured ? projectSettings.get(key) : undefined;
     const persVal = settings.get(key);
     let blockedProject = false;
     let blockedReason: string | null = null;
@@ -398,8 +428,8 @@ function buildMockResolvedSettings(
   }
 
   return {
-    workspace_root: mockWorkspaceRoot || null,
-    has_project_config: projectSettings.size > 0,
+    workspace_root: mockWorkspaceConfigured ? mockWorkspaceRoot : null,
+    has_project_config: mockWorkspaceConfigured && projectSettings.size > 0,
     entries,
     blocked,
     config_notice: null,
@@ -407,7 +437,9 @@ function buildMockResolvedSettings(
 }
 
 // ---- Agent workspace folder mock state (1.3.0) ----
-let mockWorkspaceRoot = "C:\\mock\\workspace";
+let mockWorkspaceConfigured = false;
+const mockDefaultWorkspace = "C:\\mock\\workspace";
+let mockWorkspaceRoot = mockDefaultWorkspace;
 let mockWorkspaceRecent: string[] = ["C:\\mock\\workspace"];
 
 // ---- Agent task queue (DEV-ONLY mirror of `agent_tasks`) ----
@@ -957,6 +989,12 @@ async function invoke(
         if (agentRuns[i].conversation_id === id) agentRuns.splice(i, 1);
       return null;
     }
+    case "list_ready_local_providers":
+      // No network or external-verification receipts exist in the mock.
+      return [...mockLocalDefaults.keys()].filter((name) =>
+        providers.some((provider) => provider.name === name) &&
+        isMockLoopbackEndpoint(mockLocalBaseUrl(name))
+      );
     case "list_providers":
       return providers;
     case "supported_providers":
@@ -1160,21 +1198,8 @@ async function invoke(
         typeof (args.compatUrl ?? args.compat_url) === "string"
           ? String(args.compatUrl ?? args.compat_url).trim()
           : "";
-      if (
-        ["ollama", "lmstudio", "llama_cpp", "local_openai_compatible"].includes(
-          connId
-        )
-      ) {
-        const effectiveUrl =
-          urlOverride ||
-          (settings.get(`local.${connId}.base_url`) ?? "").trim() ||
-          (connId === "ollama"
-            ? "http://127.0.0.1:11434"
-            : connId === "lmstudio"
-              ? "http://127.0.0.1:1234"
-              : connId === "llama_cpp"
-                ? "http://127.0.0.1:8080"
-                : "");
+      if (mockLocalDefaults.has(connId)) {
+        const effectiveUrl = urlOverride || mockLocalBaseUrl(connId);
         if (!effectiveUrl) {
           return {
             ok: false,
@@ -1215,7 +1240,9 @@ async function invoke(
     case "clear_model_capability_override":
     case "refresh_provider_model_metadata": {
       const rawPersonal = settings.get("provider.capability_overrides");
-      const rawProject = projectSettings.get("provider.capability_overrides");
+      const rawProject = mockWorkspaceConfigured
+        ? projectSettings.get("provider.capability_overrides")
+        : undefined;
       const personalMap: Record<string, Record<string, unknown>> = rawPersonal
         ? JSON.parse(rawPersonal)
         : {};
@@ -1319,7 +1346,7 @@ async function invoke(
           command === "clear_model_capability_override"
             ? null
             : (args.overrideSpec ?? args.override_spec ?? null);
-        if (scope === "project" && !mockWorkspaceRoot) {
+        if (scope === "project" && !mockWorkspaceConfigured) {
           throw {
             kind: "invalidInput",
             message:
@@ -1467,7 +1494,7 @@ async function invoke(
           message: "setting scope must be 'personal' or 'project'",
         };
       }
-      if (scope === "project" && !mockWorkspaceRoot) {
+      if (scope === "project" && !mockWorkspaceConfigured) {
         throw {
           kind: "invalidInput",
           message:
@@ -1777,6 +1804,11 @@ async function invoke(
       };
     case "get_workspace_root":
       return mockWorkspaceRoot;
+    case "list_workspace_file_tree":
+      if (args.workspaceRoot !== mockWorkspaceRoot) {
+        throw { kind: "io", message: "The workspace file list is unavailable." };
+      }
+      return { files: ["README.md", "src/App.tsx", "src/index.css"], truncated: false };
     case "set_workspace_root": {
       const raw = String(args.path ?? "");
       const trimmed = raw.trim();
@@ -1806,6 +1838,7 @@ async function invoke(
         };
       }
       mockWorkspaceRoot = trimmed;
+      mockWorkspaceConfigured = true;
       mockWorkspaceRecent = [
         trimmed,
         ...mockWorkspaceRecent.filter((p) => p !== trimmed),
@@ -1827,6 +1860,7 @@ async function invoke(
     case "roots_list":
       return {
         active: mockWorkspaceRoot,
+        configured: mockWorkspaceConfigured,
         roots: [
           mockWorkspaceRoot,
           ...mockWorkspaceRecent.filter((p) => p !== mockWorkspaceRoot),
@@ -1840,12 +1874,14 @@ async function invoke(
           message: "invalid workspace root: path must not be empty",
         };
       mockWorkspaceRoot = path;
+      mockWorkspaceConfigured = true;
       mockWorkspaceRecent = [
         path,
         ...mockWorkspaceRecent.filter((p) => p !== path),
       ].slice(0, 5);
       return {
         active: mockWorkspaceRoot,
+        configured: mockWorkspaceConfigured,
         roots: [
           mockWorkspaceRoot,
           ...mockWorkspaceRecent.filter((p) => p !== mockWorkspaceRoot),
@@ -1855,10 +1891,13 @@ async function invoke(
     case "roots_remove": {
       const path = String(args.path ?? "");
       mockWorkspaceRecent = mockWorkspaceRecent.filter((p) => p !== path);
-      if (mockWorkspaceRoot === path)
-        mockWorkspaceRoot = mockWorkspaceRecent[0] ?? mockWorkspaceRoot;
+      if (mockWorkspaceRoot === path) {
+        mockWorkspaceRoot = mockDefaultWorkspace;
+        mockWorkspaceConfigured = false;
+      }
       return {
         active: mockWorkspaceRoot,
+        configured: mockWorkspaceConfigured,
         roots: [
           mockWorkspaceRoot,
           ...mockWorkspaceRecent.filter((p) => p !== mockWorkspaceRoot),

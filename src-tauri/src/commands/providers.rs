@@ -80,6 +80,19 @@ pub(crate) fn provider_health(
         .map_err(Into::into)
 }
 
+/// Report the supported local runtimes ready for setup without probing them.
+#[tauri::command]
+pub(crate) async fn list_ready_local_providers(
+    app: AppHandle,
+) -> Result<Vec<String>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = app.state::<Database>();
+        crate::application::local_models::ready_local_providers(db.inner())
+    })
+    .await
+    .map_err(|_| CommandError::new(ErrorKind::Io, "Local setup status is unavailable."))
+}
+
 /// Register a new provider definition.
 #[tauri::command]
 pub(crate) fn create_provider(

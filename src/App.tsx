@@ -298,6 +298,11 @@ function AppShell() {
   );
   const [inspectorTargetFile, setInspectorTargetFile] =
     useState<FileDeepLink | null>(null);
+  useEffect(() => {
+    setInspectorTargetFile((current) =>
+      current?.workspaceRoot === workspace.root ? current : null
+    );
+  }, [workspace.root]);
   const [selectedSubagent, setSelectedSubagent] =
     useState<SubagentSelection | null>(null);
   const [activeRunsSnapshot, setActiveRunsSnapshot] =
@@ -577,10 +582,10 @@ function AppShell() {
 
   const handleOpenFile = useCallback(
     (path: string) => {
-      setInspectorTargetFile({ path, token: Date.now() });
+      setInspectorTargetFile({ path, token: Date.now(), workspaceRoot: workspace.root });
       openInspector("files");
     },
-    [openInspector]
+    [openInspector, workspace.root]
   );
 
   const handleInspectSubagent = useCallback(
@@ -1006,7 +1011,10 @@ function AppShell() {
   // re-fires; the app underneath stays usable with zero keys.
   const anyProviderAvailable = providers.providers.some((p) => p.available);
   const setupChecklist = useSetupChecklist({
-    anyProviderAvailable,
+    providers: providers.providers,
+    compatReady: providers.compatSetupReady,
+    readyLocalProviders: providers.readyLocalProviders,
+    workspaceConfigured: workspace.configured,
     workspaceRoot: workspace.root,
     providersLoading: providers.loading,
     workspaceLoading: workspace.loading,
@@ -1675,6 +1683,7 @@ function AppShell() {
                 onSelectSubagent={setSelectedSubagent}
                 onKillSubagent={activeKillSubagent}
                 onLoadRunSteps={activeLoadRunSteps}
+                workspaceRoot={workspace.root}
                 targetFile={inspectorTargetFile}
                 onOpenFile={handleOpenFile}
                 selectedProvider={providers.selectedProvider}
@@ -1709,6 +1718,9 @@ function AppShell() {
                 locale={locale}
                 onLocaleChange={setLocale}
                 workspaceRoot={workspace.root}
+                workspaceConfigured={workspace.configured}
+                workspaceScopeKnown={Boolean(workspace.root)}
+                onRetryWorkspaceScope={workspace.reload}
                 workspaceLoading={workspace.loading}
                 spendLimit={spendLimit}
                 autonomy={autonomy}

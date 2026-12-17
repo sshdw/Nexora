@@ -8,7 +8,7 @@
 //! Credential values are handled transiently by the UI and passed straight to
 //! the OS keyring via the Tauri layer — never stored or returned here.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   type ChatGptOAuthStatus,
@@ -35,6 +35,7 @@ import {
   hasProviderCredential,
   listModelCapabilities,
   listProviders,
+  listReadyLocalProviders,
   refreshProviderModelMetadata,
   removeProvider,
   removeProviderCredential,
@@ -52,7 +53,7 @@ const SELECTED_PROVIDER_KEY = "provider.selected";
 const SELECTED_MODEL_KEY = "provider.model";
 const SELECTED_EFFORT_KEY = "provider.effort";
 const VALID_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
-const OPENAI_COMPAT_PROVIDER = "openai_compat";
+export const OPENAI_COMPAT_PROVIDER = "openai_compat";
 export const CHATGPT_PLAN_PROVIDER = "chatgpt_subscription";
 
 /** Dedicated local model runtime identities (Stage 12). */
@@ -218,11 +219,20 @@ export interface ProviderStatus {
   modelLabels?: Readonly<Record<string, string>>;
   /** Whether a `providers` row exists for this provider. */
   configured: boolean;
-  /** Whether the OS keyring holds a credential for this provider. */
+  /** Stored credential or connected OAuth presence (not the secret). */
   credentialed: boolean;
-  /** Shorthand: configured AND credentialed (usable for requests). */
+  /** Provider-store availability, including keyless and OAuth runtimes. */
   available: boolean;
 }
+
+/** Identity of one open Compat editor. Object identity separates incarnations. */
+export interface CompatFormScope {
+  updatesGlobalModel: boolean;
+}
+
+const GLOBAL_COMPAT_FORM: CompatFormScope = { updatesGlobalModel: true };
+
+export type CompatConfigLoadProblem = "unavailable" | "invalidStoredData";
 
 export interface ProvidersStore {
   /** Every build-supported provider with runtime status. */
@@ -278,8 +288,19 @@ export interface ProvidersStore {
   ) => Promise<ConnectionTestResult>;
   /** Configured `openai_compat` endpoint settings, when loaded. */
   compatConfig?: CompatConfig | null;
+  /** The editor whose current configuration has hydrated. */
+  compatConfigForm?: CompatFormScope | null;
+  /** A failed read belongs only to the editor that requested the config. */
+  compatConfigLoadError?: { form: CompatFormScope; problem: CompatConfigLoadProblem } | null;
+  /** Retry the read without changing or replacing any endpoint fields. */
+  retryCompatConfig?: (form: CompatFormScope) => void;
+  /** Bind Settings to its effective provider, which may be a project override. */
+  bindCompatSettingsForm?: (form: CompatFormScope | null) => () => void;
   /** Readiness & presence flags for `openai_compat`, when loaded. */
   compatStatus?: CompatStatus | null;
+  /** Checklist-only readiness: null while the presence read is pending. */
+  compatSetupReady?: boolean | null;
+  readyLocalProviders?: readonly string[];
   /** True while saving `openai_compat` endpoint settings. */
   compatSaving?: boolean;
   /** Persist and validate `openai_compat` endpoint settings. */
@@ -311,6 +332,52 @@ export interface ProvidersStore {
   /** Detected external CLI adapters (`codex` / `claude`) & opt-in state (`S11-11b`). */
 }
 
+const OAUTH_DISCONNECTED: ChatGptOAuthStatus = {
+  connected: false, has_refresh_token: false, expires_at: null, connected_at: null,
+  auth_mode: "none", problem: null, models: [],
+};
+const OAUTH_STATUS_UNAVAILABLE: ChatGptOAuthStatus = {
+  ...OAUTH_DISCONNECTED,
+  problem: "cleanup_required",
+};
+
+function visiblePlanModels(status: ChatGptOAuthStatus | null): ChatGptOAuthStatus["models"] {
+  return status?.connected === true && Array.isArray(status.models) &&
+    status.models.every((model) => typeof model?.slug === "string" && model.slug.trim() !== "" &&
+      typeof model.display_name === "string")
+    ? status.models
+    : [];
+}
+
+function planModelEvidence(status: ChatGptOAuthStatus | null, model: string) {
+  if (status?.connected === false && Array.isArray(status.models) && status.models.length === 0 &&
+    (status.problem === "reauthorization_required" || status.problem === "cleanup_required" || status.problem === null)) {
+    return "credentials";
+  }
+  const models = visiblePlanModels(status);
+  if (models.length === 0) return "unknown";
+  return models.some((entry) => entry.slug === model) ? "available" : "catalog";
+}
+
+interface OAuthModelCheck {
+  action: number;
+  selectionRequest: number;
+  selection: { provider: string | null; model: string | null };
+}
+
+interface DeferredPlanPreference {
+  model: string;
+  selectionRequest: number;
+}
+
+interface OAuthReconciliation {
+  check: OAuthModelCheck;
+  kind: "start" | "refresh" | "disconnect";
+  receipt: ChatGptOAuthStatus | null;
+  candidate: DeferredPlanPreference | null;
+  loadModelCapabilities: (provider: string, model: string) => Promise<void>;
+}
+
 export function useProviders(): ProvidersStore {
   const [supported, setSupported] = useState<SupportedProvider[]>([]);
   const [configuredProviders, setConfiguredProviders] = useState<ProviderDef[]>(
@@ -321,19 +388,65 @@ export function useProviders(): ProvidersStore {
   );
   const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
+  const committedSelection = useRef({ provider: selectedProvider, model: selectedModel });
+  useLayoutEffect(() => {
+    committedSelection.current = { provider: selectedProvider, model: selectedModel };
+  }, [selectedProvider, selectedModel]);
   const [selectedEffort, setSelectedEffort] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<
     ConnectionModelCapabilities[]
   >([]);
   const [compatConfig, setCompatConfig] = useState<CompatConfig | null>(null);
+  const [compatConfigForm, setCompatConfigForm] = useState<CompatFormScope | null>(null);
+  const [compatConfigLoadError, setCompatConfigLoadError] = useState<{
+    form: CompatFormScope;
+    problem: CompatConfigLoadProblem;
+  } | null>(null);
+  const [compatSettingsBinding, setCompatSettingsBinding] = useState<{
+    form: CompatFormScope | null;
+  } | null>(null);
+  const compatForm = compatSettingsBinding !== null
+    ? compatSettingsBinding.form
+    : selectedProvider === OPENAI_COMPAT_PROVIDER ? GLOBAL_COMPAT_FORM : null;
+  const bindCompatSettingsForm = useCallback((form: CompatFormScope | null) => {
+    const binding = { form };
+    setCompatSettingsBinding(binding);
+    return () => {
+      setCompatSettingsBinding((current) => current === binding ? null : current);
+    };
+  }, []);
   const [compatStatus, setCompatStatus] = useState<CompatStatus | null>(null);
+  const [compatSetupReady, setCompatSetupReady] = useState<boolean | null>(null);
+  const [readyLocalProviders, setReadyLocalProviders] = useState<string[]>([]);
+  const localSetupSequence = useRef(0);
   const [compatSaving, setCompatSaving] = useState<boolean>(false);
+  const reloadSequence = useRef(0);
+  const startupHydrationPending = useRef(true);
+  const deferredPlanPreference = useRef<DeferredPlanPreference | null>(null);
+  const startupHydrationError = useRef<CommandError | null>(null);
+  const coherentCompatStatus = useRef<{ request: number; status: CompatStatus } | null>(null);
+  const setupWrites = useRef(0);
+  const selectedModelWrite = useRef(Promise.resolve());
+  const compatFormSequence = useRef(0);
+  const activeCompatForm = useRef<CompatFormScope | null>(null);
+  const compatFormHydrated = useRef(false);
+  const providerSelectionSequence = useRef(0);
+  const effortSelectionSequence = useRef(0);
+  const compatWritePending = useRef(false);
   const [localEndpoints, setLocalEndpoints] = useState<
     Record<LocalProviderId, string>
   >(() => ({ ...LOCAL_PROVIDER_DEFAULT_URLS }));
   const [chatgptOAuth, setChatGptOAuth] = useState<ChatGptOAuthStatus | null>(
     null
   );
+  const oauthActionSequence = useRef(0);
+  const oauthCommandStatus = useRef<ChatGptOAuthStatus | null>(null);
+  const publishChatGptOAuthStatus = useCallback((status: ChatGptOAuthStatus | null) => {
+    const models = visiblePlanModels(status);
+    const presentation = status && status.models !== models ? { ...status, models } : status;
+    setChatGptOAuth(presentation);
+  }, []);
+  const pendingOAuthReconciliation = useRef<OAuthReconciliation | null>(null);
   const [chatgptOAuthWorking, setChatGptOAuthWorking] =
     useState<boolean>(false);
   const [chatgptOAuthError, setChatGptOAuthError] =
@@ -345,19 +458,134 @@ export function useProviders(): ProvidersStore {
   const [error, setError] = useState<CommandError | null>(null);
   const [working, setWorking] = useState<boolean>(false);
 
-  const loadCompatState = useCallback(async (): Promise<void> => {
-    const [cfg, status] = await Promise.all([
-      getCompatConfig().catch(() => null),
-      fetchCompatStatus().catch(() => null),
-    ]);
-    setCompatConfig(cfg);
-    setCompatStatus(status);
+  const refreshLocalSetup = useCallback(async (): Promise<void> => {
+    if (setupWrites.current !== 0) return;
+    const seq = ++localSetupSequence.current;
+    const ready = await listReadyLocalProviders().catch(() => []);
+    if (localSetupSequence.current === seq && setupWrites.current === 0) {
+      setReadyLocalProviders(ready ?? []);
+    }
   }, []);
 
-  const reload = useCallback(async (): Promise<void> => {
-    setLoading(true);
-    setError(null);
+  const loadCompatState = useCallback(async (): Promise<void> => {
+    const form = activeCompatForm.current;
+    if (!form || compatFormHydrated.current || setupWrites.current !== 0) {
+      return;
+    }
+    const request = ++compatFormSequence.current;
+    const reloadAtStart = reloadSequence.current;
+    const isCurrent = () => request === compatFormSequence.current &&
+      activeCompatForm.current === form && setupWrites.current === 0;
+    setCompatConfigLoadError(null);
+    const config = getCompatConfig();
+    const statusRead = fetchCompatStatus().catch(() => null);
+    let cfg: CompatConfig | null;
     try {
+      cfg = await config;
+    } catch (error) {
+      if (isCurrent()) {
+        const problem = toCommandError(error).kind === "invalidInput" ? "invalidStoredData" : "unavailable";
+        setCompatConfigLoadError({ form, problem });
+      }
+      return;
+    }
+    if (!cfg) {
+      if (isCurrent()) setCompatConfigLoadError({ form, problem: "unavailable" });
+      return;
+    }
+    if (!isCurrent()) return;
+    compatFormHydrated.current = true;
+    setCompatConfig(cfg);
+    setCompatConfigForm(form);
+    void statusRead.then((status) => {
+      if (!isCurrent()) return;
+      // A successful coherent read may have arrived before the form existed.
+      // It can supply metadata if the form request missed status, but never
+      // cross a newer reload or mutation generation.
+      const coherent = coherentCompatStatus.current;
+      const metadata = (reloadAtStart === reloadSequence.current ? status : null)
+        ?? (coherent?.request === reloadSequence.current ? coherent.status : null);
+      if (metadata !== null) setCompatStatus(metadata);
+    });
+  }, []);
+
+  const retryCompatConfig = useCallback((form: CompatFormScope) => {
+    if (activeCompatForm.current === form) void loadCompatState();
+  }, [loadCompatState]);
+
+  const ownsOAuthPlanSelection = useCallback((check: OAuthModelCheck): boolean => (
+    check.action === oauthActionSequence.current &&
+    check.selection === committedSelection.current &&
+    check.selectionRequest === providerSelectionSequence.current &&
+    check.selection.provider === CHATGPT_PLAN_PROVIDER
+  ), []);
+
+  const reconcilePlanModel = useCallback((
+    check: OAuthModelCheck,
+    status: ChatGptOAuthStatus | null,
+    action: OAuthReconciliation | null,
+  ) => {
+    if (!ownsOAuthPlanSelection(check)) return;
+    const { selection, selectionRequest } = check;
+    if (selection.model === null) {
+      const candidate = action?.candidate;
+      if (
+        action?.kind === "start" && candidate && deferredPlanPreference.current === candidate &&
+        candidate.selectionRequest === selectionRequest &&
+        planModelEvidence(action.receipt, candidate.model) === "available" &&
+        planModelEvidence(status, candidate.model) === "available"
+      ) {
+        deferredPlanPreference.current = null;
+        setSelectedModel((current) => current ?? candidate.model);
+        void action.loadModelCapabilities(CHATGPT_PLAN_PROVIDER, candidate.model);
+      }
+      return;
+    }
+    const observed = planModelEvidence(status, selection.model);
+    const evidence = observed === "unknown" ? planModelEvidence(action?.receipt ?? null, selection.model) : observed;
+    if (evidence !== "credentials" && evidence !== "catalog") return;
+    // A different catalog rejects the model. Only involuntary credential
+    // loss can suspend a still-owned choice for later sign-in.
+    deferredPlanPreference.current = evidence === "credentials" && action?.kind !== "disconnect"
+      ? { model: selection.model, selectionRequest }
+      : null;
+    setSelectedModel((model) => model === selection.model ? null : model);
+  }, [ownsOAuthPlanSelection]);
+
+  const reloadProviderState = useCallback(async (mode: "startup" | "manual" | "readiness"): Promise<void> => {
+    if (setupWrites.current !== 0) return;
+    const readinessOnly = mode === "readiness";
+    const startup = mode === "startup" || (mode === "manual" && startupHydrationPending.current);
+    const request = ++reloadSequence.current;
+    const localRequest = ++localSetupSequence.current;
+    const formRequest = compatFormSequence.current;
+    const selectionRequest = providerSelectionSequence.current;
+    const effortRequest = effortSelectionSequence.current;
+    const isCurrent = () => request === reloadSequence.current && setupWrites.current === 0;
+    // A follow-up read belongs to the OAuth action's original selection,
+    // even if it starts after a newer Composer choice. Other reads own only
+    // the selection they started with.
+    const pendingOAuth = pendingOAuthReconciliation.current;
+    const oauthCheck = pendingOAuth?.check ?? {
+      action: oauthActionSequence.current,
+      selectionRequest,
+      selection: committedSelection.current,
+    };
+    const reconcileOAuth = (status: ChatGptOAuthStatus | null, hydratesSelection = false) => {
+      if (pendingOAuth) {
+        if (pendingOAuth !== pendingOAuthReconciliation.current) return;
+        pendingOAuthReconciliation.current = null;
+      }
+      if (!hydratesSelection) reconcilePlanModel(oauthCheck, status, pendingOAuth);
+    };
+    setLoading(true);
+    setCompatSetupReady(null);
+    if (mode === "manual" && !startup) setError(null);
+    try {
+      // A manual refresh can wait for writes. Startup recovery can restore
+      // only untouched choices and does not need to wait for explicit picks.
+      if (mode === "manual" && !startup) await selectedModelWrite.current;
+      if (!isCurrent()) return;
       const [
         defs,
         configured,
@@ -365,70 +593,59 @@ export function useProviders(): ProvidersStore {
         modelSetting,
         effortSetting,
         capList,
-        oauthStatus,
+        oauthRead,
       ] = await Promise.all([
         supportedProviders(),
         listProviders(),
-        getSetting(SELECTED_PROVIDER_KEY),
-        getSetting(SELECTED_MODEL_KEY),
-        getSetting(SELECTED_EFFORT_KEY).catch(() => null),
-        listModelCapabilities().catch(
+        readinessOnly ? null : getSetting(SELECTED_PROVIDER_KEY),
+        readinessOnly ? null : getSetting(SELECTED_MODEL_KEY),
+        readinessOnly ? null : getSetting(SELECTED_EFFORT_KEY).catch(() => null),
+        readinessOnly ? [] : listModelCapabilities().catch(
           () => [] as ConnectionModelCapabilities[]
         ),
-        chatgptOAuthStatus().catch(() => ({
-          connected: false,
-          has_refresh_token: false,
-          expires_at: null,
-          connected_at: null,
-          auth_mode: "none" as const,
-          problem: "cleanup_required" as const,
-          models: [],
-        })),
+        chatgptOAuthStatus().then(
+          (status) => ({ status, failed: false }),
+          () => ({ status: null, failed: true }),
+        ),
       ]);
-      setSupported(defs);
-      setConfiguredProviders(configured);
-      setChatGptOAuth(
-        oauthStatus && typeof oauthStatus.connected === "boolean"
-          ? oauthStatus
-          : null
-      );
+      if (!isCurrent()) return;
+      const observedOAuth = typeof oauthRead.status?.connected === "boolean" ? oauthRead.status : null;
+      const oauthEvidence = observedOAuth ?? oauthCommandStatus.current;
+      // Unknown IPC still presents the cleanup controls. That fallback is
+      // not evidence that the native credentials are blocked.
+      const oauthStatus = oauthEvidence ?? (oauthRead.failed ? OAUTH_STATUS_UNAVAILABLE : null);
+      // The optional Compat presence read never holds up mandatory hydration.
+      const readyStatusRead = defs.some((provider) => provider.name === OPENAI_COMPAT_PROVIDER)
+        ? fetchCompatStatus().catch(() => null)
+        : null;
+      const hasLocalProvider = defs.some((provider) => isLocalProvider(provider.name));
+      const loadedEndpoints = hasLocalProvider
+        ? await Promise.all(
+            LOCAL_PROVIDER_IDS.map(async (id) => {
+              const raw = await getSetting(localBaseUrlSettingKey(id)).catch(() => null);
+              return [id, raw?.trim() || LOCAL_PROVIDER_DEFAULT_URLS[id]] as const;
+            })
+          )
+        : null;
+      const localReady = hasLocalProvider
+        ? await listReadyLocalProviders().catch(() => [])
+        : [];
+      if (!isCurrent()) return;
 
-      // Credential presence is checked per API provider (values never leave the
-      // keyring; only presence is reported). ChatGPT subscription credentials
-      // are managed through OAuth status above, and dedicated local runtimes
-      // are keyless (no keyring credential required).
+      // Only credential presence is requested. OAuth and the compatible
+      // endpoint have their own status projections. The backend owns local
+      // readiness and only checks the keyring for matching verified endpoints.
       const credentialed = new Set<string>();
       await Promise.all(
         defs.map(async (provider) => {
-          if (
-            provider.name === CHATGPT_PLAN_PROVIDER ||
-            isLocalProvider(provider.name)
-          ) {
-            return;
+          const { name } = provider;
+          if (name === CHATGPT_PLAN_PROVIDER || isLocalProvider(name)) return;
+          if (await hasProviderCredential(name).catch(() => false)) {
+            credentialed.add(name);
           }
-          if (await hasProviderCredential(provider.name))
-            credentialed.add(provider.name);
         })
       );
-      setCredentialedNames(credentialed);
-
-      if (defs.some((provider) => isLocalProvider(provider.name))) {
-        const loadedEndpoints = await Promise.all(
-          LOCAL_PROVIDER_IDS.map(async (id) => {
-            const raw = await getSetting(localBaseUrlSettingKey(id)).catch(
-              () => null
-            );
-            const value =
-              raw && raw.trim() !== ""
-                ? raw.trim()
-                : LOCAL_PROVIDER_DEFAULT_URLS[id];
-            return [id, value] as const;
-          })
-        );
-        setLocalEndpoints(
-          Object.fromEntries(loadedEndpoints) as Record<LocalProviderId, string>
-        );
-      }
+      if (!isCurrent()) return;
 
       // FR-012: a persisted selection only becomes active state if it still
       // belongs to the supported provider/model domains; anything else (a
@@ -440,15 +657,18 @@ export function useProviders(): ProvidersStore {
       )
         ? providerSetting
         : null;
-      const planCatalogSlugs =
-        oauthStatus && oauthStatus.connected && Array.isArray(oauthStatus.models)
-          ? oauthStatus.models.map((model) => model.slug)
-          : [];
+      const planStatus = observedOAuth ?? pendingOAuth?.receipt ?? null;
+      const savedPlanModel = validProvider === CHATGPT_PLAN_PROVIDER ? modelSetting : null;
+      const savedPlanEvidence = savedPlanModel === null
+        ? "unknown"
+        : planModelEvidence(startup ? oauthEvidence : planStatus, savedPlanModel);
+      const activeSavedPlan = !startup && committedSelection.current.provider === CHATGPT_PLAN_PROVIDER &&
+        committedSelection.current.model === savedPlanModel;
       const validModel =
         modelSetting === null
           ? null
           : validProvider === CHATGPT_PLAN_PROVIDER
-            ? planCatalogSlugs.includes(modelSetting)
+            ? savedPlanEvidence === "available" || (savedPlanEvidence === "unknown" && activeSavedPlan)
               ? modelSetting
               : null
             : defs.some((provider) => provider.models.includes(modelSetting)) ||
@@ -460,9 +680,6 @@ export function useProviders(): ProvidersStore {
         VALID_EFFORTS.includes(effortSetting as (typeof VALID_EFFORTS)[number])
           ? effortSetting
           : null;
-      setSelectedProvider(validProvider);
-      setSelectedModel(validModel);
-      setSelectedEffort(validEffort);
 
       let nextCaps = capList;
       if (
@@ -478,34 +695,186 @@ export function useProviders(): ProvidersStore {
         ).catch(() => null);
         if (single) nextCaps = [...capList, single];
       }
-      setCapabilities(nextCaps);
+      if (!isCurrent()) return;
+      setSupported(defs);
+      setConfiguredProviders(configured);
+      if (observedOAuth) oauthCommandStatus.current = null;
+      publishChatGptOAuthStatus(oauthStatus);
+      const ownsSavedSelection = !readinessOnly &&
+        providerSelectionSequence.current === (startup ? 0 : selectionRequest);
+      reconcileOAuth(planStatus, ownsSavedSelection);
+      coherentCompatStatus.current = null;
+      if (!readyStatusRead) {
+        setCompatSetupReady(false);
+      } else {
+        void readyStatusRead.then((status) => {
+          if (!isCurrent()) return;
+          setCompatSetupReady(status?.ready === true);
+          if (!status) return;
+          coherentCompatStatus.current = { request, status };
+          if (activeCompatForm.current !== null && compatFormHydrated.current) {
+            if (formRequest === compatFormSequence.current) {
+              setCompatStatus(status);
+            } else {
+              // This current global snapshot is also a fallback for a newer
+              // bound form whose independent status read missed. Preserve
+              // that form's own metadata when it has already arrived.
+              setCompatStatus((current) => current ?? status);
+            }
+          }
+        });
+      }
+      if (loadedEndpoints !== null) {
+        setLocalEndpoints(
+          Object.fromEntries(loadedEndpoints) as Record<LocalProviderId, string>
+        );
+      }
+      if (localRequest === localSetupSequence.current) {
+        setReadyLocalProviders(localReady ?? []);
+      }
+      setCredentialedNames(credentialed);
+      if (!readinessOnly) {
+        if (ownsSavedSelection) {
+          // Startup may hide a saved choice while the catalog is unavailable;
+          // a manual coherent read may also observe loss of current credentials.
+          const deferred = validModel === null && savedPlanEvidence !== "catalog" && pendingOAuth?.kind !== "disconnect"
+            ? savedPlanModel
+            : null;
+          if (deferred !== null && (startup || (activeSavedPlan && savedPlanEvidence === "credentials"))) {
+            deferredPlanPreference.current = { model: deferred, selectionRequest };
+          } else if (
+            deferredPlanPreference.current?.model !== deferred ||
+            deferredPlanPreference.current?.selectionRequest !== selectionRequest
+          ) {
+            deferredPlanPreference.current = null;
+          }
+          setSelectedProvider(validProvider);
+          setSelectedModel(validModel);
+        }
+        if (
+          (startup || ownsSavedSelection) &&
+          effortSelectionSequence.current === (startup ? 0 : effortRequest)
+        ) {
+          setSelectedEffort(validEffort);
+        }
+        if (startup) {
+          setCapabilities((current) => {
+            // An explicit pick or metadata action may already have populated
+            // some entries while startup was pending. Keep those newer values.
+            const byKey = new Map(nextCaps.map((c) => [capabilityKey(c.connection_id, c.model_id), c]));
+            for (const c of current) byKey.set(capabilityKey(c.connection_id, c.model_id), c);
+            return [...byKey.values()];
+          });
+        } else {
+          setCapabilities(nextCaps);
+        }
+        // Only a coherent publication satisfies startup hydration. Retry
+        // after a failed or superseded read without clearing an action error.
+        startupHydrationPending.current = false;
+        const previousStartupError = startupHydrationError.current;
+        startupHydrationError.current = null;
+        if (previousStartupError) {
+          setError((previous) => previous === previousStartupError ? null : previous);
+        }
+      }
     } catch (e) {
-      setError(toCommandError(e));
+      if (isCurrent()) {
+        setCompatSetupReady(false);
+        const nextError = toCommandError(e);
+        const previousStartupError = startupHydrationError.current;
+        if (startup) startupHydrationError.current = nextError;
+        setError((previous) =>
+          (mode === "manual" && !startup) || !previous || (startup && previous === previousStartupError)
+            ? nextError
+            : previous
+        );
+      }
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        if (pendingOAuth && pendingOAuth === pendingOAuthReconciliation.current) {
+          // The broader read failed. A published receipt from this action can
+          // still settle its own model, but unknown native state cannot.
+          reconcileOAuth(pendingOAuth.receipt);
+        }
+        setLoading(false);
+      }
     }
+  }, [publishChatGptOAuthStatus, reconcilePlanModel]);
+
+  const reload = useCallback(() => reloadProviderState("manual"), [reloadProviderState]);
+
+  // Inputs are published from one snapshot only after the last overlapping
+  // provider change. Never let an earlier reload settle a newer loading state.
+  const beginSetupWrite = useCallback((changesCompat = false) => {
+    setupWrites.current += 1;
+    reloadSequence.current += 1;
+    localSetupSequence.current += 1;
+    setLoading(true);
+    setCompatSetupReady(null);
+    if (changesCompat) setCompatStatus(null);
   }, []);
-
-  useEffect(() => {
-    reload();
-  }, [reload]);
-
-  useEffect(() => {
-    if (selectedProvider === OPENAI_COMPAT_PROVIDER) {
-      void loadCompatState();
+  const finishSetupWrite = useCallback(async (): Promise<void> => {
+    setupWrites.current -= 1;
+    if (setupWrites.current === 0) {
+      // A setup action can invalidate the mount read before it publishes.
+      // Resume it once, then keep setup reconciliation readiness-only.
+      await reloadProviderState(startupHydrationPending.current ? "startup" : "readiness");
+      // Switching back during a write may have deferred the form's first
+      // read. Only hydrate the current uninitialized form; never refill a draft.
+      await loadCompatState();
     }
-  }, [selectedProvider, loadCompatState]);
+  }, [loadCompatState, reloadProviderState]);
+
+  // Later explicit selections stay last even if a compatible-save write has
+  // already been sent. Pending writes may be skipped if their selection moved.
+  const persistSelectedModel = useCallback(
+    (
+      model: string | null,
+      expectedSelection?: number,
+      stillAllowed?: () => boolean
+    ): Promise<boolean> => {
+      const write = selectedModelWrite.current.then(async () => {
+        if (
+          (expectedSelection !== undefined &&
+            expectedSelection !== providerSelectionSequence.current) ||
+          (stillAllowed && !stillAllowed())
+        ) return false;
+        await setSetting(SELECTED_MODEL_KEY, model);
+        return true;
+      });
+      selectedModelWrite.current = write.then(() => undefined, () => undefined);
+      return write;
+    },
+    []
+  );
+
+  useEffect(() => {
+    void reloadProviderState("startup");
+  }, [reloadProviderState]);
+
+  useLayoutEffect(() => {
+    if (!compatForm) return;
+    activeCompatForm.current = compatForm;
+    void loadCompatState();
+    return () => {
+      activeCompatForm.current = null;
+      compatFormHydrated.current = false;
+      compatFormSequence.current += 1;
+      setCompatConfig(null);
+      setCompatConfigForm(null);
+      setCompatConfigLoadError(null);
+      setCompatStatus(null);
+    };
+  }, [compatForm, loadCompatState]);
 
   const planCatalogSlugs = useMemo(
-    () =>
-      chatgptOAuth?.connected
-        ? (chatgptOAuth.models ?? []).map((model) => model.slug)
-        : [],
+    () => visiblePlanModels(chatgptOAuth).map((model) => model.slug),
     [chatgptOAuth]
   );
 
   const selectProvider = useCallback(
     async (name: string): Promise<void> => {
+      providerSelectionSequence.current += 1;
       setError(null);
       try {
         // Keep the persisted model valid: clear it when the newly selected
@@ -525,7 +894,7 @@ export function useProviders(): ProvidersStore {
             ? selectedModel
             : null;
         if (nextModel !== selectedModel) {
-          await setSetting(SELECTED_MODEL_KEY, nextModel);
+          await persistSelectedModel(nextModel);
           setSelectedModel(nextModel);
         }
         await setSetting(SELECTED_PROVIDER_KEY, name);
@@ -534,7 +903,7 @@ export function useProviders(): ProvidersStore {
         setError(toCommandError(e));
       }
     },
-    [supported, selectedModel, planCatalogSlugs]
+    [supported, selectedModel, planCatalogSlugs, persistSelectedModel]
   );
 
   const loadModelCapabilitiesIfMissing = useCallback(
@@ -566,6 +935,7 @@ export function useProviders(): ProvidersStore {
 
   const selectModel = useCallback(
     async (model: string, providerId?: string): Promise<void> => {
+      providerSelectionSequence.current += 1;
       setError(null);
       try {
         const targetProvider = providerId ?? selectedProvider;
@@ -575,7 +945,7 @@ export function useProviders(): ProvidersStore {
         ) {
           return;
         }
-        await setSetting(SELECTED_MODEL_KEY, model);
+        await persistSelectedModel(model);
         setSelectedModel(model);
         if (targetProvider) {
           await loadModelCapabilitiesIfMissing(targetProvider, model);
@@ -584,11 +954,12 @@ export function useProviders(): ProvidersStore {
         setError(toCommandError(e));
       }
     },
-    [selectedProvider, planCatalogSlugs, loadModelCapabilitiesIfMissing]
+    [selectedProvider, planCatalogSlugs, loadModelCapabilitiesIfMissing, persistSelectedModel]
   );
 
   const selectProviderAndModel = useCallback(
     async (providerId: string, model: string): Promise<void> => {
+      providerSelectionSequence.current += 1;
       setError(null);
       try {
         if (
@@ -601,22 +972,27 @@ export function useProviders(): ProvidersStore {
           await setSetting(SELECTED_PROVIDER_KEY, providerId);
           setSelectedProvider(providerId);
         }
-        await setSetting(SELECTED_MODEL_KEY, model);
+        await persistSelectedModel(model);
         setSelectedModel(model);
         await loadModelCapabilitiesIfMissing(providerId, model);
       } catch (e) {
         setError(toCommandError(e));
       }
     },
-    [selectedProvider, planCatalogSlugs, loadModelCapabilitiesIfMissing]
+    [selectedProvider, planCatalogSlugs, loadModelCapabilitiesIfMissing, persistSelectedModel]
   );
 
   const selectEffort = useCallback(
     async (effort: string | null): Promise<void> => {
+      const request = ++effortSelectionSequence.current;
       setError(null);
       try {
         await setSetting(SELECTED_EFFORT_KEY, effort);
-        setSelectedEffort(effort);
+        if (request === effortSelectionSequence.current) {
+          // Also supersede reads that began while this setting write was pending.
+          effortSelectionSequence.current += 1;
+          setSelectedEffort(effort);
+        }
       } catch (e) {
         setError(toCommandError(e));
       }
@@ -687,13 +1063,16 @@ export function useProviders(): ProvidersStore {
         });
       } catch (e) {
         setError(toCommandError(e));
+      } finally {
+        if (isLocalProvider(connectionId)) await refreshLocalSetup();
       }
     },
-    []
+    [refreshLocalSetup]
   );
 
   const saveLocalEndpoint = useCallback(
     async (provider: LocalProviderId, url: string): Promise<boolean> => {
+      beginSetupWrite();
       setError(null);
       const trimmed = url.trim();
       try {
@@ -701,27 +1080,27 @@ export function useProviders(): ProvidersStore {
           localBaseUrlSettingKey(provider),
           trimmed === "" ? null : trimmed
         );
+        // Discard the old receipt immediately once the settings write succeeds.
+        localSetupSequence.current += 1;
+        setReadyLocalProviders((prev) => prev.filter((name) => name !== provider));
         const def = supported.find((p) => p.name === provider);
         const isConfigured = configuredProviders.some(
           (p) => p.name === provider
         );
         if (def && !isConfigured) {
           await createProvider(def.name, def.display_name).catch(() => null);
-          const nextConfigured = await listProviders().catch(() => null);
-          if (nextConfigured) setConfiguredProviders(nextConfigured);
         }
-        setLocalEndpoints((prev) => ({
-          ...prev,
-          [provider]:
-            trimmed === "" ? LOCAL_PROVIDER_DEFAULT_URLS[provider] : trimmed,
-        }));
+        const endpoint = trimmed || LOCAL_PROVIDER_DEFAULT_URLS[provider];
+        setLocalEndpoints((prev) => ({ ...prev, [provider]: endpoint }));
         return true;
       } catch (e) {
         setError(toCommandError(e));
         return false;
+      } finally {
+        await finishSetupWrite();
       }
     },
-    [supported, configuredProviders]
+    [supported, configuredProviders, beginSetupWrite, finishSetupWrite]
   );
 
   const testLocalConnection = useCallback(
@@ -729,44 +1108,65 @@ export function useProviders(): ProvidersStore {
       provider: LocalProviderId,
       urlOverride?: string | null
     ): Promise<ConnectionTestResult> => {
+      beginSetupWrite();
       setError(null);
       const trimmedOverride = urlOverride?.trim() || null;
-      const result = await testProviderConnection(provider, trimmedOverride);
-      if (result.ok) {
-        const def = supported.find((p) => p.name === provider);
-        const isConfigured = configuredProviders.some(
-          (p) => p.name === provider
-        );
-        if (def && !isConfigured) {
-          await createProvider(def.name, def.display_name).catch(() => null);
-          const nextConfigured = await listProviders().catch(() => null);
-          if (nextConfigured) setConfiguredProviders(nextConfigured);
+      try {
+        const result = await testProviderConnection(provider, trimmedOverride);
+        if (result.ok) {
+          const def = supported.find((p) => p.name === provider);
+          const isConfigured = configuredProviders.some(
+            (p) => p.name === provider
+          );
+          if (def && !isConfigured) {
+            await createProvider(def.name, def.display_name).catch(() => null);
+          }
+          const refreshedCaps = await listModelCapabilities().catch(() => null);
+          if (refreshedCaps) setCapabilities(refreshedCaps);
         }
-        const refreshedCaps = await listModelCapabilities().catch(() => null);
-        if (refreshedCaps) {
-          setCapabilities(refreshedCaps);
-        }
+        return result;
+      } finally {
+        await finishSetupWrite();
       }
-      return result;
     },
-    [supported, configuredProviders]
+    [supported, configuredProviders, beginSetupWrite, finishSetupWrite]
   );
 
   const saveCompatConfig = useCallback(
     async (config: CompatConfig): Promise<boolean> => {
+      if (compatWritePending.current) return false;
+      compatWritePending.current = true;
+      beginSetupWrite(true);
+      const selectionRequest = providerSelectionSequence.current;
+      const form = activeCompatForm.current;
+      const formRequest = ++compatFormSequence.current;
+      const ownsForm = () => form !== null &&
+        activeCompatForm.current === form &&
+        formRequest === compatFormSequence.current;
+      const canApplyGlobalModel = () => form?.updatesGlobalModel === true &&
+        ownsForm() && selectionRequest === providerSelectionSequence.current;
       setCompatSaving(true);
       setError(null);
       try {
         await persistCompatConfig(config);
-        const [savedCfg, nextStatus] = await Promise.all([
-          getCompatConfig().catch(() => config),
-          fetchCompatStatus().catch(() => null),
-        ]);
-        setCompatConfig(savedCfg);
-        setCompatStatus(nextStatus);
+        const savedCfg = await getCompatConfig().catch(() => config);
+        // A model pick does not replace the open Settings form. Publish
+        // saved configuration to that same form, independent of Composer.
+        if (ownsForm()) {
+          compatFormHydrated.current = true;
+          setCompatConfig(savedCfg);
+          setCompatConfigForm(form);
+        }
         const nextModel = config.model.trim();
-        if (nextModel && selectedProvider === OPENAI_COMPAT_PROVIDER) {
-          await setSetting(SELECTED_MODEL_KEY, nextModel);
+        if (
+          nextModel &&
+          selectedProvider === OPENAI_COMPAT_PROVIDER &&
+          canApplyGlobalModel()
+        ) {
+          const persisted = await persistSelectedModel(nextModel, selectionRequest, canApplyGlobalModel);
+          // Once dispatched, a successful write belongs to the active
+          // Composer selection even if its initiating form has since closed.
+          if (!persisted || selectionRequest !== providerSelectionSequence.current) return true;
           setSelectedModel(nextModel);
           const single = await getModelCapabilities(
             OPENAI_COMPAT_PROVIDER,
@@ -790,10 +1190,12 @@ export function useProviders(): ProvidersStore {
         setError(toCommandError(e));
         return false;
       } finally {
+        compatWritePending.current = false;
+        await finishSetupWrite();
         setCompatSaving(false);
       }
     },
-    [selectedProvider]
+    [selectedProvider, beginSetupWrite, finishSetupWrite, persistSelectedModel]
   );
   const connect = useCallback(
     async (
@@ -801,6 +1203,7 @@ export function useProviders(): ProvidersStore {
       displayName: string,
       credential: string
     ): Promise<boolean> => {
+      beginSetupWrite(name === OPENAI_COMPAT_PROVIDER);
       setWorking(true);
       setError(null);
       try {
@@ -815,29 +1218,37 @@ export function useProviders(): ProvidersStore {
         } else {
           await addProviderCredential(name, credential);
         }
-        await reload();
         return true;
       } catch (e) {
         setError(toCommandError(e));
         return false;
       } finally {
+        await finishSetupWrite();
         setWorking(false);
       }
     },
-    [configuredProviders, credentialedNames, reload]
+    [configuredProviders, credentialedNames, beginSetupWrite, finishSetupWrite]
   );
+
+  const clearDisconnectedSelection = useCallback(async (name: string, request: number) => {
+    if (selectedProvider !== name || request !== providerSelectionSequence.current) return;
+    await setSetting(SELECTED_PROVIDER_KEY, null);
+    const persisted = await persistSelectedModel(null, request);
+    if (persisted && request === providerSelectionSequence.current) {
+      setSelectedProvider(null);
+      setSelectedModel(null);
+    }
+  }, [selectedProvider, persistSelectedModel]);
 
   const disconnect = useCallback(
     async (name: string): Promise<void> => {
+      beginSetupWrite(name === OPENAI_COMPAT_PROVIDER);
       setWorking(true);
       setError(null);
       try {
         // Clear the persisted selection first so it never points at a removed
         // provider (a selection is only valid while the provider is usable).
-        if (selectedProvider === name) {
-          await setSetting(SELECTED_PROVIDER_KEY, null);
-          await setSetting(SELECTED_MODEL_KEY, null);
-        }
+        await clearDisconnectedSelection(name, providerSelectionSequence.current);
         await removeProviderCredential(name);
         const def = configuredProviders.find(
           (provider) => provider.name === name
@@ -845,65 +1256,82 @@ export function useProviders(): ProvidersStore {
         if (def) {
           await removeProvider(def.id);
         }
-        await reload();
       } catch (e) {
         setError(toCommandError(e));
       } finally {
+        await finishSetupWrite();
         setWorking(false);
       }
     },
-    [configuredProviders, selectedProvider, reload]
+    [configuredProviders, beginSetupWrite, finishSetupWrite, clearDisconnectedSelection]
   );
 
-  const startChatGptOAuth = useCallback(async (): Promise<boolean> => {
+  const beginOAuthAction = useCallback((kind: OAuthReconciliation["kind"]): OAuthModelCheck => {
+    beginSetupWrite();
+    const check = {
+      action: ++oauthActionSequence.current,
+      selectionRequest: providerSelectionSequence.current,
+      selection: committedSelection.current,
+    };
+    pendingOAuthReconciliation.current = {
+      check, kind, receipt: null,
+      candidate: kind === "start" ? deferredPlanPreference.current : null,
+      loadModelCapabilities: loadModelCapabilitiesIfMissing,
+    };
     setChatGptOAuthWorking(true);
     setChatGptOAuthError(null);
-    try {
-      const next = await chatgptOAuthStart();
-      setChatGptOAuth(next);
-      await reload();
-      return true;
-    } catch (e) {
-      setChatGptOAuthError(toCommandError(e));
-      return false;
-    } finally {
-      setChatGptOAuthWorking(false);
-    }
-  }, [reload]);
+    return check;
+  }, [beginSetupWrite, loadModelCapabilitiesIfMissing]);
 
-  const refreshChatGptOAuth = useCallback(async (): Promise<boolean> => {
-    setChatGptOAuthWorking(true);
-    setChatGptOAuthError(null);
+  const publishOAuthAction = useCallback((action: number, status: ChatGptOAuthStatus): boolean => {
+    if (action !== oauthActionSequence.current || typeof status?.connected !== "boolean") return false;
+    oauthCommandStatus.current = status;
+    const pending = pendingOAuthReconciliation.current;
+    if (pending?.check.action === action) pending.receipt = status;
+    publishChatGptOAuthStatus(status);
+    return true;
+  }, [publishChatGptOAuthStatus]);
+
+  const finishOAuthAction = useCallback(async (action: number) => {
+    await finishSetupWrite();
+    if (action === oauthActionSequence.current) setChatGptOAuthWorking(false);
+  }, [finishSetupWrite]);
+
+  const authorizeChatGpt = useCallback(async (
+    authorize: () => Promise<ChatGptOAuthStatus>,
+    kind: "start" | "refresh",
+  ): Promise<boolean> => {
+    const { action } = beginOAuthAction(kind);
     try {
-      const next = await chatgptOAuthRefresh();
-      setChatGptOAuth(next);
+      const status = await authorize();
+      publishOAuthAction(action, status);
       return true;
-    } catch (e) {
-      await reload();
-      setChatGptOAuthError(toCommandError(e));
+    } catch (error) {
+      if (action === oauthActionSequence.current) setChatGptOAuthError(toCommandError(error));
       return false;
     } finally {
-      setChatGptOAuthWorking(false);
+      await finishOAuthAction(action);
     }
-  }, [reload]);
+  }, [beginOAuthAction, publishOAuthAction, finishOAuthAction]);
+
+  const startChatGptOAuth = useCallback(() => authorizeChatGpt(chatgptOAuthStart, "start"), [authorizeChatGpt]);
+  const refreshChatGptOAuth = useCallback(() => authorizeChatGpt(chatgptOAuthRefresh, "refresh"), [authorizeChatGpt]);
 
   const disconnectChatGptOAuth = useCallback(async (): Promise<void> => {
-    setChatGptOAuthWorking(true);
-    setChatGptOAuthError(null);
+    const { action, selectionRequest } = beginOAuthAction("disconnect");
+    deferredPlanPreference.current = null;
     try {
       await chatgptOAuthDisconnect();
-      if (selectedProvider === CHATGPT_PLAN_PROVIDER) {
-        await setSetting(SELECTED_PROVIDER_KEY, null);
-        await setSetting(SELECTED_MODEL_KEY, null);
+      publishOAuthAction(action, OAUTH_DISCONNECTED);
+      if (action === oauthActionSequence.current) {
+        await clearDisconnectedSelection(CHATGPT_PLAN_PROVIDER, selectionRequest);
       }
-      await reload();
-    } catch (e) {
-      await reload();
-      setChatGptOAuthError(toCommandError(e));
+    } catch (error) {
+      if (action === oauthActionSequence.current) setChatGptOAuthError(toCommandError(error));
     } finally {
-      setChatGptOAuthWorking(false);
+      await finishOAuthAction(action);
     }
-  }, [selectedProvider, reload]);
+  }, [clearDisconnectedSelection, beginOAuthAction, publishOAuthAction, finishOAuthAction]);
 
   // Memoized derivation (NEX-FE-002 audit): without this the `providers`
   // array — and therefore the whole store — is a fresh reference every
@@ -918,19 +1346,17 @@ export function useProviders(): ProvidersStore {
           definition.name === CHATGPT_PLAN_PROVIDER
             ? Boolean(chatgptOAuth?.connected)
             : credentialedNames.has(definition.name);
-        const visiblePlanModels =
-          definition.name === CHATGPT_PLAN_PROVIDER && chatgptOAuth?.connected
-            ? (chatgptOAuth.models ?? [])
-            : [];
+        const effectivePlanModels =
+          definition.name === CHATGPT_PLAN_PROVIDER ? visiblePlanModels(chatgptOAuth) : [];
         const models =
           definition.name === CHATGPT_PLAN_PROVIDER
-            ? visiblePlanModels.map((model) => model.slug)
+            ? effectivePlanModels.map((model) => model.slug)
             : definition.models;
         const modelLabels =
           definition.name === CHATGPT_PLAN_PROVIDER &&
-          visiblePlanModels.length > 0
+          effectivePlanModels.length > 0
             ? Object.fromEntries(
-                visiblePlanModels.map((model) => [
+                effectivePlanModels.map((model) => [
                   model.slug,
                   model.display_name,
                 ])
@@ -989,7 +1415,13 @@ export function useProviders(): ProvidersStore {
       selectedCapabilities,
       localEndpoints,
       compatConfig,
+      compatConfigForm,
+      compatConfigLoadError,
+      retryCompatConfig,
+      bindCompatSettingsForm,
       compatStatus,
+      compatSetupReady,
+      readyLocalProviders,
       compatSaving,
       chatgptOAuth,
       chatgptOAuthWorking,
@@ -1024,7 +1456,13 @@ export function useProviders(): ProvidersStore {
       selectedCapabilities,
       localEndpoints,
       compatConfig,
+      compatConfigForm,
+      compatConfigLoadError,
+      retryCompatConfig,
+      bindCompatSettingsForm,
       compatStatus,
+      compatSetupReady,
+      readyLocalProviders,
       compatSaving,
       chatgptOAuth,
       chatgptOAuthWorking,

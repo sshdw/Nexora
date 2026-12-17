@@ -157,11 +157,7 @@ impl SandboxPolicy {
                 deny_read_paths.push(root.clone());
                 break;
             }
-            if private_store_path(&path)
-                || path
-                    .file_name()
-                    .is_some_and(|name| name == "for human do not open tis")
-            {
+            if private_store_path(&path) {
                 deny_read_paths.push(path);
                 continue;
             }
@@ -756,9 +752,21 @@ pub(crate) fn validate_policy(policy: &SandboxPolicy, command: &Command) -> io::
     Ok(())
 }
 
+/// Match the user-denied workspace directory lexically, without opening it.
+#[must_use]
+pub fn user_denied_workspace_path(path: &Path) -> bool {
+    path.to_string_lossy().split(['/', '\\']).any(|part| {
+        part.trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case("for human do not open tis")
+    })
+}
+
 #[must_use]
 #[allow(clippy::case_sensitive_file_extension_comparisons)] // Normalized ASCII case.
 pub fn private_store_path(path: &Path) -> bool {
+    if user_denied_workspace_path(path) {
+        return true;
+    }
     let value = path
         .to_string_lossy()
         .replace('\\', "/")
@@ -878,11 +886,7 @@ pub fn is_writable_build_dir(workspace_root: &Path, path: &Path) -> bool {
             return false;
         };
         let name = raw.to_string_lossy().to_ascii_lowercase();
-        if name == ".git"
-            || name == ".nexora"
-            || name.starts_with(".env")
-            || name == "for human do not open tis"
-        {
+        if name == ".git" || name == ".nexora" || name.starts_with(".env") {
             return false;
         }
         if matches!(

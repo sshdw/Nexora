@@ -15,9 +15,8 @@
 //! network paths, per-platform system directories (and anything under them),
 //! and drive/filesystem roots before anything is persisted. [`push_recent`]
 //! maintains the 5-entry ring buffer. [`resolve_workspace_root`] re-validates
-//! the stored setting on every use (re-canonicalise + blocklist) and falls
-//! back to the default when it no longer resolves, so a path that becomes a
-//! symlink/junction after being saved cannot widen the tool scope.
+//! the stored setting without following replaced directory links and falls
+//! back to the default when it no longer resolves.
 //!
 //! Multi-root (registry): the active root lives in [`WORKSPACE_ROOT_KEY`]
 //! and the registry in [`WORKSPACE_ROOTS_KEY`] (a JSON array of canonical
@@ -27,12 +26,16 @@
 //! still carry registry entries there, so [`stored_registry`] merges both
 //! keys. [`list_roots`] / [`register_root`] / [`unregister_root`] own the
 //! registry; nesting is refused ([`paths_overlap`]) so registered roots stay
-//! disjoint. Every root-aware feature resolves through
-//! [`resolve_workspace_root`], so switching the active root moves all of them
-//! with no per-feature changes.
+//! disjoint. The registry, identity-bound reads and other root-aware features
+//! follow the same persisted-root decision.
+
+mod file_tree;
+
+pub(crate) use file_tree::{list_workspace_files, WorkspaceFileTree};
 
 use std::path::{Path, PathBuf};
 
+use nexora_os_exec::private_store_path;
 use serde::Serialize;
 
 use crate::application::settings::SettingsService;
@@ -80,7 +83,7 @@ impl std::error::Error for WorkspaceError {}
 ///
 /// Steps: trim, reject empty / overlong / null-byte / UNC paths, canonicalize
 /// via the filesystem (non-existent paths fail here), require a directory,
-/// then reject per-platform system directories (and children) and
+/// and reject protected stores, per-platform system directories and
 /// drive/filesystem roots. The returned path is the canonicalized absolute
 /// path with any Windows verbatim prefix stripped, ready to store.
 pub(crate) fn validate_workspace_root(raw: &str) -> Result<PathBuf, WorkspaceError> {
@@ -100,6 +103,12 @@ pub(crate) fn validate_workspace_root(raw: &str) -> Result<PathBuf, WorkspaceErr
             "path exceeds 1024 characters".to_string(),
         ));
     }
+    // Use the same private-root policy as the sandbox and stored resolver.
+    if private_store_path(Path::new(trimmed)) {
+        return Err(WorkspaceError::Invalid(
+            "a protected directory is not allowed".into(),
+        ));
+    }
     if is_unc_text(trimmed) {
         return Err(WorkspaceError::Invalid(
             "UNC network paths are not allowed".to_string(),
@@ -111,6 +120,11 @@ pub(crate) fn validate_workspace_root(raw: &str) -> Result<PathBuf, WorkspaceErr
     if is_unc_path(&canonical) {
         return Err(WorkspaceError::Invalid(
             "UNC network paths are not allowed".to_string(),
+        ));
+    }
+    if private_store_path(&canonical) {
+        return Err(WorkspaceError::Invalid(
+            "a protected directory is not allowed".into(),
         ));
     }
     if !canonical.is_dir() {
@@ -377,34 +391,67 @@ pub(crate) fn push_registry(existing_raw: Option<&str>, new_root: &str) -> Strin
 /// [`WORKSPACE_ROOT_KEY`] when it still validates as a workspace root, else
 /// `default_root` (the pre-picker `agent_workspace` behavior).
 ///
-/// The stored path is re-validated on every use (re-canonicalise, then the
-/// UNC / system-directory / drive-root blocklist), not only when it is saved:
-/// a stored path can become a symlink or junction pointing at a guarded
-/// location after the fact, and must then fall back to the default.
+/// The stored path is re-validated on every use: a directory replaced by a
+/// link or junction after it was saved must not redirect the workspace.
 #[must_use]
 pub(crate) fn resolve_workspace_root(db: &Database, default_root: &Path) -> PathBuf {
-    let stored = SettingsService::new(db).read(WORKSPACE_ROOT_KEY);
-    if let Ok(Some(value)) = stored {
-        let trimmed = value.trim();
-        if !trimmed.is_empty()
-            && !trimmed.contains('\0')
-            && trimmed.len() <= WORKSPACE_ROOT_MAX_LEN
-            && !is_unc_text(trimmed)
-        {
-            if let Ok(canonical) = std::fs::canonicalize(trimmed) {
-                let canonical = strip_verbatim(canonical);
-                if canonical.is_dir()
-                    && !is_unc_path(&canonical)
-                    && !is_system_path(&canonical)
-                    && !is_drive_root(&canonical)
-                    && canonical.to_string_lossy().len() <= WORKSPACE_ROOT_MAX_LEN
-                {
-                    return canonical;
-                }
-            }
-        }
+    configured_workspace_root(db).unwrap_or_else(|| default_root.to_path_buf())
+}
+
+/// Resolve the explicit persisted root from `app_settings`, never the
+/// app-data fallback. The picker stores canonical roots. Reopening without
+/// following links prevents a later replacement redirecting root-aware work.
+#[must_use]
+pub(crate) fn configured_workspace_root(db: &Database) -> Option<PathBuf> {
+    use crate::application::prompt_context::io::open_absolute;
+
+    let stored = SettingsService::new(db).read(WORKSPACE_ROOT_KEY).ok()??;
+    let stored = stored.trim();
+    let path = Path::new(stored);
+    if stored.len() > WORKSPACE_ROOT_MAX_LEN
+        || stored.contains('\0')
+        || private_store_path(path)
+        || is_unc_path(path)
+        || is_system_path(path)
+        || is_drive_root(path)
+    {
+        return None;
     }
-    default_root.to_path_buf()
+    let opened = open_absolute(path).ok()?;
+    #[cfg(windows)]
+    let actual = strip_verbatim(winx::file::get_file_path(&opened.into_std_file()).ok()?);
+    #[cfg(not(windows))]
+    let actual: PathBuf = {
+        drop(opened);
+        path.components().collect()
+    };
+    if actual.to_string_lossy().len() > WORKSPACE_ROOT_MAX_LEN
+        || private_store_path(&actual)
+        || is_unc_path(&actual)
+        || is_system_path(&actual)
+        || is_drive_root(&actual)
+    {
+        return None;
+    }
+    Some(actual)
+}
+
+/// Resolve an identity for read-only Files list and preview operations.
+pub(crate) fn resolve_workspace_read_identity(
+    db: &Database,
+    default_root: &Path,
+    expected: &str,
+) -> Option<PathBuf> {
+    if private_store_path(Path::new(expected)) {
+        return None;
+    }
+    // A caller cannot select the fallback while another active root remains valid.
+    let selected = resolve_workspace_root(db, default_root);
+    (selected.is_absolute()
+        && !is_unc_path(&selected)
+        && !is_drive_root(&selected)
+        && selected.to_str() == Some(expected))
+    .then_some(selected)
 }
 
 /// Directory name of the default (pre-picker) workspace root, created on
@@ -445,25 +492,26 @@ pub(crate) fn ensure_workspace_dir(base: &Path) -> Result<PathBuf, WorkspaceErro
 /// via [`unregister_root`], never silent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct RootsList {
-    /// The effective root every `resolve_workspace_root` consumer follows.
+    /// The effective root used by runtime operations and identity-bound reads.
     pub active: String,
+    /// True only when an explicitly chosen root still passes validation.
+    pub configured: bool,
     /// Every registered root, active first, de-duplicated.
     pub roots: Vec<String>,
 }
 
 /// List the registry: the resolved active root plus the stored entries.
 ///
-/// Scope decision (documented per task scope): switching is via this shared
-/// active-root state, not per-command root params — every feature that calls
-/// [`resolve_workspace_root`] (git panel, audit, terminal, agent runs,
-/// GitHub lists, flags, diagnostics, dep tools, `.nexora/` init/profiles)
-/// follows the active root with zero per-feature changes. Search and the
-/// conversation list are NOT root-scoped (global `SQLite` content; conversation
-/// rows only carry a `workspace_root` tag for per-folder history).
+/// Active/configured use the same no-follow root projection as runtime
+/// operations and identity-bound reads.
 #[must_use]
 pub(crate) fn list_roots(db: &Database, default_root: &Path) -> RootsList {
-    let active = resolve_workspace_root(db, default_root);
-    let active_text = active.to_string_lossy().to_string();
+    let configured_root = configured_workspace_root(db);
+    let active_text = configured_root
+        .as_deref()
+        .unwrap_or(default_root)
+        .to_string_lossy()
+        .into_owned();
     let mut roots = vec![active_text.clone()];
     for item in stored_registry(db) {
         if item != active_text && !roots.contains(&item) {
@@ -472,6 +520,7 @@ pub(crate) fn list_roots(db: &Database, default_root: &Path) -> RootsList {
     }
     RootsList {
         active: active_text,
+        configured: configured_root.is_some(),
         roots,
     }
 }
@@ -496,13 +545,16 @@ pub(crate) fn register_root(db: &Database, raw: &str) -> Result<PathBuf, Workspa
     let canonical = validate_workspace_root(raw)?;
     let text = canonical.to_string_lossy().to_string();
     for other in stored_registry(db) {
-        if other == text {
+        if other == text || private_store_path(Path::new(&other)) {
             continue;
         }
         let Ok(other_canonical) = std::fs::canonicalize(other.as_str()) else {
             continue;
         };
         let other_canonical = strip_verbatim(other_canonical);
+        if private_store_path(&other_canonical) {
+            continue;
+        }
         if paths_overlap(&canonical, &other_canonical) {
             return Err(WorkspaceError::Invalid(
                 "path overlaps an existing root".to_string(),
@@ -690,12 +742,101 @@ mod tests {
         None
     }
 
-    fn temp_dir() -> PathBuf {
+    pub(super) fn temp_dir() -> PathBuf {
         let base = test_base();
         let id = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dir = base.join(format!("nexora-workspace-test-{}-{id}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         dir.canonicalize().unwrap_or(dir)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_identity_refuses_a_replaced_root_link() {
+        let db = crate::infrastructure::database::in_memory_database();
+        let active = temp_dir();
+        let other = temp_dir();
+        let fallback = temp_dir();
+        let active_text = active.to_str().unwrap();
+        assert_eq!(register_root(&db, active_text).unwrap(), active);
+        let listed = list_roots(&db, &fallback);
+        assert_eq!(listed.active, active_text);
+        assert!(listed.configured);
+        assert_eq!(resolve_workspace_root(&db, &fallback), active);
+        assert_eq!(
+            resolve_workspace_read_identity(&db, &fallback, &listed.active),
+            Some(active.clone())
+        );
+        assert!(
+            resolve_workspace_read_identity(&db, &fallback, fallback.to_str().unwrap()).is_none()
+        );
+        std::fs::remove_dir_all(&active).unwrap();
+        std::os::unix::fs::symlink(&other, &active).unwrap();
+        let listed = list_roots(&db, &fallback);
+        assert_eq!(listed.active, fallback.to_str().unwrap());
+        assert!(!listed.configured);
+        assert_eq!(resolve_workspace_root(&db, &fallback), fallback);
+        assert_eq!(
+            listed.roots,
+            vec![listed.active.clone(), active_text.to_owned()]
+        );
+        assert_eq!(
+            resolve_workspace_read_identity(&db, &fallback, &listed.active),
+            Some(fallback.clone())
+        );
+        assert!(resolve_workspace_read_identity(&db, &fallback, active_text).is_none());
+        assert!(resolve_workspace_read_identity(&db, &fallback, other.to_str().unwrap()).is_none());
+        std::fs::remove_file(active).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+        std::fs::remove_dir_all(fallback).unwrap();
+    }
+
+    #[test]
+    fn picker_and_persisted_workspace_share_the_private_root_policy() {
+        let db = crate::infrastructure::database::in_memory_database();
+        let parent = strip_verbatim(temp_dir());
+        let fallback = strip_verbatim(temp_dir());
+        let normal = parent.join("credentials-workspace");
+        let protected = parent.join("credentials");
+        std::fs::create_dir(&normal).unwrap();
+        std::fs::create_dir(&protected).unwrap();
+        let normal_text = normal.to_str().unwrap();
+        let protected_text = protected.to_str().unwrap();
+
+        assert_eq!(register_root(&db, normal_text).unwrap(), normal);
+        assert!(list_roots(&db, &fallback).configured);
+        assert_eq!(
+            resolve_workspace_read_identity(&db, &fallback, normal_text),
+            Some(normal.clone())
+        );
+        assert_eq!(
+            register_root(&db, protected_text).unwrap_err().to_string(),
+            "invalid workspace root: a protected directory is not allowed"
+        );
+        assert_eq!(list_roots(&db, &fallback).active, normal_text);
+        // A legacy stored value obeys the same policy and cannot be read.
+        SettingsService::new(&db)
+            .write(WORKSPACE_ROOT_KEY, Some(protected_text))
+            .unwrap();
+        assert!(!list_roots(&db, &fallback).configured);
+        assert_eq!(resolve_workspace_root(&db, &fallback), fallback);
+        assert!(resolve_workspace_read_identity(&db, &fallback, protected_text).is_none());
+        std::fs::remove_dir_all(parent).unwrap();
+        std::fs::remove_dir_all(fallback).unwrap();
+    }
+
+    #[test]
+    fn guard_rejects_a_lexical_protected_root_before_filesystem_lookup() {
+        for path in [
+            "/synthetic/FOR HUMAN DO NOT OPEN TIS/subdir",
+            r"D:\synthetic\for human do not open tis.\subdir",
+        ] {
+            let error = validate_workspace_root(path).expect_err("protected path");
+            assert_eq!(
+                error.to_string(),
+                "invalid workspace root: a protected directory is not allowed"
+            );
+        }
     }
 
     #[test]
@@ -1003,6 +1144,7 @@ mod tests {
             .expect("write legacy ring");
         let listed = list_roots(&db, &fallback);
         assert_eq!(listed.active, canon_a);
+        assert!(listed.configured);
         assert!(listed.roots.contains(&canon_a));
         assert!(listed.roots.contains(&canon_b));
         for dir in [fallback, dir_a, dir_b] {
@@ -1232,6 +1374,7 @@ mod tests {
             .expect("remove active");
         assert!(!after.roots.contains(&canon_b));
         assert_eq!(after.active, fallback.to_string_lossy().to_string());
+        assert!(!after.configured);
         assert_eq!(resolve_workspace_root(&db, &fallback), fallback);
         // Stale entries (deleted dirs) remain removable by normalized text.
         std::fs::remove_dir_all(&root_a).expect("delete root A");

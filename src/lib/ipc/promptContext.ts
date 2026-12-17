@@ -69,7 +69,13 @@ export function updatePromptSkill(
 }
 
 export function previewPromptContext(
-  conversationId: number, selector: ContextSelector
+  conversationId: number,
+  selector: ContextSelector,
+  workspaceRoot?: string
 ): Promise<PromptContextView> {
-  return invoke("preview_prompt_context", { conversationId, selector });
+  return invoke("preview_prompt_context", {
+    conversationId,
+    selector,
+    ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+  });
 }

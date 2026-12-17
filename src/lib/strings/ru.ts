@@ -668,6 +668,7 @@ export const ru: Record<StringKey, string> = {
   "settings.langRu": "Русский",
   "settings.providerHint":
     "Выберите, каких провайдера и модель использовать для новых запросов. Провайдеры должны быть подключены с учётными данными, иначе запросы не пойдут.",
+  "settings.providerScopeLoadFailed": "Не удалось загрузить настройки провайдера для этой рабочей папки.",
   "settings.providerStaleHint":
     "Список моделей приходит из поддерживаемого списка бэкенда; статичный каталог за август 2026 может быть устаревшим.",
   "settings.providerLabel": "Провайдер",
@@ -925,6 +926,8 @@ export const ru: Record<StringKey, string> = {
   "settings.compatOrganizationPh": "Необязательный заголовок org",
   "settings.compatSupportsTools":
     "Конечная точка поддерживает вызовы инструментов",
+  "settings.compatLoadInvalid": "Сохранённая конфигурация конечной точки недействительна. Изменения не внесены.",
+  "settings.compatLoadFailed": "Не удалось загрузить сохранённую конфигурацию конечной точки.",
   "settings.compatSave": "Сохранить конечную точку",
   "settings.compatSaving": "Сохранение…",
   "settings.compatReady": "Конечная точка настроена, ключ в хранилище найден.",
@@ -2080,6 +2083,9 @@ export const ru: Record<StringKey, string> = {
   "inspector.filesFilterAria": "Фильтр или открытие файла рабочей папки",
   "inspector.filesOpenPath": "Открыть",
   "inspector.filesRefresh": "Обновить",
+  "inspector.filesListUnavailable": "Не удалось показать файлы рабочей папки",
+  "inspector.filesListTruncated":
+    "Показана только часть файлов рабочей папки. Файл всё ещё можно открыть по пути.",
   "inspector.filesListAria": "Файлы рабочей папки",
   "inspector.filesEmptyTitle": "Файлы не найдены",
   "inspector.filesEmpty": "Файлы рабочей папки пока не обнаружены.",

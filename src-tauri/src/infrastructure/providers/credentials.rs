@@ -76,6 +76,7 @@ impl CredentialStore {
         {
             return Err(CredentialError::Invalid);
         }
+        let _setup_mutation = super::local::setup_evidence::begin_mutation(provider);
         add_with(&KeyringBackend, provider, credential)
     }
 
@@ -109,6 +110,7 @@ impl CredentialStore {
         {
             return Err(CredentialError::Invalid);
         }
+        let _setup_mutation = super::local::setup_evidence::begin_mutation(provider);
         update_with(&KeyringBackend, provider, credential)
     }
 
@@ -122,6 +124,7 @@ impl CredentialStore {
     /// unavailable, or [`CredentialError::Invalid`] if the removal fails for
     /// another reason.
     pub(crate) fn remove(provider: &str) -> Result<(), CredentialError> {
+        let _setup_mutation = super::local::setup_evidence::begin_mutation(provider);
         remove_with(&KeyringBackend, provider)
     }
 

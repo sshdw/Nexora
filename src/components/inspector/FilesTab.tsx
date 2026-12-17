@@ -1,14 +1,13 @@
 //! Files tab inside RightOverviewPanel (Stage 13 UI-PR 5).
-//! Workspace file list/tree + read-only file preview with line numbers,
-//! reusing backend `previewPromptContext` (bounded to workspace_root with M04
-//! sensitive-file deny-read guards) and `gitInfo` for modified workspace paths.
+//! Workspace file tree + read-only file preview with line numbers. The backend
+//! lists names separately from guarded prompt context previews.
 //! Deep-linked from `MessageMarkdown` `.nex-md-file-chip` (`onOpenFile`).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   formatIpcError,
-  gitInfo,
+  listWorkspaceFileTree,
   previewPromptContext,
   type PromptContextView,
 } from "../../lib/tauri";
@@ -28,9 +27,11 @@ import PanelEmptyState from "./PanelEmptyState";
 export interface FileDeepLink {
   path: string;
   token: number;
+  workspaceRoot: string | null;
 }
 
 export interface FilesTabProps {
+  workspaceRoot: string | null;
   conversationId: number | null;
   targetFile?: FileDeepLink | null;
 }
@@ -69,20 +70,6 @@ export function parseFileTarget(raw: string): ParsedFileTarget {
   return { path, lineStart, lineEnd };
 }
 
-/** Extract relative file paths emitted by `previewPromptContext` folder scans. */
-export function parseFolderPreviewPaths(text: string): string[] {
-  const paths: string[] = [];
-  const pattern = /^---\s+(.+?)\s+---$/gm;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    const candidate = (match[1] ?? "").trim().replace(/\\/g, "/");
-    if (candidate && !paths.includes(candidate)) {
-      paths.push(candidate);
-    }
-  }
-  return paths;
-}
-
 function splitDirAndName(filePath: string): { dir: string; name: string } {
   const normalized = filePath.replace(/\\/g, "/");
   const idx = normalized.lastIndexOf("/");
@@ -91,6 +78,7 @@ function splitDirAndName(filePath: string): { dir: string; name: string } {
 }
 
 export default function FilesTab({
+  workspaceRoot,
   conversationId,
   targetFile = null,
 }: FilesTabProps) {
@@ -99,6 +87,8 @@ export default function FilesTab({
   const [filter, setFilter] = useState("");
   const [files, setFiles] = useState<string[]>([]);
   const [listLoading, setListLoading] = useState(false);
+  const [listTruncated, setListTruncated] = useState(false);
+  const [listError, setListError] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [highlightRange, setHighlightRange] = useState<{
     start: number;
@@ -108,48 +98,41 @@ export default function FilesTab({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
+  const listSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
   const highlightedLineRef = useRef<HTMLDivElement | null>(null);
   const lastDeepLinkTokenRef = useRef<number | null>(null);
   const prevConversationIdRef = useRef<number | null>(conversationId);
 
   const loadFileList = useCallback(async () => {
+    if (workspaceRoot === null) return;
+    const seq = ++listSeqRef.current;
     setListLoading(true);
+    setListError(false);
     try {
-      const discovered = new Set<string>();
-      const [folderResult, gitResult] = await Promise.all([
-        conversationId !== null
-          ? previewPromptContext(conversationId, {
-              kind: "folder",
-              path: ".",
-            }).catch(() => null)
-          : Promise.resolve(null),
-        gitInfo(1).catch(() => null),
-      ]);
-      if (folderResult?.text) {
-        for (const p of parseFolderPreviewPaths(folderResult.text)) {
-          discovered.add(p);
-        }
-      }
-      if (gitResult?.files) {
-        for (const entry of gitResult.files) {
-          if (entry.path) discovered.add(entry.path.replace(/\\/g, "/"));
-        }
-      }
-      setFiles((prev) => {
-        const merged = new Set([...prev, ...discovered]);
-        return [...merged].sort((a, b) => a.localeCompare(b));
-      });
+      const result = await listWorkspaceFileTree(workspaceRoot);
+      if (listSeqRef.current !== seq) return;
+      setFiles(result.files);
+      setListTruncated(result.truncated);
+    } catch {
+      if (listSeqRef.current !== seq) return;
+      setFiles([]);
+      setListTruncated(false);
+      setListError(true);
     } finally {
-      setListLoading(false);
+      if (listSeqRef.current === seq) setListLoading(false);
     }
-  }, [conversationId]);
+  }, [workspaceRoot]);
 
   useEffect(() => {
     void loadFileList();
+    return () => {
+      listSeqRef.current += 1;
+    };
   }, [loadFileList]);
 
   const fetchFilePreview = useCallback(async (convId: number, path: string) => {
+    if (workspaceRoot === null) return;
     const seq = ++previewSeqRef.current;
     setPreviewLoading(true);
     setPreviewError(null);
@@ -157,7 +140,7 @@ export default function FilesTab({
       const view = await previewPromptContext(convId, {
         kind: "file",
         path,
-      });
+      }, workspaceRoot);
       if (previewSeqRef.current !== seq) return;
       setPreview(view);
     } catch (cause) {
@@ -169,7 +152,7 @@ export default function FilesTab({
         setPreviewLoading(false);
       }
     }
-  }, []);
+  }, [workspaceRoot]);
 
   const openFile = useCallback(
     async (rawPath: string) => {
@@ -181,12 +164,6 @@ export default function FilesTab({
           ? { start: parsed.lineStart, end: parsed.lineEnd ?? parsed.lineStart }
           : null
       );
-      setFiles((prev) =>
-        prev.includes(parsed.path)
-          ? prev
-          : [...prev, parsed.path].sort((a, b) => a.localeCompare(b))
-      );
-
       if (conversationId === null) {
         previewSeqRef.current += 1;
         setPreview(null);
@@ -305,7 +282,7 @@ export default function FilesTab({
           tooltipSide="bottom"
           tooltipAlign="end"
           label={t("inspector.filesRefresh")}
-          disabled={listLoading}
+          disabled={listLoading || workspaceRoot === null}
           onClick={() => void loadFileList()}
         >
           <RefreshIcon size={16} />
@@ -319,6 +296,12 @@ export default function FilesTab({
       >
         {listLoading && files.length === 0 ? (
           <LoadingIndicator label={t("common.loading")} size="sm" />
+        ) : listError ? (
+          <PanelEmptyState
+            compact
+            icon={<FolderIcon size={20} />}
+            title={t("inspector.filesListUnavailable")}
+          />
         ) : groupedFiles.length === 0 ? (
           <PanelEmptyState
             compact
@@ -369,6 +352,11 @@ export default function FilesTab({
               </ul>
             </div>
           ))
+        )}
+        {listTruncated && (
+          <p className="nex-files-notice" role="note">
+            {t("inspector.filesListTruncated")}
+          </p>
         )}
       </div>
 

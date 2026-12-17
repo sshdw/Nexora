@@ -14,6 +14,17 @@ export function getWorkspaceRoot(): Promise<string> {
   return invoke<string>("get_workspace_root");
 }
 
+export interface WorkspaceFileTree {
+  files: string[];
+  truncated: boolean;
+}
+
+/** List paths under the active workspace. The root identifies the requested
+ * view; it cannot change the backend's walk scope. */
+export function listWorkspaceFileTree(workspaceRoot: string): Promise<WorkspaceFileTree> {
+  return invoke<WorkspaceFileTree>("list_workspace_file_tree", { workspaceRoot });
+}
+
 /** Validate, canonicalize, persist `path` as the active root and register it
  * (`set_workspace_root` — runs the identical validation as `roots_add`,
  * including the nesting refusal). Joins the registry and the 5-entry picker
@@ -39,6 +50,8 @@ export function listWorkspaceRecent(): Promise<string[]> {
 /** Multi-root registry view: the active root plus every registered root. */
 export interface RootsList {
   active: string;
+  /** The active root is valid and explicit, not the fallback directory. */
+  configured: boolean;
   roots: string[];
 }
 

@@ -69,6 +69,7 @@ function makeWorkspace(): WorkspaceStore {
   return {
     root: null,
     roots: [],
+    configured: false,
     recent: [],
     loading: false,
     saving: false,

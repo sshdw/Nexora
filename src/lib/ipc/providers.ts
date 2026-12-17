@@ -48,6 +48,11 @@ export function removeProvider(id: number): Promise<void> {
   return invoke<void>("remove_provider", { id });
 }
 
+/** Known local provider names with authoritative backend setup readiness. */
+export function listReadyLocalProviders(): Promise<string[]> {
+  return invoke("list_ready_local_providers");
+}
+
 /** Report whether a provider is configured and has stored credentials. */
 export function isProviderAvailable(name: string): Promise<boolean> {
   return invoke<boolean>("is_provider_available", { name });

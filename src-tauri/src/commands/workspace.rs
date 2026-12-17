@@ -11,14 +11,15 @@
 // value here is a framework requirement, not a review defect.
 #![allow(clippy::needless_pass_by_value)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, State};
 
 use crate::application::routing::{profile_file_name, RoutingProfile, TaskKind};
 use crate::application::settings::SettingsService;
 use crate::application::workspace::{
-    list_roots, parse_recent, register_root, resolve_workspace_root, unregister_root, RootsList,
+    list_roots, list_workspace_files, parse_recent, register_root, resolve_workspace_root,
+    unregister_root, RootsList, WorkspaceFileTree, WORKSPACE_DEFAULT_DIR_NAME,
     WORKSPACE_RECENT_KEY,
 };
 use crate::infrastructure::database::Database;
@@ -54,6 +55,38 @@ pub(crate) fn get_workspace_root(
     let fallback = default_root(&app)?;
     let resolved = resolve_workspace_root(db.inner(), &fallback);
     Ok(resolved.to_string_lossy().to_string())
+}
+
+/// The UI root is an identity check, never a caller-controlled walk target.
+pub(super) fn workspace_for_read(
+    app: &AppHandle,
+    db: &Database,
+    expected: &str,
+) -> Option<PathBuf> {
+    if nexora_os_exec::user_denied_workspace_path(Path::new(expected)) {
+        return None;
+    }
+    let base = app.path().app_data_dir().ok()?;
+    // Neither read command creates the default workspace directory.
+    let fallback = base.join(WORKSPACE_DEFAULT_DIR_NAME);
+    crate::application::workspace::resolve_workspace_read_identity(db, &fallback, expected)
+}
+
+/// List relative file names only, scoped to the active workspace.
+#[tauri::command]
+pub(crate) async fn list_workspace_file_tree(
+    workspace_root: String,
+    app: AppHandle,
+) -> Result<WorkspaceFileTree, CommandError> {
+    let unavailable =
+        || CommandError::new(ErrorKind::Io, "The workspace file list is unavailable.");
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = app.state::<Database>();
+        let root = workspace_for_read(&app, db.inner(), &workspace_root).ok_or_else(unavailable)?;
+        list_workspace_files(&root).ok_or_else(unavailable)
+    })
+    .await
+    .map_err(|_| unavailable())?
 }
 
 /// Persist `path` as the active workspace root and return its canonical form.

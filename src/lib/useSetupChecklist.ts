@@ -8,10 +8,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { gitInfo } from "./tauri";
+import {
+  isLocalProvider,
+  OPENAI_COMPAT_PROVIDER,
+  type ProviderStatus,
+} from "./useProviders";
 
 export const SETUP_DISMISSED_KEY = "nexora.setup.dismissed";
 export const SETUP_COLLAPSED_KEY = "nexora.setup.collapsed";
-export const SETUP_WORKSPACE_CHOSEN_KEY = "nexora.setup.workspaceChosen";
 export const SETUP_TERMINAL_OPENED_KEY = "nexora.setup.terminalOpened";
 export const SETUP_SKILLS_VIEWED_KEY = "nexora.setup.skillsViewed";
 export const SETUP_READY_SHOWN_KEY = "nexora.setup.readyShown";
@@ -41,12 +45,6 @@ function notifySetupChange(): void {
   }
 }
 
-/** Mark that the user explicitly picked a workspace root (not a default fallback). */
-export function markSetupWorkspaceChosen(): void {
-  writeFlag(SETUP_WORKSPACE_CHOSEN_KEY, true);
-  notifySetupChange();
-}
-
 /** Mark that the Terminal tab has been mounted at least once. */
 export function markSetupTerminalOpened(): void {
   writeFlag(SETUP_TERMINAL_OPENED_KEY, true);
@@ -60,7 +58,11 @@ export function markSetupSkillsViewed(): void {
 }
 
 export interface UseSetupChecklistOptions {
-  anyProviderAvailable: boolean;
+  providers: readonly ProviderStatus[];
+  /** null is an unresolved presence read; undefined does not imply readiness. */
+  compatReady?: boolean | null;
+  readyLocalProviders?: readonly string[];
+  workspaceConfigured: boolean;
   workspaceRoot: string | null;
   providersLoading?: boolean;
   workspaceLoading?: boolean;
@@ -88,7 +90,10 @@ export interface SetupChecklistStore {
 }
 
 export function useSetupChecklist({
-  anyProviderAvailable,
+  providers,
+  compatReady,
+  readyLocalProviders,
+  workspaceConfigured,
   workspaceRoot,
   providersLoading = false,
   workspaceLoading = false,
@@ -96,17 +101,16 @@ export function useSetupChecklist({
   const [dismissed, setDismissed] = useState<boolean>(() =>
     readFlag(SETUP_DISMISSED_KEY)
   );
-  const [workspaceDone, setWorkspaceDone] = useState<boolean>(() =>
-    readFlag(SETUP_WORKSPACE_CHOSEN_KEY)
-  );
   const [terminalDone, setTerminalDone] = useState<boolean>(() =>
     readFlag(SETUP_TERMINAL_OPENED_KEY)
   );
   const [skillsDone, setSkillsDone] = useState<boolean>(() =>
     readFlag(SETUP_SKILLS_VIEWED_KEY)
   );
-  const [gitDone, setGitDone] = useState<boolean>(false);
-  const [gitSettled, setGitSettled] = useState<boolean>(false);
+  const [gitResult, setGitResult] = useState<{
+    root: string;
+    done: boolean;
+  } | null>(null);
   const [expanded, setExpanded] = useState<boolean>(
     () => !readFlag(SETUP_COLLAPSED_KEY)
   );
@@ -124,7 +128,6 @@ export function useSetupChecklist({
   useEffect(() => {
     const sync = () => {
       setDismissed(readFlag(SETUP_DISMISSED_KEY));
-      setWorkspaceDone(readFlag(SETUP_WORKSPACE_CHOSEN_KEY));
       setTerminalDone(readFlag(SETUP_TERMINAL_OPENED_KEY));
       setSkillsDone(readFlag(SETUP_SKILLS_VIEWED_KEY));
     };
@@ -136,34 +139,56 @@ export function useSetupChecklist({
     };
   }, []);
 
-  // Honest Git readiness probe: resolves iff the effective workspace is a git repo.
+  // Keep the existing Git readiness check. Discard its result if the React
+  // workspace changes while the unscoped request is still in flight.
   useEffect(() => {
-    if (dismissed || workspaceLoading) return;
+    if (dismissed || workspaceLoading || workspaceRoot === null) return;
     let cancelled = false;
-    void gitInfo(1)
-      .then(() => {
-        if (!cancelled) {
-          setGitDone(true);
-          setGitSettled(true);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setGitDone(false);
-          setGitSettled(true);
-        }
-      });
+    void gitInfo(1).then(
+      () => {
+        if (!cancelled) setGitResult({ root: workspaceRoot, done: true });
+      },
+      () => {
+        if (!cancelled) setGitResult({ root: workspaceRoot, done: false });
+      }
+    );
     return () => {
       cancelled = true;
+      setGitResult(null);
     };
   }, [dismissed, workspaceLoading, workspaceRoot]);
 
-  const providerDone = anyProviderAvailable;
+  // A successful registry read always includes a root, even for fallback.
+  // No root after a failed read is unknown, not a settled unconfigured result.
+  const workspaceSettled = !workspaceLoading && workspaceRoot !== null;
+  const workspaceDone = workspaceSettled && workspaceConfigured;
+  const providerDone = !providersLoading && providers.some((provider) => {
+    const name = provider.supported.name;
+    if (!provider.configured) return false;
+    if (name === OPENAI_COMPAT_PROVIDER) return compatReady === true;
+    if (isLocalProvider(name)) {
+      return readyLocalProviders?.includes(name) === true;
+    }
+    // OAuth availability includes the connected account's actual model catalog;
+    // the other provider flags use keyring presence only.
+    return provider.credentialed && provider.available;
+  });
+  const currentGit = !workspaceLoading && gitResult?.root === workspaceRoot ? gitResult : null;
+  const gitDone = currentGit?.done ?? false;
+  const gitSettled = currentGit !== null;
   const requiredDone =
     (providerDone ? 1 : 0) + (workspaceDone ? 1 : 0) + (gitDone ? 1 : 0);
   const requiredTotal = 3;
   const allRequiredDone = requiredDone === requiredTotal;
-  const signalsSettled = !providersLoading && !workspaceLoading && gitSettled;
+  // A pending Compatible check only matters if it could change the overall
+  // result. Another ready provider satisfies the same step immediately.
+  const compatCouldCompleteSetup =
+    !providerDone && compatReady === null && workspaceDone && gitDone &&
+    providers.some(
+      ({ configured, supported }) => configured && supported.name === OPENAI_COMPAT_PROVIDER
+    );
+  const signalsSettled =
+    !providersLoading && workspaceSettled && gitSettled && !compatCouldCompleteSetup;
 
   // When all 3 required steps complete: collapse the expanded panel and record
   // `readyShown` so the entry shows `Workspace ready` for this session and

@@ -14,6 +14,7 @@
 //! and deletes nothing, and the in-page search jumps sections on Enter.
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -23,10 +24,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { CompatConfig } from "../lib/tauri";
 import { useAppearance } from "../lib/useAppearance";
 import { useAutonomy } from "../lib/useAutonomy";
 import { LocaleProvider } from "../lib/useLocale";
 import { useProviders } from "../lib/useProviders";
+import { useWorkspace } from "../lib/useWorkspace";
 import { SPEND_LIMIT_KEY, useSpendLimit } from "../lib/useSpendLimit";
 import ModalShell from "./Modal";
 import SettingsView from "./SettingsView";
@@ -52,6 +55,7 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
     blocked: [] as { key: string; reason: string; detail: string }[],
     configNotice: null as string | null,
     workspaceRootOverride: "/tmp/workspace" as string | null,
+    workspaceRegistryRoot: null as string | null,
     capOverrides: new Map<
       string,
       {
@@ -64,6 +68,11 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
       }
     >(),
     nextProviderId: 7,
+    nextCompatConfig: null as Promise<CompatConfig> | null,
+    nextCompatSave: null as Promise<void> | null,
+    nextResolvedRead: null as Promise<void> | null,
+    nextOllamaProbe: null as Promise<void> | null,
+    nextResolvedMissing: false,
   };
   const buildResolved = () => {
     const knownKeys = new Set<string>([
@@ -195,7 +204,12 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
           return "confirm-id-1";
         case "clear_application_data":
           return null;
-        case "get_compat_config":
+        case "get_compat_config": {
+          const next = state.nextCompatConfig;
+          if (next !== null) {
+            state.nextCompatConfig = null;
+            return next;
+          }
           return {
             base_url: state.settings.get("openai_compat.base_url") ?? "",
             model: state.settings.get("openai_compat.model") ?? "",
@@ -203,10 +217,16 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
             headers: [],
             supports_tools: true,
           };
+        }
         case "set_compat_config": {
           const cfg = (args as {
             config: { base_url: string; model: string; organization: string | null };
           }).config;
+          const next = state.nextCompatSave;
+          if (next !== null) {
+            state.nextCompatSave = null;
+            await next;
+          }
           state.settings.set("openai_compat.base_url", cfg.base_url);
           state.settings.set("openai_compat.model", cfg.model);
           if (cfg.organization) {
@@ -291,8 +311,24 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
           }
           return buildCap(connectionId, modelId);
         }
-        case "get_resolved_settings":
-          return buildResolved();
+        case "roots_list":
+          return {
+            active: state.workspaceRegistryRoot ?? "/app-data/workspace",
+            configured: state.workspaceRegistryRoot !== null,
+            roots: state.workspaceRegistryRoot ? [state.workspaceRegistryRoot] : [],
+          };
+        case "list_workspace_recent":
+          return [];
+        case "get_resolved_settings": {
+          const snapshot = state.nextResolvedMissing ? null : buildResolved();
+          state.nextResolvedMissing = false;
+          const next = state.nextResolvedRead;
+          if (next !== null) {
+            state.nextResolvedRead = null;
+            await next;
+          }
+          return snapshot;
+        }
         case "chatgpt_oauth_status":
           return {
             connected: false,
@@ -368,6 +404,9 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
             compatUrl?: string | null;
           };
           if (connectionId === "ollama") {
+            const pending = state.nextOllamaProbe;
+            state.nextOllamaProbe = null;
+            if (pending) await pending;
             return {
               ok: true,
               latency_ms: 11,
@@ -444,21 +483,37 @@ beforeEach(() => {
   state.blocked = [];
   state.configNotice = null;
   state.workspaceRootOverride = "/tmp/workspace";
+  state.workspaceRegistryRoot = null;
   state.capOverrides = new Map();
   state.nextProviderId = 7;
+  state.nextCompatConfig = null;
+  state.nextCompatSave = null;
+  state.nextResolvedRead = null;
+  state.nextOllamaProbe = null;
+  state.nextResolvedMissing = false;
 });
 
 afterEach(() => {
   cleanup();
 });
 
+interface HarnessProps {
+  workspaceRoot?: string | null;
+  workspaceConfigured?: boolean;
+  workspaceLoading?: boolean;
+  workspaceScopeKnown?: boolean;
+  onRetryWorkspaceScope?: () => Promise<void>;
+  onAccessProfileApplied?: (profile: import("../lib/tauri").AccessProfile) => void;
+}
+
 function Harness({
   workspaceRoot = "/tmp/workspace",
+  workspaceConfigured,
+  workspaceLoading = false,
+  workspaceScopeKnown,
+  onRetryWorkspaceScope,
   onAccessProfileApplied,
-}: {
-  workspaceRoot?: string | null;
-  onAccessProfileApplied?: (profile: import("../lib/tauri").AccessProfile) => void;
-}) {
+}: HarnessProps) {
   const store = useProviders();
   const spendLimit = useSpendLimit();
   const autonomy = useAutonomy();
@@ -471,7 +526,10 @@ function Harness({
       locale="en"
       onLocaleChange={() => {}}
       workspaceRoot={workspaceRoot}
-      workspaceLoading={false}
+      workspaceConfigured={workspaceConfigured}
+      workspaceScopeKnown={workspaceScopeKnown}
+      onRetryWorkspaceScope={onRetryWorkspaceScope}
+      workspaceLoading={workspaceLoading}
       spendLimit={spendLimit}
       autonomy={autonomy}
       onDataCleared={() => {}}
@@ -480,16 +538,23 @@ function Harness({
   );
 }
 
-function renderSettings(props?: {
-  workspaceRoot?: string | null;
-  onAccessProfileApplied?: (profile: import("../lib/tauri").AccessProfile) => void;
-}) {
+function WorkspaceBackedHarness() {
+  const workspace = useWorkspace();
+  return (
+    <Harness
+      workspaceRoot={workspace.root}
+      workspaceConfigured={workspace.configured}
+      workspaceLoading={workspace.loading}
+      workspaceScopeKnown={Boolean(workspace.root)}
+      onRetryWorkspaceScope={workspace.reload}
+    />
+  );
+}
+
+function renderSettings(props?: HarnessProps) {
   return render(
     <LocaleProvider>
-      <Harness
-        workspaceRoot={props?.workspaceRoot}
-        onAccessProfileApplied={props?.onAccessProfileApplied}
-      />
+      <Harness {...props} />
     </LocaleProvider>
   );
 }
@@ -786,6 +851,530 @@ describe("SettingsView — 15 active provider presets & openai_compat endpoint v
       })
     );
   });
+
+  it("enables Compat drafts only once the workspace scope is known, and keeps them through config hydration", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.settings.set("provider.selected", "openai_compat");
+    let finishScope!: () => void;
+    state.nextResolvedRead = new Promise((resolve) => { finishScope = resolve; });
+    let finishConfig!: (config: CompatConfig) => void;
+    state.nextCompatConfig = new Promise((resolve) => { finishConfig = resolve; });
+    renderSettings({ workspaceRoot: "/tmp/workspace" });
+    fireEvent.click(await screen.findByRole("button", { name: "Provider & model" }));
+
+    const tentativeUrl = await screen.findByLabelText("Endpoint URL");
+    expect(tentativeUrl).toBeDisabled();
+    expect(screen.getByLabelText("Default model ID")).toBeDisabled();
+    expect(screen.getByLabelText("Organization ID (optional)")).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Endpoint supports tool / function calls" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading…");
+    fireEvent.change(tentativeUrl, { target: { value: "https://unbound.example/v1" } });
+    expect(tentativeUrl).toHaveValue("");
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_compat_config");
+
+    await act(async () => finishScope());
+    await waitFor(() => expect(state.nextCompatConfig).toBeNull());
+    const url = screen.getByLabelText("Endpoint URL");
+    const model = screen.getByLabelText("Default model ID");
+    expect(url).toBeEnabled();
+    expect(model).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeDisabled();
+    fireEvent.change(url, { target: { value: "https://bound.example/v1" } });
+    fireEvent.change(model, { target: { value: "draft-model" } });
+
+    await act(async () => finishConfig({
+      base_url: "https://saved.example/v1", model: "stored-model",
+      organization: null, headers: [], supports_tools: true,
+    }));
+    expect(url).toHaveValue("https://bound.example/v1");
+    expect(model).toHaveValue("draft-model");
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled();
+  });
+
+  it("keeps local runtime drafts and connection checks across Compat scope changes", async () => {
+    state.supported.push(
+      { name: "openai_compat", display_name: "OpenAI Compatible", models: [] },
+      { name: "ollama", display_name: "Ollama", models: [] },
+      { name: "lmstudio", display_name: "LM Studio", models: [] },
+    );
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("openai_compat.base_url", "https://stored.example/v1");
+    state.settings.set("openai_compat.model", "stored-model");
+    let finishScope!: () => void;
+    state.nextResolvedRead = new Promise((resolve) => { finishScope = resolve; });
+    let finishProbe!: () => void;
+    state.nextOllamaProbe = new Promise((resolve) => { finishProbe = resolve; });
+
+    renderSettings();
+    fireEvent.click(railButton("Provider & model"));
+    expect(await screen.findByLabelText("Endpoint URL")).toBeDisabled();
+
+    const card = await screen.findByRole("region", { name: "Local runtimes" });
+    const ollama = within(card).getByText("Ollama").closest("li")!;
+    const testButton = within(ollama).getByRole("button", { name: "Test connection" });
+    fireEvent.change(within(card).getByLabelText("LM Studio endpoint URL"), {
+      target: { value: "http://127.0.0.1:4321" },
+    });
+    fireEvent.click(testButton);
+    await waitFor(() => expect(state.nextOllamaProbe).toBeNull());
+    expect(testButton).toBeDisabled();
+
+    await act(async () => finishScope());
+    await waitFor(() => expect(screen.getByLabelText("Endpoint URL")).toBeEnabled());
+    const currentCard = screen.getByRole("region", { name: "Local runtimes" });
+    const currentOllama = within(currentCard).getByText("Ollama").closest("li")!;
+    const currentTestButton = within(currentOllama).getByRole("button", { name: "Test connection" });
+    expect(within(currentCard).getByLabelText("LM Studio endpoint URL")).toHaveValue("http://127.0.0.1:4321");
+    expect(currentTestButton).toBeDisabled();
+    expect(within(currentOllama).queryByRole("status")).not.toBeInTheDocument();
+
+    const personalEndpoint = screen.getByLabelText("Endpoint URL");
+    expect(personalEndpoint).toHaveValue("");
+    fireEvent.change(personalEndpoint, { target: { value: "https://personal-draft.example/v1" } });
+    expect(personalEndpoint).toHaveValue("https://personal-draft.example/v1");
+    const projectScope = screen.getByRole("radio", { name: "Project (.nexora)" });
+    fireEvent.click(projectScope);
+    expect(projectScope).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByLabelText("Endpoint URL")).toHaveValue("");
+    expect(currentCard).toBeInTheDocument();
+    expect(currentTestButton).toBeDisabled();
+
+    await act(async () => finishProbe());
+    expect(await within(currentOllama).findByRole("status")).toHaveTextContent(
+      "Connected (1 local models discovered).",
+    );
+    expect(currentTestButton).toBeEnabled();
+    await waitFor(() => expect(screen.getByLabelText("Endpoint URL")).toHaveValue("https://stored.example/v1"));
+    expect(within(currentCard).getByLabelText("LM Studio endpoint URL")).toHaveValue("http://127.0.0.1:4321");
+  });
+
+  it("confirms a known fallback before allowing a personal Compat draft", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.settings.set("provider.selected", "openai_compat");
+    state.workspaceRootOverride = null;
+    let rejectScope!: (error: unknown) => void;
+    state.nextResolvedRead = new Promise((_resolve, reject) => { rejectScope = reject; });
+    renderSettings({ workspaceRoot: "/app-data/fallback", workspaceConfigured: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Provider & model" }));
+    expect(await screen.findByLabelText("Endpoint URL")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeDisabled();
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_compat_config");
+
+    await act(async () => rejectScope({ kind: "db", message: "fixture scope error" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load provider settings for this workspace.");
+    expect(screen.getByLabelText("Endpoint URL")).toBeDisabled();
+    let finishConfig!: (config: CompatConfig) => void;
+    state.nextCompatConfig = new Promise((resolve) => { finishConfig = resolve; });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(state.nextCompatConfig).toBeNull());
+
+    const url = screen.getByLabelText("Endpoint URL");
+    expect(url).toBeEnabled();
+    fireEvent.change(url, { target: { value: "https://draft.example/v1" } });
+    await act(async () => finishConfig({
+      base_url: "https://saved.example/v1", model: "stored-model",
+      organization: null, headers: [], supports_tools: true,
+    }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(url).toHaveValue("https://draft.example/v1");
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled();
+  });
+
+  it("keeps a bound Compat draft when config loading fails, then retries without replacing hidden fields", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.settings.set("provider.selected", "openai_compat");
+    let rejectConfig!: (error: unknown) => void;
+    state.nextCompatConfig = new Promise((_resolve, reject) => { rejectConfig = reject; });
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Provider & model" }));
+    await waitFor(() => expect(state.nextCompatConfig).toBeNull());
+
+    const url = screen.getByLabelText("Endpoint URL");
+    const model = screen.getByLabelText("Default model ID");
+    const save = screen.getByRole("button", { name: "Save endpoint" });
+    fireEvent.change(url, { target: { value: "https://draft.example/v1" } });
+    fireEvent.change(model, { target: { value: "draft-model" } });
+    await act(async () => rejectConfig({ kind: "invalidInput", message: "raw fixture issue" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Stored endpoint configuration is invalid.");
+    expect(screen.queryByText("raw fixture issue")).not.toBeInTheDocument();
+    expect(url).toHaveValue("https://draft.example/v1");
+    expect(model).toHaveValue("draft-model");
+    expect(save).toBeDisabled();
+    expect(mockInvoke.mock.calls.some(([command]) => command === "set_compat_config")).toBe(false);
+
+    let finishRetry!: (config: CompatConfig) => void;
+    state.nextCompatConfig = new Promise((resolve) => { finishRetry = resolve; });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(state.nextCompatConfig).toBeNull());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(url).toHaveValue("https://draft.example/v1");
+    expect(model).toHaveValue("draft-model");
+    expect(save).toBeDisabled();
+
+    const savedConfig: CompatConfig = {
+      base_url: "https://saved.example/v1", model: "saved-model",
+      organization: "stored-org", headers: [["X-Example", "stored"]], supports_tools: false,
+    };
+    await act(async () => finishRetry(savedConfig));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(url).toHaveValue("https://draft.example/v1");
+    expect(model).toHaveValue("draft-model");
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("set_compat_config", {
+      config: { ...savedConfig, base_url: "https://draft.example/v1", model: "draft-model" },
+    }));
+  });
+
+  it("keeps early Compat edits, custom fields, and the later active-model choice", async () => {
+    state.supported.push({
+      name: "openai_compat", display_name: "OpenAI Compatible", models: ["newer-model"],
+    });
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("provider.model", "stored-model");
+    let finishConfig!: (config: CompatConfig) => void;
+    state.nextCompatConfig = new Promise((resolve) => { finishConfig = resolve; });
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Provider & model" }));
+    const input = await screen.findByLabelText("Endpoint URL");
+    const model = screen.getByLabelText("Default model ID");
+    const save = screen.getByRole("button", { name: "Save endpoint" });
+    await waitFor(() => expect(state.nextCompatConfig).toBeNull());
+
+    fireEvent.change(input, { target: { value: "https://draft.example/v1" } });
+    fireEvent.change(model, { target: { value: "draft-model" } });
+    expect(input).toHaveValue("https://draft.example/v1");
+    expect(model).toHaveValue("draft-model");
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(mockInvoke.mock.calls.some(([command]) => command === "set_compat_config")).toBe(false);
+
+    const currentConfig: CompatConfig = {
+      base_url: "https://stored.example/v1",
+      model: "stored-model",
+      organization: "stored-org",
+      headers: [["X-Example", "stored-header"]],
+      supports_tools: false,
+    };
+    await act(async () => finishConfig(currentConfig));
+
+    expect(input).toHaveValue("https://draft.example/v1");
+    expect(model).toHaveValue("draft-model");
+    expect(save).toBeEnabled();
+    let completeSave!: () => void;
+    state.nextCompatSave = new Promise((resolve) => { completeSave = resolve; });
+    fireEvent.click(save);
+    await waitFor(() => expect(state.nextCompatSave).toBeNull());
+    expect(mockInvoke).toHaveBeenCalledWith("set_compat_config", {
+      config: { ...currentConfig, base_url: "https://draft.example/v1", model: "draft-model" },
+    });
+
+    // The active model selection is independent of the endpoint's default.
+    // Changing it does not replace or invalidate the still-open form.
+    const activeModel = screen.getByLabelText("Model");
+    expect(activeModel).toHaveTextContent("stored-model");
+    fireEvent.click(activeModel);
+    fireEvent.click(screen.getByRole("option", { name: "newer-model" }));
+    await waitFor(() => expect(state.settings.get("provider.model")).toBe("newer-model"));
+    await act(async () => completeSave());
+    await waitFor(() => expect(save).toBeEnabled());
+
+    expect(state.settings.get("openai_compat.base_url")).toBe("https://draft.example/v1");
+    expect(state.settings.get("openai_compat.model")).toBe("draft-model");
+    expect(state.settings.get("provider.model")).toBe("newer-model");
+    expect(activeModel).toHaveTextContent("newer-model");
+    expect(input).toHaveValue("https://draft.example/v1");
+    expect(model).toHaveValue("draft-model");
+  });
+
+
+  it("hydrates and saves effective project Compat without changing global OpenAI", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.settings.set("provider.selected", "openai");
+    state.settings.set("provider.model", "gpt-5.2");
+    state.projectSettings.set("provider.selected", "openai_compat");
+    state.projectSettings.set("provider.model", "project-model");
+    let finishConfig!: (config: CompatConfig) => void;
+    state.nextCompatConfig = new Promise((resolve) => { finishConfig = resolve; });
+    renderSettings({ workspaceRoot: "/tmp/workspace" });
+    fireEvent.click(await screen.findByRole("radio", { name: "Project (.nexora)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Provider & model" }));
+
+    const input = await screen.findByLabelText("Endpoint URL");
+    const model = screen.getByLabelText("Default model ID");
+    const save = screen.getByRole("button", { name: "Save endpoint" });
+    await waitFor(() => expect(state.nextCompatConfig).toBeNull());
+    expect(save).toBeDisabled();
+    const config: CompatConfig = {
+      base_url: "https://stored.example/v1", model: "stored-model",
+      organization: "project-org", headers: [["X-Example", "stored"]], supports_tools: false,
+    };
+    await act(async () => finishConfig(config));
+    expect(input).toHaveValue("https://stored.example/v1");
+    expect(model).toHaveValue("stored-model");
+
+    fireEvent.change(input, { target: { value: "https://edited.example/v1" } });
+    fireEvent.change(model, { target: { value: "edited-default" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("set_compat_config", {
+      config: { ...config, base_url: "https://edited.example/v1", model: "edited-default" },
+    }));
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(input).toHaveValue("https://edited.example/v1");
+    expect(model).toHaveValue("edited-default");
+    expect(state.settings.get("provider.selected")).toBe("openai");
+    expect(state.settings.get("provider.model")).toBe("gpt-5.2");
+    expect(state.projectSettings.get("provider.model")).toBe("project-model");
+    expect(mockInvoke).not.toHaveBeenCalledWith("set_setting", {
+      key: "provider.model", value: "edited-default",
+    });
+  });
+
+
+  it("hydrates the Compat editor in Settings search and discards a hidden draft", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("openai_compat.base_url", "https://initial.example/v1");
+    state.settings.set("openai_compat.model", "stored-model");
+    renderSettings();
+    const search = screen.getByLabelText("Search settings");
+    expect(screen.queryByLabelText("Endpoint URL")).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "OpenAI Compatible" } });
+    const oldEditor = await screen.findByLabelText("Endpoint URL");
+    await waitFor(() => expect(oldEditor).toHaveValue("https://initial.example/v1"));
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled();
+    fireEvent.change(oldEditor, { target: { value: "https://discarded.example/v1" } });
+
+    fireEvent.change(search, { target: { value: "zzzzzzzzzz" } });
+    expect(screen.queryByLabelText("Endpoint URL")).not.toBeInTheDocument();
+    state.settings.set("openai_compat.base_url", "https://current.example/v1");
+    fireEvent.change(search, { target: { value: "OpenAI Compatible" } });
+    const currentEditor = await screen.findByLabelText("Endpoint URL");
+    await waitFor(() => expect(currentEditor).toHaveValue("https://current.example/v1"));
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled();
+    expect(mockInvoke.mock.calls.some(([command]) => command === "set_compat_config")).toBe(false);
+  });
+
+  it.each(["rejected", "wrong root", "missing"] as const)(
+    "retries a %s workspace settings read before binding the scoped Compat editor",
+    async (failure) => {
+      state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+      state.settings.set("provider.selected", "openai");
+      state.settings.set("provider.model", "gpt-5.2");
+      state.projectSettings.set("provider.selected", "openai_compat");
+      if (failure === "wrong root") state.workspaceRootOverride = "/tmp/other-workspace";
+      if (failure === "missing") state.nextResolvedMissing = true;
+
+      let finishInitial!: () => void;
+      let rejectInitial!: (reason: unknown) => void;
+      state.nextResolvedRead = new Promise((resolve, reject) => {
+        finishInitial = resolve;
+        rejectInitial = reject;
+      });
+      renderSettings();
+      await waitFor(() => expect(state.nextResolvedRead).toBeNull());
+      fireEvent.click(railButton("Provider & model"));
+      state.workspaceRootOverride = "/tmp/workspace";
+      await act(async () => {
+        if (failure === "rejected") rejectInitial({ kind: "db", message: "raw fixture issue" });
+        else finishInitial();
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent("Could not load provider settings for this workspace.");
+      expect(screen.queryByText("raw fixture issue")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Endpoint URL")).not.toBeInTheDocument();
+      expect(mockInvoke).not.toHaveBeenCalledWith("get_compat_config");
+
+      let finishConfig!: (config: CompatConfig) => void;
+      state.nextCompatConfig = new Promise((resolve) => { finishConfig = resolve; });
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(state.nextCompatConfig).toBeNull());
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      const url = screen.getByLabelText("Endpoint URL");
+      expect(url).toBeEnabled();
+      fireEvent.change(url, { target: { value: "https://draft.example/v1" } });
+      await act(async () => finishConfig({
+        base_url: "https://stored.example/v1", model: "stored-model",
+        organization: null, headers: [], supports_tools: true,
+      }));
+      expect(url).toHaveValue("https://draft.example/v1");
+      expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled();
+      expect(state.settings.get("provider.selected")).toBe("openai");
+      expect(state.settings.get("provider.model")).toBe("gpt-5.2");
+      expect(mockInvoke.mock.calls.some(([command]) => command === "set_compat_config")).toBe(false);
+    }
+  );
+
+  it.each(["changed registry", "unchanged registry"] as const)(
+    "refreshes a stale cached workspace before retrying provider scope: %s",
+    async (scenario) => {
+      state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+      state.settings.set("provider.selected", "openai");
+      state.settings.set("openai_compat.base_url", "https://scoped.example/v1");
+      state.settings.set("openai_compat.model", "project-default");
+      state.projectSettings.set("provider.selected", "openai_compat");
+      state.workspaceRegistryRoot = "/tmp/cached";
+      state.workspaceRootOverride = "/tmp/current";
+      render(<LocaleProvider><WorkspaceBackedHarness /></LocaleProvider>);
+      fireEvent.click(railButton("Provider & model"));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not load provider settings for this workspace.");
+      expect(screen.queryByLabelText("Endpoint URL")).not.toBeInTheDocument();
+      expect(mockInvoke.mock.calls.filter(([command]) => command === "roots_list")).toHaveLength(1);
+
+      if (scenario === "changed registry") state.workspaceRegistryRoot = "/tmp/current";
+      else state.workspaceRootOverride = "/tmp/cached";
+      mockInvoke.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+      const url = await screen.findByLabelText("Endpoint URL");
+      await waitFor(() => expect(url).toHaveValue("https://scoped.example/v1"));
+      expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(mockInvoke.mock.calls.map(([command]) => command).filter((command) =>
+        command === "roots_list" || command === "get_resolved_settings"
+      )).toEqual(["roots_list", "get_resolved_settings"]);
+      expect(mockInvoke.mock.calls.some(([command]) =>
+        ["set_workspace_root", "save_scoped_setting", "set_compat_config"].includes(command)
+      )).toBe(false);
+    }
+  );
+
+  it("keeps a failed workspace registry read distinct from known personal Settings", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.settings.set("provider.selected", "openai_compat");
+    const reloadRegistry = vi.fn(async () => {});
+    renderSettings({ workspaceRoot: null, workspaceScopeKnown: false, onRetryWorkspaceScope: reloadRegistry });
+    fireEvent.click(railButton("Provider & model"));
+
+    expect(await screen.findByLabelText("Endpoint URL")).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load provider settings for this workspace.");
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_compat_config");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(reloadRegistry).toHaveBeenCalledOnce();
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_compat_config");
+  });
+
+  it("waits for current project resolution and discards a late prior workspace reply", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("provider.model", "global-model");
+    state.settings.set("openai_compat.base_url", "https://stored.example/v1");
+    state.settings.set("openai_compat.model", "stored-default");
+    state.workspaceRootOverride = "/tmp/workspace-a";
+    state.projectSettings.set("provider.selected", "openai");
+    let finishA!: () => void;
+    state.nextResolvedRead = new Promise((resolve) => { finishA = resolve; });
+    const view = renderSettings({ workspaceRoot: "/tmp/workspace-a" });
+    await waitFor(() => expect(state.nextResolvedRead).toBeNull());
+    fireEvent.click(railButton("Provider & model"));
+    expect(await screen.findByRole("button", { name: "Save endpoint" })).toBeDisabled();
+
+    state.workspaceRootOverride = "/tmp/workspace-b";
+    state.projectSettings.set("provider.selected", "openai_compat");
+    state.projectSettings.set("provider.model", "project-model");
+    let finishB!: () => void;
+    state.nextResolvedRead = new Promise((resolve) => { finishB = resolve; });
+    view.rerender(<LocaleProvider><Harness workspaceRoot="/tmp/workspace-b" /></LocaleProvider>);
+    await waitFor(() => expect(state.nextResolvedRead).toBeNull());
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeDisabled();
+
+    await act(async () => finishB());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled());
+    await act(async () => finishA());
+    const endpoint = screen.getByLabelText("Endpoint URL");
+    expect(endpoint).toHaveValue("https://stored.example/v1");
+    fireEvent.change(endpoint, { target: { value: "https://edited-b.example/v1" } });
+    fireEvent.change(screen.getByLabelText("Default model ID"), { target: { value: "default-b" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save endpoint" }));
+    await waitFor(() => expect(state.settings.get("openai_compat.model")).toBe("default-b"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled());
+    expect(endpoint).toHaveValue("https://edited-b.example/v1");
+    expect(state.settings.get("provider.model")).toBe("global-model");
+    expect(state.projectSettings.get("provider.model")).toBe("project-model");
+  });
+
+
+  it("finishes an authorized Compat save without changing the global model after a workspace switch", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("provider.model", "global-model");
+    state.settings.set("openai_compat.base_url", "https://stored.example/v1");
+    state.settings.set("openai_compat.model", "stored-default");
+    state.workspaceRootOverride = "/tmp/workspace-a";
+    const view = renderSettings({ workspaceRoot: "/tmp/workspace-a" });
+    fireEvent.click(railButton("Provider & model"));
+    const save = await screen.findByRole("button", { name: "Save endpoint" });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Default model ID"), { target: { value: "saved-default" } });
+    let finishSave!: () => void;
+    state.nextCompatSave = new Promise((resolve) => { finishSave = resolve; });
+    fireEvent.click(save);
+    await waitFor(() => expect(state.nextCompatSave).toBeNull());
+
+    state.workspaceRootOverride = "/tmp/workspace-b";
+    state.projectSettings.set("provider.selected", "openai_compat");
+    state.projectSettings.set("provider.model", "project-model");
+    let finishB!: () => void;
+    state.nextResolvedRead = new Promise((resolve) => { finishB = resolve; });
+    view.rerender(<LocaleProvider><Harness workspaceRoot="/tmp/workspace-b" /></LocaleProvider>);
+    await waitFor(() => expect(state.nextResolvedRead).toBeNull());
+    await act(async () => finishB());
+    await act(async () => finishSave());
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled());
+    expect(state.settings.get("openai_compat.model")).toBe("saved-default");
+    expect(state.settings.get("provider.model")).toBe("global-model");
+    expect(state.projectSettings.get("provider.model")).toBe("project-model");
+    expect(mockInvoke).not.toHaveBeenCalledWith("set_setting", {
+      key: "provider.model", value: "saved-default",
+    });
+  });
+
+  it("refreshes the authoritative Compat scope after the first Project write rejects", async () => {
+    state.supported.push({
+      name: "openai_compat", display_name: "OpenAI Compatible", models: ["prior-model", "newer-model"],
+    });
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("provider.model", "prior-model");
+    state.settings.set("openai_compat.base_url", "https://stored.example/v1");
+    state.settings.set("openai_compat.model", "stored-default");
+    let finishInitial!: () => void;
+    state.nextResolvedRead = new Promise((resolve) => { finishInitial = resolve; });
+    renderSettings();
+    await waitFor(() => expect(state.nextResolvedRead).toBeNull());
+    fireEvent.click(screen.getByRole("radio", { name: "Project (.nexora)" }));
+    fireEvent.click(railButton("Provider & model"));
+    expect(await screen.findByRole("button", { name: "Save endpoint" })).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText("Model"));
+    fireEvent.click(screen.getByRole("option", { name: "newer-model" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load provider settings for this workspace.");
+    expect(mockInvoke.mock.calls.some(([command]) => command === "save_scoped_setting")).toBe(false);
+
+    // An unrelated Project setting still exercises initial-read recovery.
+    fireEvent.click(railButton("Appearance"));
+    let finishRecovery!: () => void;
+    state.nextResolvedRead = new Promise((resolve) => { finishRecovery = resolve; });
+    failNext.command = "save_scoped_setting";
+    fireEvent.click(screen.getByRole("radio", { name: "Light" }));
+    expect(await screen.findByText("backend refused")).toBeInTheDocument();
+    fireEvent.click(railButton("Provider & model"));
+    await waitFor(() => expect(state.nextResolvedRead).toBeNull());
+    await act(async () => finishInitial());
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeDisabled();
+
+    await act(async () => finishRecovery());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save endpoint" })).toBeEnabled());
+    expect(screen.getByLabelText("Endpoint URL")).toHaveValue("https://stored.example/v1");
+    expect(screen.getByText("backend refused")).toBeInTheDocument();
+    expect(state.projectSettings.has("provider.model")).toBe(false);
+    expect(state.projectSettings.has("appearance.theme")).toBe(false);
+    expect(state.settings.get("provider.model")).toBe("prior-model");
+    expect(mockInvoke.mock.calls.filter(([command]) => command === "save_scoped_setting")).toHaveLength(1);
+  });
+
 });
 
 describe("SettingsView — Stage 4 provenance, scope & capability overrides", () => {

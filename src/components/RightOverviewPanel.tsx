@@ -60,6 +60,7 @@ export interface RightOverviewPanelProps {
   /** Dynamic ceiling so dragging never squeezes the center thread below 440px. */
   maxDockedWidth?: number;
   conversationId: number | null;
+  workspaceRoot: string | null;
   runs: readonly AgentRunView[];
   selectedSubagent: SubagentSelection | null;
   onSelectSubagent: (selection: SubagentSelection | null) => void;
@@ -102,6 +103,7 @@ export default function RightOverviewPanel({
   onWidthChange,
   maxDockedWidth = INSPECTOR_WIDTH_MAX,
   conversationId,
+  workspaceRoot,
   runs,
   selectedSubagent,
   onSelectSubagent,
@@ -438,8 +440,10 @@ export default function RightOverviewPanel({
             className="nex-inspector-pane"
           >
             <FilesTab
+              key={workspaceRoot ?? ""}
+              workspaceRoot={workspaceRoot}
               conversationId={conversationId}
-              targetFile={targetFile}
+              targetFile={targetFile?.workspaceRoot === workspaceRoot ? targetFile : null}
             />
           </div>
         )}

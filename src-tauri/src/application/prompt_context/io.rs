@@ -33,7 +33,7 @@ pub(super) fn relative_path(value: &str) -> Result<PathBuf, ContextError> {
     }
 }
 
-pub(super) fn path_label(path: &Path) -> Option<String> {
+pub(in crate::application) fn path_label(path: &Path) -> Option<String> {
     let parts: Option<Vec<_>> = path
         .components()
         .map(|component| component.as_os_str().to_str())
@@ -43,7 +43,7 @@ pub(super) fn path_label(path: &Path) -> Option<String> {
 }
 
 /// Start at the volume root so a raced parent replacement cannot redirect a context read.
-pub(super) fn open_absolute(path: &Path) -> io::Result<Dir> {
+pub(in crate::application) fn open_absolute(path: &Path) -> io::Result<Dir> {
     if !path.is_absolute() {
         return Err(refused());
     }
@@ -100,7 +100,11 @@ fn bytes_from_file(file: File, max_bytes: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn read_at(dir: &Dir, name: &OsStr, max_bytes: u64) -> io::Result<String> {
+pub(in crate::application) fn read_at(
+    dir: &Dir,
+    name: &OsStr,
+    max_bytes: u64,
+) -> io::Result<String> {
     text_from_file(open_file_at(dir, name)?, max_bytes)
 }
 
@@ -112,7 +116,7 @@ pub(super) fn text_from_file(file: File, max_bytes: u64) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| refused())
 }
 
-pub(super) fn ignore_rules(
+pub(in crate::application) fn ignore_rules(
     root: &Dir,
 ) -> Result<crate::application::project_dir::IgnoreRules, ContextError> {
     let config = Path::new(".nexora/.nexoraignore");

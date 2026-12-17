@@ -1,5 +1,5 @@
 mod git;
-mod io;
+pub(super) mod io;
 mod skills;
 mod workspace;
 
@@ -233,7 +233,7 @@ fn digest(bytes: &[u8]) -> String {
     sha256_hex(bytes)
 }
 
-fn secret_free(text: &str) -> String {
+pub(super) fn secret_free(text: &str) -> String {
     // Scrub the original boundaries and the normalized ones. Removing an
     // invisible character can expose a prefix or change its token boundary.
     let normalized = redact_prompt_source(text)

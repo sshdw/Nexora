@@ -755,6 +755,7 @@ fn refresh_connection_metadata_with_execution(
         return Err(ExecutorError::InvalidRequest);
     }
     if crate::infrastructure::providers::catalog::local::is_local_provider(connection_id) {
+        let setup_probe = super::local_models::begin_setup_probe(db, connection_id, None);
         let credential = execution
             .resolve_credential(connection_id)
             .ok()
@@ -763,6 +764,7 @@ fn refresh_connection_metadata_with_execution(
             db,
             connection_id,
             credential.as_deref(),
+            setup_probe,
         )?;
         let overrides = read_effective_overrides(db);
         return Ok(discovered
@@ -929,6 +931,7 @@ fn test_connection_with_execution(
         };
     }
     if crate::infrastructure::providers::catalog::local::is_local_provider(connection_id) {
+        let setup_probe = super::local_models::begin_setup_probe(db, connection_id, compat_url);
         let credential = execution
             .resolve_credential(connection_id)
             .ok()
@@ -938,6 +941,7 @@ fn test_connection_with_execution(
             connection_id,
             compat_url,
             credential.as_deref(),
+            setup_probe,
         );
     }
 

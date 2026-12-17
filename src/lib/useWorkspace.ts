@@ -1,9 +1,8 @@
 //! Agent workspace folder state hook (1.3.0; multi-root registry follow-up).
 //!
-//! Loads the effective root via `get_workspace_root`, the 5-entry MRU picker
-//! history via `list_workspace_recent`, and the unbounded registry via
-//! `roots_list` (the registry lives apart from the 5-entry ring so registering
-//! one more root never evicts another). Folder picking uses the Tauri dialog
+//! Loads the 5-entry MRU picker history via `list_workspace_recent` and the
+//! effective root and unbounded registry via `roots_list` (separate from the
+//! 5-entry ring so registering a root never evicts another). The Tauri dialog
 //! plugin (`directory: true`); the chosen path is persisted backend-side via
 //! `set_workspace_root` (single active root — runs the identical validation
 //! as `roots_add`, including the nesting refusal) or `roots_add` (register +
@@ -16,7 +15,6 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 import {
   type CommandError,
-  getWorkspaceRoot,
   listWorkspaceRecent,
   rootsAdd,
   rootsList,
@@ -24,10 +22,10 @@ import {
   setWorkspaceRoot,
 } from "./tauri";
 import { getLocale, tr } from "./strings";
-import { markSetupWorkspaceChosen } from "./useSetupChecklist";
 
 export interface WorkspaceStore {
   root: string | null;
+  configured: boolean;
   recent: string[];
   /** Registered roots, active first (`roots_list`). Empty until loaded. */
   roots: string[];
@@ -69,67 +67,61 @@ function toCommandError(error: unknown): CommandError {
 
 export function useWorkspace(): WorkspaceStore {
   const [root, setRoot] = useState<string | null>(null);
+  const [configured, setConfigured] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
   const [roots, setRoots] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<CommandError | null>(null);
 
+  const applyRegistry = useCallback(async (): Promise<string[]> => {
+    try {
+      // Recent-folder history is optional; only roots_list tells us which
+      // workspace is active and whether it is the built-in fallback.
+      const [recents, registry] = await Promise.all([
+        listWorkspaceRecent().catch(() => null),
+        rootsList(),
+      ]);
+      setRoot(registry.active);
+      setConfigured(registry.configured === true);
+      if (recents !== null) setRecent(recents);
+      setRoots(registry.roots);
+      return registry.roots;
+    } catch (error) {
+      setRoot(null);
+      setConfigured(false);
+      setRoots([]);
+      throw error;
+    }
+  }, []);
+
   const reload = useCallback(async (): Promise<void> => {
     setLoading(true);
     setError(null);
     try {
-      const [current, recents, registry] = await Promise.all([
-        getWorkspaceRoot(),
-        listWorkspaceRecent(),
-        rootsList(),
-      ]);
-      setRoot(current);
-      setRecent(recents);
-      setRoots(registry.roots);
-    } catch (e) {
-      setError(toCommandError(e));
+      await applyRegistry();
+    } catch (error) {
+      setError(toCommandError(error));
     } finally {
       setLoading(false);
     }
-  }, []);
-
-  const applyRegistry = useCallback(async (): Promise<string[]> => {
-    const [current, recents, registry] = await Promise.all([
-      getWorkspaceRoot(),
-      listWorkspaceRecent(),
-      rootsList(),
-    ]);
-    setRoot(current);
-    setRecent(recents);
-    setRoots(registry.roots);
-    return registry.roots;
-  }, []);
+  }, [applyRegistry]);
 
   const persist = useCallback(async (path: string): Promise<string | null> => {
     setSaving(true);
     setError(null);
     try {
-      // `set_workspace_root` runs the identical registry validation as
-      // `roots_add` backend-side (including the nesting refusal) and joins
-      // the registry, so refresh the registry view alongside root+recent.
+      // The legacy setter also validates and registers the active root.
       const canonical = await setWorkspaceRoot(path);
-      markSetupWorkspaceChosen();
-      const [recents, registry] = await Promise.all([
-        listWorkspaceRecent(),
-        rootsList(),
-      ]);
-      setRoot(canonical);
-      setRecent(recents);
-      setRoots(registry.roots);
+      await applyRegistry();
       return canonical;
-    } catch (e) {
-      setError(toCommandError(e));
+    } catch (error) {
+      setError(toCommandError(error));
       return null;
     } finally {
       setSaving(false);
     }
-  }, []);
+  }, [applyRegistry]);
 
   const pickFolder = useCallback(async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });
@@ -148,7 +140,6 @@ export function useWorkspace(): WorkspaceStore {
       setError(null);
       try {
         await rootsAdd(path);
-        markSetupWorkspaceChosen();
         return await applyRegistry();
       } catch (e) {
         setError(toCommandError(e));
@@ -193,6 +184,7 @@ export function useWorkspace(): WorkspaceStore {
   return useMemo(
     () => ({
       root,
+      configured,
       recent,
       roots,
       loading,
@@ -207,6 +199,7 @@ export function useWorkspace(): WorkspaceStore {
     }),
     [
       root,
+      configured,
       recent,
       roots,
       loading,
