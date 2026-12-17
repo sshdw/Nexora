@@ -87,6 +87,40 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
     expect(screen.getByText("Credential saved")).toBeTruthy();
   });
 
+  it("announces failed manual refresh next to existing Provider metadata without granting access", () => {
+    const store = makeStore();
+    const definition = { ...store.providers[0]!.supported, fixed_catalog_route: true };
+    const existing = {
+      connection_id: "openai", model_id: definition.models[0]!,
+      context_window: 123456, max_output_tokens: null, supported_efforts: [],
+      supports_thinking: false, supports_attachments: false, supports_tools: false,
+      provenance: "api_metadata" as const, has_manual_override: false,
+    };
+    const section = (patch: Partial<ProvidersStore> = {}) => (
+      <LocaleProvider>
+        <ProviderSection store={{ ...store, capabilities: [existing], ...patch }}
+          selectedDefinition={definition} selectedModels={definition.models}
+          effectiveModel={existing.model_id} customActive={false} customValue=""
+          onProviderChange={vi.fn()} onModelSelect={vi.fn()} onCustomDraftChange={vi.fn()}
+          onCustomCommit={vi.fn()} />
+      </LocaleProvider>
+    );
+    const view = render(section());
+    fireEvent.click(screen.getByText("Model capabilities & overrides"));
+    const refresh = () => screen.getByRole("button", { name: "Refresh API metadata" });
+    fireEvent.click(refresh());
+    expect(store.refreshModelMetadata).toHaveBeenCalledWith("openai");
+    view.rerender(section({ catalogChecks: { openai: "pending" } }));
+    expect(screen.getByRole("status").textContent).toContain("Checking the model list");
+    expect((refresh() as HTMLButtonElement).disabled).toBe(true);
+    view.rerender(section({ catalogChecks: { openai: {
+      ok: false, discovered_count: 0, latency_ms: 10, category: "timeout", hint: "fixture",
+    } } }));
+    expect(screen.getByRole("alert").textContent).toContain("Any previous results may be out of date");
+    expect((screen.getByLabelText("Context window (tokens)") as HTMLInputElement).value).toBe("123456");
+    expect(screen.queryByText(/Model list reachable/)).toBeNull();
+  });
+
   it("gates ChatGPT OAuth sign-in behind explicit experimental/ToS acknowledgment and gives the subscription no API-key input", () => {
     const store = makeStore();
     render(

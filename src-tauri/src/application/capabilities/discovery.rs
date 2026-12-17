@@ -1,7 +1,8 @@
-//! One read-only discovery flight per fixed, compiled-in route. A flight owns
-//! no credentials. Mutations cancel it before touching the native keyring.
-use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+//! Fixed routes share two transport slots and at most one pending ticket per
+//! route. Pending tickets own no credentials. Mutations invalidate tickets
+//! before touching the native keyring.
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use nexora_core::provider::CancellationToken;
@@ -17,21 +18,34 @@ use super::{cache_api_metadata, metadata_cache};
 struct Lane {
     writes: usize,
     active: Option<CancellationToken>,
+    pending: Option<CancellationToken>,
     retry_at: Option<Instant>,
 }
 
-fn lanes() -> MutexGuard<'static, HashMap<String, Lane>> {
-    static LANES: OnceLock<Mutex<HashMap<String, Lane>>> = OnceLock::new();
-    LANES
+#[derive(Default)]
+struct Scheduler {
+    lanes: HashMap<String, Lane>,
+    pending: VecDeque<String>,
+    active_count: usize,
+}
+
+const MAX_ACTIVE: usize = 2;
+
+fn scheduler() -> MutexGuard<'static, Scheduler> {
+    static SCHEDULER: OnceLock<Mutex<Scheduler>> = OnceLock::new();
+    SCHEDULER
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+static CHANGED: Condvar = Condvar::new();
+
 pub(crate) struct Mutation<'a>(&'a str);
 impl Drop for Mutation<'_> {
     fn drop(&mut self) {
-        lanes()
+        scheduler()
+            .lanes
             .get_mut(self.0)
             .expect("fixed discovery lane")
             .writes -= 1;
@@ -42,52 +56,106 @@ pub(crate) fn begin_mutation(id: &str) -> Option<Mutation<'_>> {
     if !fixed(id) {
         return None;
     }
-    let mut lanes = lanes();
-    let lane = lanes.entry(id.to_owned()).or_default();
+    let mut state = scheduler();
+    let lane = state.lanes.entry(id.to_owned()).or_default();
     lane.writes += 1;
-    if let Some(token) = lane.active.take() {
+    if let Some(token) = &lane.active {
+        // Count the transport until its driver has actually returned.
         token.cancel();
+    }
+    if let Some(token) = lane.pending.take() {
+        token.cancel();
+        state.pending.retain(|queued| queued != id);
     }
     // Rate limits may be host-wide: changing a key must not bypass one.
     cache_api_metadata(id, &[]);
+    CHANGED.notify_all();
     Some(Mutation(id))
+}
+
+fn reserve(id: &str) -> Result<CancellationToken, MetadataProbeError> {
+    if !fixed(id) {
+        return Err(MetadataProbeError::InvalidConfig);
+    }
+    let mut state = scheduler();
+    let lane = state.lanes.entry(id.to_owned()).or_default();
+    if lane.writes != 0
+        || lane.pending.is_some()
+        || lane
+            .active
+            .as_ref()
+            .is_some_and(|token| !token.is_cancelled())
+    {
+        return Err(MetadataProbeError::Superseded);
+    }
+    if let Some(wait) = lane
+        .retry_at
+        .and_then(|t| t.checked_duration_since(Instant::now()))
+    {
+        return Err(MetadataProbeError::RateLimited(Some(
+            wait.as_secs().saturating_add(1),
+        )));
+    }
+    let token = CancellationToken::new();
+    lane.pending = Some(token.clone());
+    // Only compiled-in routes can reach here, with one pending ticket per route.
+    state.pending.push_back(id.to_owned());
+    CHANGED.notify_all();
+    loop {
+        if token.is_cancelled() {
+            return Err(MetadataProbeError::Superseded);
+        }
+        let lane = &state.lanes[id];
+        if state.pending.front().is_some_and(|head| head == id)
+            && state.active_count < MAX_ACTIVE
+            && lane.active.is_none()
+        {
+            state.pending.pop_front();
+            state.active_count += 1;
+            let lane = state.lanes.get_mut(id).expect("fixed discovery lane");
+            lane.pending = None;
+            lane.active = Some(token.clone());
+            CHANGED.notify_all();
+            return Ok(token);
+        }
+        state = CHANGED
+            .wait(state)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+}
+
+/// Release the slot even if the transport unwinds. Hold the lane until the
+/// result is committed, so a replacement cannot observe or publish halfway.
+struct Flight<'a>(&'a str);
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        let mut state = scheduler();
+        state
+            .lanes
+            .get_mut(self.0)
+            .expect("fixed discovery lane")
+            .active = None;
+        state.active_count -= 1;
+        CHANGED.notify_all();
+    }
 }
 
 pub(super) fn run(
     id: &str,
     fetch: impl FnOnce(&CancellationToken) -> Result<CatalogPage, MetadataProbeError>,
 ) -> Result<Vec<ApiModelMetadata>, MetadataProbeError> {
-    if !fixed(id) {
-        return Err(MetadataProbeError::InvalidConfig);
-    }
-    let token = {
-        let mut lanes = lanes();
-        if lanes.values().filter(|lane| lane.active.is_some()).count() >= 2 {
-            return Err(MetadataProbeError::Superseded);
-        }
-        let lane = lanes.entry(id.to_owned()).or_default();
-        if lane.writes != 0 || lane.active.is_some() {
-            return Err(MetadataProbeError::Superseded);
-        }
-        if let Some(wait) = lane
-            .retry_at
-            .and_then(|t| t.checked_duration_since(Instant::now()))
-        {
-            return Err(MetadataProbeError::RateLimited(Some(
-                wait.as_secs().saturating_add(1),
-            )));
-        }
-        let token = CancellationToken::new();
-        lane.active = Some(token.clone());
-        token
-    };
-    let result = fetch(&token);
-    let mut lanes = lanes();
+    let token = reserve(id)?;
+    let _flight = Flight(id);
     if token.is_cancelled() {
         return Err(MetadataProbeError::Superseded);
     }
-    let lane = lanes.get_mut(id).expect("fixed discovery lane");
-    lane.active = None;
+    let result = fetch(&token);
+    let mut state = scheduler();
+    if token.is_cancelled() {
+        return Err(MetadataProbeError::Superseded);
+    }
+    let lane = state.lanes.get_mut(id).expect("fixed discovery lane");
     match &result {
         Ok(page) if page.complete => cache_api_metadata(id, &page.rows),
         Ok(page) => {
@@ -161,10 +229,11 @@ mod tests {
                     Err(MetadataProbeError::Superseded)
                 );
                 drop(write);
-                run(id, |_| Ok(partial(vec![row("shared", false)])))?;
                 Ok(partial(vec![row("shared", true)]))
             });
             assert_eq!(stale, Err(MetadataProbeError::Superseded));
+            assert_eq!(cached_api_supports_tools(id, "shared"), None);
+            run(id, |_| Ok(partial(vec![row("shared", false)]))).unwrap();
             assert_eq!(cached_api_supports_tools(id, "shared"), Some(false));
             drop(begin_mutation(id));
             assert_eq!(cached_api_supports_tools(id, "shared"), None);
@@ -199,6 +268,134 @@ mod tests {
     }
 
     #[test]
+    fn malformed_finals_cannot_replace_otherwise_valid_cached_rows() {
+        use crate::infrastructure::providers::metadata::fixed_catalog_page_fixture;
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, malformed, empty) in [
+            (
+                "anthropic",
+                br#"{"data":[{"id":" "}],"has_more":false}"#.as_slice(),
+                br#"{"data":[],"has_more":false}"#.as_slice(),
+            ),
+            (
+                "gemini",
+                br#"{"models":[{"name":"models/"}]}"#.as_slice(),
+                br#"{"models":[]}"#.as_slice(),
+            ),
+        ] {
+            run(id, |_| Ok(partial(vec![row("good", true)]))).unwrap();
+            assert!(matches!(
+                run(id, |_| fixed_catalog_page_fixture(id, malformed)),
+                Err(MetadataProbeError::UnexpectedResponse)
+            ));
+            assert_eq!(cached_api_supports_tools(id, "good"), Some(true));
+            run(id, |_| fixed_catalog_page_fixture(id, empty)).unwrap();
+            assert_eq!(cached_api_supports_tools(id, "good"), None);
+        }
+    }
+
+    fn occupy_slots<'scope>(
+        scope: &'scope std::thread::Scope<'scope, '_>,
+    ) -> Vec<std::sync::mpsc::Sender<()>> {
+        use std::sync::mpsc;
+        let (started, active) = mpsc::channel();
+        let mut release = Vec::new();
+        for id in ["openai", "anthropic"] {
+            let (tx, rx) = mpsc::channel();
+            release.push(tx);
+            let started = started.clone();
+            scope.spawn(move || {
+                run(id, |_| {
+                    started.send(id).unwrap();
+                    let _ = rx.recv();
+                    Ok(partial(vec![]))
+                })
+                .unwrap();
+            });
+        }
+        for _ in 0..2 {
+            active.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        release
+    }
+
+    #[test]
+    fn third_fixed_route_waits_and_runs_once_when_capacity_reopens() {
+        use std::sync::mpsc;
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::scope(|scope| {
+            let release = occupy_slots(scope);
+            let (result, receipt) = mpsc::channel();
+            let (submitted, entering) = mpsc::channel();
+            scope.spawn(move || {
+                submitted.send(()).unwrap();
+                result
+                    .send(run("gemini", |_| Ok(partial(vec![row("waited", true)]))))
+                    .unwrap();
+            });
+            entering.recv_timeout(Duration::from_secs(2)).unwrap();
+            let too_early = receipt.recv_timeout(Duration::from_millis(150));
+            for tx in release {
+                tx.send(()).unwrap();
+            }
+            assert!(
+                matches!(too_early, Err(mpsc::RecvTimeoutError::Timeout)),
+                "third lane returned before a slot opened: {too_early:?}"
+            );
+            assert_eq!(
+                receipt.recv_timeout(Duration::from_secs(2)).unwrap(),
+                Ok(vec![row("waited", true)])
+            );
+            drop(begin_mutation("gemini"));
+        });
+    }
+
+    #[test]
+    fn disconnect_cancels_waiter_without_lookup_and_duplicate_does_not_queue() {
+        use std::sync::mpsc;
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::scope(|scope| {
+            let release = occupy_slots(scope);
+            let id = "gemini";
+            let (result, receipt) = mpsc::channel();
+            scope.spawn(move || {
+                result
+                    .send(run(id, |_| {
+                        panic!("a disconnected waiter cannot use transport")
+                    }))
+                    .unwrap();
+            });
+            let (state, _) = CHANGED
+                .wait_timeout_while(scheduler(), Duration::from_secs(2), |state| {
+                    !state.pending.iter().any(|entry| entry == id)
+                })
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(state.pending.iter().any(|entry| entry == id));
+            drop(state);
+            for _ in 0..10 {
+                assert_eq!(
+                    run(id, |_| panic!("duplicate must not reach transport")),
+                    Err(MetadataProbeError::Superseded)
+                );
+            }
+            drop(begin_mutation(id));
+            assert_eq!(
+                receipt.recv_timeout(Duration::from_secs(2)).unwrap(),
+                Err(MetadataProbeError::Superseded)
+            );
+            assert!(scheduler().pending.is_empty());
+            drop(release);
+        });
+    }
+
+    #[test]
     fn cooldown_and_non_fixed_routes_never_start_transport() {
         let _guard = TEST_CACHE_MUTEX
             .lock()
@@ -216,6 +413,6 @@ mod tests {
             run(id, |_| panic!("cooldown")),
             Err(MetadataProbeError::RateLimited(_))
         ));
-        lanes().remove(id);
+        scheduler().lanes.remove(id);
     }
 }

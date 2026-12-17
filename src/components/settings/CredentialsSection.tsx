@@ -8,7 +8,6 @@ import { useEffect, useState } from "react";
 import {
   openExternalUrl,
   type SupportedProvider,
-  type ConnectionTestResult,
 } from "../../lib/tauri";
 import {
   CHATGPT_PLAN_PROVIDER,
@@ -20,15 +19,7 @@ import Button from "../Button";
 import IconButton from "../IconButton";
 import { ChatGptMarkIcon, TrashIcon } from "../icons";
 import { Checkbox } from "../ui/checkbox";
-
-const catalogFailure: Partial<Record<ConnectionTestResult["category"],
-  "settings.catalogForbidden" | "settings.catalogAuthFailed" | "settings.catalogLimited" | "settings.catalogMissing"
->> = {
-  forbidden: "settings.catalogForbidden",
-  auth_failed: "settings.catalogAuthFailed",
-  rate_limited: "settings.catalogLimited",
-  listing_unavailable: "settings.catalogMissing",
-} as const;
+import CatalogCheckFeedback from "./CatalogCheckFeedback";
 
 const CHATGPT_MANAGE_USAGE_URL = "https://chatgpt.com/#settings";
 
@@ -238,7 +229,6 @@ export default function CredentialsSection({
         {apiProviders.map(({ supported, credentialed }) => {
           const check = credentialed ? store.catalogChecks?.[supported.name] : undefined;
           const isTesting = check === "pending";
-          const testRes = isTesting ? undefined : check;
           return (
             <li key={supported.name} className="nex-provider-row">
               <div className="nex-provider-meta">
@@ -314,22 +304,7 @@ export default function CredentialsSection({
                 )}
               </div>
 
-              {isTesting && <p role="status">{t("settings.catalogSavedChecking")}</p>}
-              {testRes && (
-                <p
-                  className={
-                    "nex-provider-test-result" +
-                    (testRes.ok ? " is-ok" : " is-error")
-                  }
-                  role={testRes.ok ? "status" : "alert"}
-                >
-                  {testRes.ok
-                    ? t("settings.catalogReachable", { count: testRes.discovered_count, ms: testRes.latency_ms })
-                    : supported.fixed_catalog_route
-                      ? t(catalogFailure[testRes.category] ?? "settings.catalogFailed")
-                      : testRes.hint}
-                </p>
-              )}
+              <CatalogCheckFeedback check={check} fixedRoute={Boolean(supported.fixed_catalog_route)} />
             </li>
           );
         })}

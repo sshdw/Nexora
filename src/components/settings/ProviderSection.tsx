@@ -30,6 +30,7 @@ import IconButton from "../IconButton";
 import { RefreshIcon } from "../icons";
 import { Checkbox } from "../ui/checkbox";
 import { Select } from "../ui/select";
+import CatalogCheckFeedback from "./CatalogCheckFeedback";
 import SettingSourceBadge from "./SettingSourceBadge";
 
 export interface ProviderSectionProps {
@@ -101,6 +102,24 @@ export default function ProviderSection({
         store.selectedCapabilities ??
         null)
       : null;
+
+  const catalogCheck = selectedDefinition?.fixed_catalog_route
+    ? store.catalogChecks?.[selectedDefinition.name]
+    : undefined;
+  const renderMetadataRefresh = (compact = false) =>
+    selectedDefinition && selectedDefinition.name !== CHATGPT_PLAN_PROVIDER && (
+      <>
+        <Button
+          variant="quiet"
+          size={compact ? "sm" : undefined}
+          disabled={store.working || catalogCheck === "pending"}
+          onClick={() => void store.refreshModelMetadata(selectedDefinition.name)}
+        >
+          {t("settings.capabilitiesRefreshMeta")}
+        </Button>
+        <CatalogCheckFeedback check={catalogCheck} />
+      </>
+    );
 
   const [ctxDraft, setCtxDraft] = useState("");
   const [effortsDraft, setEffortsDraft] = useState<string[]>([]);
@@ -340,18 +359,9 @@ export default function ProviderSection({
             </div>
             {!isPlan &&
               selectedDefinition &&
-              store.refreshModelMetadata &&
               !(activeModelId && activeCapabilities) && (
                 <div className="nex-capabilities-actions">
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    onClick={() =>
-                      void store.refreshModelMetadata(selectedDefinition.name)
-                    }
-                  >
-                    {t("settings.capabilitiesRefreshMeta")}
-                  </Button>
+                  {renderMetadataRefresh(true)}
                 </div>
               )}
           </div>
@@ -457,16 +467,7 @@ export default function ProviderSection({
               <SettingSourceBadge
                 entry={resolvedEntries?.["provider.capability_overrides"]}
               />
-              {!isPlan && store.refreshModelMetadata && (
-                <Button
-                  variant="quiet"
-                  onClick={() =>
-                    void store.refreshModelMetadata(selectedDefinition.name)
-                  }
-                >
-                  {t("settings.capabilitiesRefreshMeta")}
-                </Button>
-              )}
+              {renderMetadataRefresh()}
             </div>
 
             <div className="nex-settings-field">

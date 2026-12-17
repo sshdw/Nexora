@@ -226,6 +226,19 @@ fn handle_probe_outcome(
     }
 }
 
+#[cfg(test)]
+pub(crate) fn fixed_catalog_page_fixture(
+    connection_id: &str,
+    bytes: &[u8],
+) -> Result<CatalogPage, MetadataProbeError> {
+    let parser = match connection_id {
+        "anthropic" => parse_anthropic_models_metadata,
+        "gemini" => parse_gemini_models_metadata,
+        _ => return Err(MetadataProbeError::InvalidConfig),
+    };
+    handle_probe_outcome(connection_id, PostOutcome::Success(bytes.to_vec()), parser)
+}
+
 /// Probe a provider's zero-token `/models` endpoint with a 10s connect and
 /// request timeout, classifying every transport/HTTP failure into a secret-free
 /// [`MetadataProbeError`].
@@ -618,6 +631,12 @@ struct AnthropicCapabilities {
     effort: Option<AnthropicEffortCapabilities>,
 }
 
+// Do not normalize an upstream wire ID into a different ID, or silently
+// remove a bad row from an otherwise authoritative inventory.
+fn valid_wire_model_id(id: &str) -> bool {
+    !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// Parse Anthropic `/v1/models` JSON payloads.
 pub(crate) fn parse_anthropic_models_metadata(
     bytes: &[u8],
@@ -645,10 +664,16 @@ pub(crate) fn parse_anthropic_models_metadata(
 
     let parsed: Root =
         serde_json::from_slice(bytes).map_err(|_| ExecutorError::UnexpectedResponse)?;
+    if parsed
+        .data
+        .iter()
+        .any(|entry| !valid_wire_model_id(&entry.id))
+    {
+        return Err(ExecutorError::UnexpectedResponse);
+    }
     Ok(parsed
         .data
         .into_iter()
-        .filter(|e| !e.id.trim().is_empty())
         .map(|entry| {
             let caps = entry.capabilities.as_ref();
             let supports_thinking = caps
@@ -724,21 +749,16 @@ pub(crate) fn parse_gemini_models_metadata(
 
     let parsed: Root =
         serde_json::from_slice(bytes).map_err(|_| ExecutorError::UnexpectedResponse)?;
-    Ok(parsed
+    parsed
         .models
         .into_iter()
-        .filter_map(|entry| {
-            let model_id = entry
-                .name
-                .strip_prefix("models/")
-                .unwrap_or(&entry.name)
-                .trim()
-                .to_string();
-            if model_id.is_empty() {
-                return None;
+        .map(|entry| {
+            let model_id = entry.name.strip_prefix("models/").unwrap_or(&entry.name);
+            if !valid_wire_model_id(model_id) {
+                return Err(ExecutorError::UnexpectedResponse);
             }
-            Some(ApiModelMetadata {
-                model_id,
+            Ok(ApiModelMetadata {
+                model_id: model_id.to_owned(),
                 context_window: entry.input_token_limit,
                 max_output_tokens: entry.output_token_limit,
                 supported_efforts: None,
@@ -747,12 +767,40 @@ pub(crate) fn parse_gemini_models_metadata(
                 supports_tools: None,
             })
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_final_entries_are_not_empty_authoritative_lists() {
+        for (id, malformed, empty) in [
+            (
+                "anthropic",
+                br#"{"data":[{"id":"known-new"},{"id":" "}],"has_more":false}"#.as_slice(),
+                br#"{"data":[],"has_more":false}"#.as_slice(),
+            ),
+            (
+                "gemini",
+                br#"{"models":[{"name":"models/known-new"},{"name":"models/"}]}"#.as_slice(),
+                br#"{"models":[]}"#.as_slice(),
+            ),
+        ] {
+            let decode = |bytes| fixed_catalog_page_fixture(id, bytes);
+            assert!(
+                matches!(
+                    decode(malformed),
+                    Err(MetadataProbeError::UnexpectedResponse)
+                ),
+                "{id}"
+            );
+            let final_page = decode(empty).unwrap();
+            assert!(final_page.complete);
+            assert!(final_page.rows.is_empty());
+        }
+    }
 
     #[test]
     fn catalog_page_requires_envelope_and_explicit_protocol_evidence() {
