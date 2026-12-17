@@ -541,6 +541,12 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     );
     expect(await screen.findByText("L2–L3")).toBeInTheDocument();
     expect(await screen.findByText("line 2")).toBeInTheDocument();
+    const breadcrumb = screen.getByRole("navigation", { name: "File path" });
+    fireEvent.click(within(breadcrumb).getByRole("button", { name: "src" }));
+    expect(within(screen.getByRole("region", { name: "Workspace files" })).getByRole("button", { name: "src" }))
+      .toHaveFocus();
+    expect(within(breadcrumb).getByText("App.tsx").closest("li")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByText("Lines: 5")).toBeInTheDocument();
     const highlighted = document.querySelectorAll(
       ".nex-files-code-line.is-highlighted"
     );
@@ -757,6 +763,40 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     expect(within(files).queryByRole("button")).not.toBeInTheDocument();
     expect(within(files).queryByRole("link")).not.toBeInTheDocument();
     expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it("opens only a clean changed file certified for the current workspace", () => {
+    const run = makeRunWithSubagents();
+    const child = run.subagents![0]!;
+    const onOpenFile = vi.fn();
+    const clean = "src/components/RightOverviewPanel.tsx";
+    const view = renderPanel({
+      activeTab: "subagents",
+      runs: [{ ...run, subagents: [{ ...child, steps: [
+        { ...child.steps[1]!, changed_file_workspace: "/ws/one" },
+        { ...child.steps[1]!, seq: 12, target: "src/elsewhere.ts", changed_file_workspace: "/ws/two" },
+        { ...child.steps[1]!, seq: 13, target: "../escape.ts", changed_file_workspace: "/ws/one" },
+        { ...child.steps[1]!, seq: 14, target: "src/example#L14", changed_file_workspace: "/ws/one" },
+        { ...child.steps[1]!, seq: 15, target: " leading.md", changed_file_workspace: "/ws/one" },
+      ] }] }],
+      selectedSubagent: { runId: run.run_id, subagentId: child.subagent_id },
+      onOpenFile,
+    });
+    const files = within(screen.getByRole("heading", { name: "Changed files (4)" }).closest("section")!);
+    fireEvent.click(files.getByRole("button", { name: clean }));
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(clean);
+    expect(files.getByText("src/elsewhere.ts").closest("button")).toBeNull();
+    expect(files.queryByText("../escape.ts")).toBeNull();
+    expect(files.getByText("src/example#L14").closest("button")).toBeNull();
+    expect(files.getByText("leading.md").closest("button")).toBeNull();
+
+    view.rerender(
+      <LocaleProvider>
+        <RightOverviewPanel {...view.props} workspaceRoot="/ws/two" />
+      </LocaleProvider>
+    );
+    expect(files.getByText(clean).closest("button")).toBeNull();
+    expect(files.getByRole("button", { name: "src/elsewhere.ts" })).toBeInTheDocument();
   });
 
   it("uses only the exact child and its actual task field, without fetching a capped observation", () => {
@@ -1001,13 +1041,52 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     expect(screen.getByRole("button", { name: "new.txt" })).toBeInTheDocument();
   });
 
+  it("distinguishes ignored-only results and highlights preview syntax without changing text", async () => {
+    mockInvoke.mockImplementation(async (cmd) => {
+      if (cmd === "list_workspace_file_tree") return { files: [], truncated: false, all_ignored: true };
+      if (cmd === "preview_prompt_context") return { text: 'const x = "a // b"; // quiet', omitted: false };
+      return null;
+    });
+    renderPanel({
+      activeTab: "files",
+      targetFile: { path: "src/App.tsx#L1", token: 1, workspaceRoot: "/ws/one" },
+    });
+    expect(await screen.findByText("Everything here is ignored by .gitignore.")).toBeInTheDocument();
+    expect(screen.getByText("const")).toHaveClass("nex-files-syntax-keyword");
+    expect(screen.getByText('"a // b"')).toHaveClass("nex-files-syntax-string");
+    expect(screen.getByText("// quiet")).toHaveClass("nex-files-syntax-comment");
+    expect(document.querySelector(".nex-files-line-text")?.textContent).toBe('const x = "a // b"; // quiet');
+  });
+
+  it("shows an ignored/filtered empty state and opens matching nested branches on search", async () => {
+    renderPanel({ activeTab: "files" });
+    await screen.findByRole("button", { name: "src" });
+    const filter = screen.getByRole("textbox", { name: "Filter or open workspace file" });
+    fireEvent.change(filter, { target: { value: "no-result" } });
+    expect(screen.getByText("No files match that filter.")).toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: "RightOverviewPanel.tsx" } });
+    expect(screen.getByRole("button", { name: "components" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "RightOverviewPanel.tsx" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "App.tsx" })).toBeNull();
+  });
+
   it("shows calm PanelEmptyState in FilesTab when clicking a file on null conversation and auto-loads once active", async () => {
     const view = renderPanel({
       activeTab: "files",
       conversationId: null,
     });
 
-    // Wait for the workspace file row to render.
+    const folder = await screen.findByRole("button", { name: "src" });
+    expect(folder).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "components" })).toBeNull();
+    fireEvent.click(folder);
+    const nested = screen.getByRole("button", { name: "components" });
+    fireEvent.click(nested);
+    expect(nested).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(folder);
+    expect(screen.queryByRole("button", { name: "RightOverviewPanel.tsx" })).toBeNull();
+    fireEvent.click(folder);
+
     const fileBtn = await screen.findByRole("button", {
       name: "RightOverviewPanel.tsx",
     });
@@ -1016,9 +1095,8 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     // Must show calm PanelEmptyState, never a red role="alert" error banner.
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("No active conversation")).toBeInTheDocument();
-    expect(
-      screen.getByText("src/components/RightOverviewPanel.tsx")
-    ).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "File path" }))
+      .toHaveAttribute("title", "src/components/RightOverviewPanel.tsx");
 
     // Once conversationId becomes non-null, the already-selected file auto-loads.
     view.rerender(

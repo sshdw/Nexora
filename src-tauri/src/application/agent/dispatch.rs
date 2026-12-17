@@ -1404,6 +1404,7 @@ fn emit_subagent_tool_step(
             status: Some(status.to_string()),
             observation: preview,
             verified_model_preview: false,
+            changed_file_workspace: None,
             verified_history_path,
         },
     );

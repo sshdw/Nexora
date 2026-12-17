@@ -442,6 +442,7 @@ fn snapshot_byte_cap_evicts_oldest_safe_previews_before_step_names() {
                 kind: "model_turn".into(),
                 tool_name: None,
                 target: None,
+                changed_file_workspace: None,
                 status: Some("ok".into()),
                 observation: Some("é".repeat(1000)),
                 captured_at: captured_at
@@ -468,6 +469,7 @@ fn per_child_history_discards_old_previews_before_terminal_projection() {
             kind: "model_turn".into(),
             tool_name: None,
             target: None,
+            changed_file_workspace: None,
             status: None,
             observation: Some("é".repeat(1000)),
             captured_at: Instant::now(),
@@ -924,6 +926,62 @@ fn timeout_cancels_runaway_subagent_without_cancelling_parent() {
         "subagent timeout must not cancel parent run"
     );
     mgr.shutdown_and_join();
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn direct_live_write_attests_the_original_workspace() {
+    let ws = temp_dir("direct-write-provenance");
+    let turn = AtomicUsize::new(0);
+    let (exec, _) = FnExecutor::new(move |_req, _cancel| {
+        if turn.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(tool_reply(vec![make_call(
+                "c1",
+                "write_file",
+                &serde_json::json!({ "path": "notes.md", "content": "fixture" }),
+            )]))
+        } else {
+            Ok(text_reply("done"))
+        }
+    });
+    let (manager, events) = make_manager(
+        &ws,
+        exec,
+        RunControl::new(),
+        ApprovalGate::new(AutonomyMode::FullAutonomous)
+            .with_access(AccessContext::fixed(AccessProfile::Standard)),
+        3,
+    );
+    manager
+        .dispatch_tool(
+            "spawn_subagent",
+            r#"{"task":"write note","access":"workspace_write","use_worktree":false,"wait":false}"#,
+        )
+        .unwrap();
+    let identity = crate::application::workspace::strip_verbatim(ws.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut verified = false;
+    while let Ok(event) = events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        match event {
+            AgentRunEvent::ApprovalRequested { call_id, .. } => {
+                assert!(manager.resolve_approval(&call_id, ApprovalDecision::Approved, None));
+            }
+            AgentRunEvent::SubagentStep {
+                target: Some(path),
+                changed_file_workspace: Some(root),
+                ..
+            } if path == "notes.md" && identity.to_str() == Some(root.as_str()) => {
+                verified = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    manager.shutdown_and_join();
+    assert!(
+        verified,
+        "the directly applied write must carry native provenance"
+    );
     let _ = fs::remove_dir_all(&ws);
 }
 

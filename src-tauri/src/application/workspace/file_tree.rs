@@ -31,6 +31,8 @@ pub(crate) struct WorkspaceFileTree {
     pub files: Vec<String>,
     /// Bounds or unreadable entries prevented a complete listing.
     pub truncated: bool,
+    /// Complete empty listing with at least one user Gitignore exclusion.
+    pub all_ignored: bool,
 }
 
 /// Walk the resolved workspace only. Use the same no-follow directory opens,
@@ -47,9 +49,11 @@ pub(crate) fn list_workspace_files(root: &Path) -> Option<WorkspaceFileTree> {
         entries_left: MAX_ENTRIES,
         ignore_bytes_left: MAX_TOTAL_GITIGNORE_BYTES,
         nexora_work_left: MAX_NEXORAIGNORE_WORK,
+        gitignored: false,
     };
     scan.directory(&dir, Path::new(""), &mut Vec::new(), 0);
     scan.tree.files.sort_unstable();
+    scan.tree.all_ignored = scan.gitignored && !scan.tree.truncated && scan.tree.files.is_empty();
     Some(scan.tree)
 }
 
@@ -60,6 +64,7 @@ struct Scan<'a> {
     entries_left: usize,
     ignore_bytes_left: usize,
     nexora_work_left: usize,
+    gitignored: bool,
 }
 
 impl Scan<'_> {
@@ -147,12 +152,14 @@ impl Scan<'_> {
                 return true;
             }
         }
-        ignores
+        let git_match = ignores
             .iter()
             .rev()
             .map(|matcher| matcher.matched(path, is_dir))
             .find(|verdict| !verdict.is_none())
-            .is_some_and(|verdict| verdict.is_ignore())
+            .is_some_and(|verdict| verdict.is_ignore());
+        self.gitignored |= git_match;
+        git_match
     }
 
     fn gitignore(&mut self, dir: &Dir, relative: &Path) -> Result<Option<Gitignore>, ()> {
@@ -194,6 +201,16 @@ fn hard_skip(name: &OsStr) -> bool {
             "target",
             "dist",
             "dist-ssr",
+            "build",
+            "out",
+            ".venv",
+            "venv",
+            "__pycache__",
+            ".cache",
+            ".turbo",
+            ".next",
+            ".nuxt",
+            "coverage",
         ]
         .iter()
         .any(|item| name.eq_ignore_ascii_case(item))
@@ -254,6 +271,21 @@ mod tests {
     }
 
     #[test]
+    fn distinguishes_a_gitignored_empty_listing_from_a_truly_empty_workspace() {
+        let root = temp_dir();
+        assert!(
+            !list_workspace_files(&root)
+                .expect("empty fixture")
+                .all_ignored
+        );
+        write(&root, ".gitignore", "*\n");
+        write(&root, "sample.txt", "synthetic");
+        let tree = list_workspace_files(&root).expect("ignored fixture");
+        assert!(tree.files.is_empty() && !tree.truncated && tree.all_ignored);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
     fn hard_skips_and_existing_context_denials_cannot_be_unignored() {
         let root = temp_dir();
         write(&root, ".gitignore", "!**\n");
@@ -265,6 +297,16 @@ mod tests {
             "src/target/compiled",
             "dist/bundle.js",
             "dist-ssr/bundle.js",
+            "build/artifact",
+            "src/Out/artifact",
+            ".venv/bin/python",
+            "venv/bin/python",
+            "src/__pycache__/module.pyc",
+            ".cache/entry",
+            ".turbo/entry",
+            ".next/build.js",
+            ".nuxt/build.js",
+            "src/coverage/index.html",
             ".env",
             ".ssh/metadata",
             "excluded.txt",
@@ -321,6 +363,7 @@ mod tests {
             entries_left: MAX_ENTRIES,
             ignore_bytes_left: 8,
             nexora_work_left: MAX_NEXORAIGNORE_WORK,
+            gitignored: false,
         };
         std::fs::write(root.join(".gitignore"), [0xff; 3]).unwrap();
         for remaining in [4, 0] {

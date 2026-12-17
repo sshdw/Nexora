@@ -2087,6 +2087,9 @@ export const ru: Record<StringKey, string> = {
   "inspector.filesListTruncated":
     "Показана только часть файлов рабочей папки. Файл всё ещё можно открыть по пути.",
   "inspector.filesListAria": "Файлы рабочей папки",
+  "inspector.filesAllIgnored": "Здесь всё исключено правилами .gitignore.",
+  "inspector.filesBreadcrumb": "Путь к файлу",
+  "inspector.filesLineCount": "Строк: {n}",
   "inspector.filesEmptyTitle": "Файлы не найдены",
   "inspector.filesEmpty": "Файлы рабочей папки пока не обнаружены.",
   "inspector.filesNoMatchTitle": "Совпадений нет",

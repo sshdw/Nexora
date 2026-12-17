@@ -117,6 +117,8 @@ pub(crate) struct SubagentStepRecord {
     pub target: Option<String>,
     pub status: Option<String>,
     pub observation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_file_workspace: Option<String>,
     #[serde(skip)]
     captured_at: Instant,
 }
@@ -1269,12 +1271,20 @@ impl SubagentManager {
         // Completed/Cancelled/StepRecorded frames onto the parent run.
         let (child_tx, child_rx) = mpsc::channel::<AgentRunEvent>();
         let forwarder_handle = {
+            // Only direct writes have parent-workspace provenance. A temporary
+            // worktree path cannot be opened as though it belonged to its parent.
+            let shared_workspace = worktree
+                .is_none()
+                .then(|| crate::application::workspace::strip_verbatim(child_workspace.clone()))
+                .filter(|path| !nexora_os_exec::private_store_path(path))
+                .and_then(|path| path.into_os_string().into_string().ok())
+                .filter(|root| redact_display_text(root, &self.config.credential) == *root);
             let mgr = Arc::clone(self);
             let id_copy = subagent_id.to_string();
             std::thread::Builder::new()
                 .name(format!("subagent-fwd-{subagent_id}"))
                 .spawn(move || {
-                    while let Ok(ev) = child_rx.recv() {
+                    while let Ok(mut ev) = child_rx.recv() {
                         match ev {
                             AgentRunEvent::ApprovalRequested { .. }
                             | AgentRunEvent::ApprovalResolved { .. } => {
@@ -1289,6 +1299,7 @@ impl SubagentManager {
                                 ref status,
                                 ref observation,
                                 verified_model_preview,
+                                ref mut changed_file_workspace,
                                 ref verified_history_path,
                             } if sid == &id_copy => {
                                 let mut guard = mgr
@@ -1298,6 +1309,15 @@ impl SubagentManager {
                                 if let Some(entry) = guard.entries.get_mut(&id_copy) {
                                     if kind == "model_turn" {
                                         entry.steps_taken += 1;
+                                    }
+                                    if status.as_deref() == Some("succeeded")
+                                        && matches!(
+                                            tool_name.as_deref(),
+                                            Some("write_file" | "edit_file")
+                                        )
+                                        && verified_history_path.is_some()
+                                    {
+                                        changed_file_workspace.clone_from(&shared_workspace);
                                     }
                                     let captured_at = Instant::now();
                                     if mgr.snapshot_writer.is_some() {
@@ -1324,6 +1344,7 @@ impl SubagentManager {
                                             } else {
                                                 None
                                             },
+                                            changed_file_workspace: None,
                                             captured_at,
                                         });
                                     }
@@ -1334,6 +1355,7 @@ impl SubagentManager {
                                         target: target.clone(),
                                         status: status.clone(),
                                         observation: observation.clone(),
+                                        changed_file_workspace: changed_file_workspace.clone(),
                                         captured_at,
                                     });
                                     let subagent = entry.snapshot(false);

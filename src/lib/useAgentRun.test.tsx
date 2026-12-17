@@ -244,6 +244,16 @@ describe("useAgentRun", () => {
     await waitFor(() => expect(result.current.runs[0]?.subagents).toEqual([stopped]));
   });
 
+  it("does not turn a stored changed-file root into live provenance", async () => {
+    const step = { seq: 1, kind: "tool_call", tool_name: "write_file", target: "README.md",
+      status: "succeeded", observation: null, changed_file_workspace: "/ws" };
+    const stored = { ...savedChild, steps: [step] };
+    routeInvoke({ 1: [runRow({ status: "completed", subagent_snapshots: JSON.stringify([stored]) })] }, {});
+    const { result } = renderHook(() => useAgentRun(1));
+    await waitFor(() => expect(result.current.runs[0]?.subagents?.[0]?.steps[0]?.target).toBe("README.md"));
+    expect(result.current.runs[0]?.subagents?.[0]?.steps[0]?.changed_file_workspace).toBeUndefined();
+  });
+
   it("keeps resumed children over stale storage and repairs a missed finish after live Finished overtakes Durable", async () => {
     const live = { ...savedChild, turn_generation: 2, status: "running", finished_at: null };
     const newerChild = { ...live, subagent_id: "sub-2", turn_generation: 3 };

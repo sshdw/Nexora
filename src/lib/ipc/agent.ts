@@ -152,6 +152,8 @@ export interface RunFinishedPayload {
 }
 
 export interface SubagentStepSnapshot {
+  /** Trusted native provenance, sent only on live directly applied writes. */
+  changed_file_workspace?: string;
   seq: number;
   kind: string;
   tool_name: string | null;
@@ -248,6 +250,7 @@ export type GovernanceEventPayload =
   | { type: "subagent_updated"; subagent: SubagentSnapshot }
   | {
       type: "subagent_step";
+      changed_file_workspace?: string;
       subagent_id: string;
       seq: number;
       kind: string;
