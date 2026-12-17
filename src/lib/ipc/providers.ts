@@ -209,6 +209,11 @@ export interface ConnectionModelCapabilities {
   supports_attachments: boolean;
   supports_tools: boolean;
   provenance: CapabilityProvenance;
+  /** Present on native snapshots that resolve each field independently. */
+  field_sources?: Record<
+    keyof ModelCapabilityOverride,
+    CapabilityProvenance | "fallback_hint"
+  >;
   has_manual_override: boolean;
 }
 

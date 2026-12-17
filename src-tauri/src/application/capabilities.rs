@@ -29,14 +29,39 @@ use super::settings::{
     SettingScope, SettingsService,
 };
 
-/// Origin of the highest-precedence capability layer applied for `(connection_id, model_id)`.
+/// Origin of an effective field or (for legacy consumers) the highest-priority row layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CapabilityProvenance {
     ManualOverride,
     ApiMetadata,
     BuiltInCatalog,
+    FallbackHint,
     Unknown,
+}
+
+/// Effective source for each field, independent of the legacy row label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CapabilityFieldSources {
+    pub context_window: CapabilityProvenance,
+    pub max_output_tokens: CapabilityProvenance,
+    pub supported_efforts: CapabilityProvenance,
+    pub supports_thinking: CapabilityProvenance,
+    pub supports_attachments: CapabilityProvenance,
+    pub supports_tools: CapabilityProvenance,
+}
+
+impl CapabilityFieldSources {
+    fn uniform(source: CapabilityProvenance) -> Self {
+        Self {
+            context_window: source,
+            max_output_tokens: source,
+            supported_efforts: source,
+            supports_thinking: source,
+            supports_attachments: source,
+            supports_tools: source,
+        }
+    }
 }
 
 /// Resolved capability matrix for a single `(connection_id, model_id)` pair.
@@ -52,6 +77,7 @@ pub(crate) struct ConnectionModelCapabilities {
     pub supports_attachments: bool,
     pub supports_tools: bool,
     pub provenance: CapabilityProvenance,
+    pub field_sources: CapabilityFieldSources,
     pub has_manual_override: bool,
 }
 
@@ -120,6 +146,23 @@ fn normalize_efforts(efforts: &[String]) -> Vec<String> {
             if !out.contains(&s) {
                 out.push(s);
             }
+        }
+    }
+    out
+}
+
+// Runtime claims are evidence, not saved user input: do not trim, alias or
+// case-fold advertised IDs into a different wire token. Legacy manual settings
+// continue to use their existing normalization. Anthropic's legacy xhigh codec
+// writes "max"; it cannot implement an advertised literal "xhigh".
+fn encodable_api_efforts(connection_id: &str, efforts: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in efforts {
+        if ReasoningEffort::parse(raw).is_some_and(|effort| effort.as_str() == raw)
+            && !(matches!(connection_id, "anthropic" | "gemini") && raw == "xhigh")
+            && !out.contains(raw)
+        {
+            out.push(raw.clone());
         }
     }
     out
@@ -310,6 +353,7 @@ fn from_baseline_spec(
         supports_thinking: spec.supports_thinking,
         supports_attachments: spec.supports_attachments,
         supports_tools: spec.supports_tools,
+        field_sources: CapabilityFieldSources::uniform(CapabilityProvenance::BuiltInCatalog),
         provenance: CapabilityProvenance::BuiltInCatalog,
         has_manual_override: false,
     }
@@ -400,6 +444,15 @@ fn built_in_catalog_entry(
         supports_thinking,
         supports_attachments,
         supports_tools,
+        field_sources: CapabilityFieldSources {
+            context_window: if context_window.is_some() {
+                CapabilityProvenance::BuiltInCatalog
+            } else {
+                CapabilityProvenance::Unknown
+            },
+            max_output_tokens: CapabilityProvenance::Unknown,
+            ..CapabilityFieldSources::uniform(CapabilityProvenance::FallbackHint)
+        },
         provenance: CapabilityProvenance::BuiltInCatalog,
         has_manual_override: false,
     })
@@ -430,6 +483,7 @@ fn family_rules_entry(connection_id: &str, model_id: &str) -> Option<ConnectionM
         supports_thinking: spec.supports_thinking,
         supports_attachments: spec.supports_attachments,
         supports_tools: spec.supports_tools,
+        field_sources: CapabilityFieldSources::uniform(CapabilityProvenance::FallbackHint),
         provenance: CapabilityProvenance::BuiltInCatalog,
         has_manual_override: false,
     })
@@ -550,6 +604,7 @@ fn unknown_capabilities(connection_id: &str, model_id: &str) -> ConnectionModelC
         supports_thinking: false,
         supports_attachments: false,
         supports_tools: false,
+        field_sources: CapabilityFieldSources::uniform(CapabilityProvenance::Unknown),
         provenance: CapabilityProvenance::Unknown,
         has_manual_override: false,
     }
@@ -589,23 +644,30 @@ fn resolve_capabilities_with_overrides(
     if let Some(meta) = api_meta {
         if let Some(cw) = meta.context_window {
             resolved.context_window = Some(cw);
+            resolved.field_sources.context_window = CapabilityProvenance::ApiMetadata;
         }
         if let Some(mot) = meta.max_output_tokens {
             resolved.max_output_tokens = Some(mot);
+            resolved.field_sources.max_output_tokens = CapabilityProvenance::ApiMetadata;
         }
         if let Some(efforts) = &meta.supported_efforts {
-            resolved.supported_efforts = normalize_efforts(efforts);
+            resolved.supported_efforts = encodable_api_efforts(connection_id, efforts);
+            resolved.field_sources.supported_efforts = CapabilityProvenance::ApiMetadata;
         } else if meta.supports_thinking == Some(false) {
             resolved.supported_efforts.clear();
+            resolved.field_sources.supported_efforts = CapabilityProvenance::ApiMetadata;
         }
         if let Some(thinking) = meta.supports_thinking {
             resolved.supports_thinking = thinking;
+            resolved.field_sources.supports_thinking = CapabilityProvenance::ApiMetadata;
         }
         if let Some(attachments) = meta.supports_attachments {
             resolved.supports_attachments = attachments;
+            resolved.field_sources.supports_attachments = CapabilityProvenance::ApiMetadata;
         }
         if let Some(tools) = meta.supports_tools {
             resolved.supports_tools = tools;
+            resolved.field_sources.supports_tools = CapabilityProvenance::ApiMetadata;
         }
         if meta.has_any_field() {
             resolved.provenance = CapabilityProvenance::ApiMetadata;
@@ -617,21 +679,27 @@ fn resolve_capabilities_with_overrides(
         if !ov.is_empty() {
             if let Some(cw) = ov.context_window {
                 resolved.context_window = Some(cw);
+                resolved.field_sources.context_window = CapabilityProvenance::ManualOverride;
             }
             if let Some(mot) = ov.max_output_tokens {
                 resolved.max_output_tokens = Some(mot);
+                resolved.field_sources.max_output_tokens = CapabilityProvenance::ManualOverride;
             }
             if let Some(efforts) = &ov.supported_efforts {
                 resolved.supported_efforts = normalize_efforts(efforts);
+                resolved.field_sources.supported_efforts = CapabilityProvenance::ManualOverride;
             }
             if let Some(thinking) = ov.supports_thinking {
                 resolved.supports_thinking = thinking;
+                resolved.field_sources.supports_thinking = CapabilityProvenance::ManualOverride;
             }
             if let Some(attachments) = ov.supports_attachments {
                 resolved.supports_attachments = attachments;
+                resolved.field_sources.supports_attachments = CapabilityProvenance::ManualOverride;
             }
             if let Some(tools) = ov.supports_tools {
                 resolved.supports_tools = tools;
+                resolved.field_sources.supports_tools = CapabilityProvenance::ManualOverride;
             }
             resolved.provenance = CapabilityProvenance::ManualOverride;
             resolved.has_manual_override = true;
@@ -1114,6 +1182,14 @@ mod tests {
     }
 
     #[test]
+    fn native_api_evidence_does_not_enable_unencodable_aliases() {
+        let raw = ["max", "xhigh", "HIGH", "high", "high", " future "].map(str::to_string);
+        assert_eq!(encodable_api_efforts("anthropic", &raw), ["high"]);
+        assert_eq!(encodable_api_efforts("gemini", &raw), ["high"]);
+        assert_eq!(encodable_api_efforts("xai", &raw), ["xhigh", "high"]);
+    }
+
+    #[test]
     fn capability_precedence_is_manual_override_gt_api_metadata_gt_builtin_gt_unknown() {
         // Keep the cache write separate from the model used by context statistics tests.
         let model_id = "gpt-5";
@@ -1561,6 +1637,14 @@ mod tests {
             CapabilityProvenance::ManualOverride
         );
         assert_eq!(from_override.context_window, Some(64_000));
+        assert_eq!(
+            from_override.field_sources.context_window,
+            CapabilityProvenance::ManualOverride
+        );
+        assert_eq!(
+            from_override.field_sources.max_output_tokens,
+            CapabilityProvenance::ApiMetadata
+        );
         // Unspecified override field falls through from ApiMetadata.
         assert_eq!(from_override.max_output_tokens, Some(32_000));
         assert_eq!(from_override.supported_efforts, vec!["medium".to_string()]);
@@ -1709,6 +1793,14 @@ mod tests {
         assert_eq!(partial.provenance, CapabilityProvenance::ApiMetadata);
         assert_eq!(partial.context_window, Some(1_000_000));
         assert_eq!(partial.max_output_tokens, Some(64_000));
+        assert_eq!(
+            partial.field_sources.context_window,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert_eq!(
+            partial.field_sources.max_output_tokens,
+            CapabilityProvenance::FallbackHint
+        );
         assert!(partial.supports_thinking);
         assert!(partial.supports_tools);
         assert!(partial.supports_attachments);

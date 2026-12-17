@@ -221,6 +221,7 @@ export interface ConversationContextStats {
   context_window_provenance?:
     | "manual_override"
     | "api_metadata"
+    | "fallback_hint"
     | "built_in_catalog"
     | "unknown";
   category_breakdown?: ContextCategoryBreakdown;

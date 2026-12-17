@@ -328,7 +328,10 @@ pub(crate) fn conversation_context_stats_for_selection(
     let (context_window, context_window_provenance) = match (effective_conn, effective_model) {
         (Some(conn), Some(mod_id)) => {
             let caps = capabilities::resolve_model_capabilities(db, conn, mod_id);
-            (caps.context_window.map(u64::from), caps.provenance)
+            (
+                caps.context_window.map(u64::from),
+                caps.field_sources.context_window,
+            )
         }
         _ => (None, CapabilityProvenance::Unknown),
     };
@@ -1126,6 +1129,39 @@ mod tests {
         assert_eq!(
             context_limit_for(None, Some("unknown-model")),
             DEFAULT_CONTEXT_LIMIT
+        );
+    }
+
+    #[test]
+    fn unrelated_manual_field_cannot_certify_unknown_context_window() {
+        let db = in_memory_database();
+        let id = seed_conversation(&db, "Provenance fixture");
+        let caps = capabilities::set_manual_override(
+            &db,
+            "openai_compat",
+            "fixture-unlisted",
+            Some(capabilities::ModelCapabilityOverride {
+                supports_tools: Some(false),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(caps.provenance, CapabilityProvenance::ManualOverride);
+        assert_eq!(
+            caps.field_sources.supports_tools,
+            CapabilityProvenance::ManualOverride
+        );
+        let stats = conversation_context_stats_for_selection(
+            &db,
+            id,
+            Some("openai_compat"),
+            Some("fixture-unlisted"),
+        )
+        .unwrap();
+        assert_eq!(stats.context_window, None);
+        assert_eq!(
+            stats.context_window_provenance,
+            CapabilityProvenance::Unknown
         );
     }
 

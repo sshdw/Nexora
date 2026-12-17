@@ -50,7 +50,7 @@
 
 use nexora_core::provider::{
     AiAttachmentPayload, AiMessage, AiRequest, AiResponse, AiRole, CancellationToken,
-    ExecutorError, ProviderExecutor, ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
+    ExecutorError, ProviderExecutor, StreamEvent, TokenUsage, ToolCall,
 };
 // `AiAttachment`, `ToolDefinition`, and `AiToolResult` are referenced only by
 // this module's unit tests.
@@ -123,7 +123,7 @@ impl GeminiExecutor {
         credential: &str,
         token: &CancellationToken,
     ) -> Result<AiResponse, GeminiError> {
-        let body = generate_content_request(request);
+        let body = generate_content_request(request)?;
         let wire = serde_json::to_vec(&body).map_err(|_| GeminiError::UnexpectedResponse)?;
         let outcome = self
             .client
@@ -171,7 +171,7 @@ impl GeminiExecutor {
         token: &CancellationToken,
         on_event: &dyn Fn(StreamEvent),
     ) -> Result<AiResponse, GeminiError> {
-        let body = generate_content_request(request);
+        let body = generate_content_request(request)?;
         let wire = serde_json::to_vec(&body).map_err(|_| GeminiError::UnexpectedResponse)?;
         let mut acc = GeminiStreamAccumulator::new(&request.model);
         let outcome = self.client.post_stream(
@@ -301,8 +301,6 @@ struct GeminiGenerationConfig {
 struct GeminiThinkingConfig {
     #[serde(rename = "thinkingLevel")]
     thinking_level: &'static str,
-    #[serde(rename = "includeThoughts")]
-    include_thoughts: bool,
 }
 
 /// Gemini-native tool container (`tools` array element).
@@ -403,7 +401,9 @@ struct SystemInstruction {
 /// Crate-visible so the shared tool definitions can pin their Gemini wire
 /// reduction from the application side (`agent::tools`), where the
 /// definitions live.
-pub(crate) fn generate_content_request(request: &AiRequest) -> GenerateContentRequest {
+pub(crate) fn generate_content_request(
+    request: &AiRequest,
+) -> Result<GenerateContentRequest, GeminiError> {
     let system = collect_system(&request.messages);
     let contents: Vec<GeminiContent> = request
         .messages
@@ -445,22 +445,27 @@ pub(crate) fn generate_content_request(request: &AiRequest) -> GenerateContentRe
                 .collect(),
         }]
     };
-    let generation_config = request
+    // Upstream model preflight chooses the effort; this codec must never
+    // substitute a different level or request thought summaries as a side effect.
+    let generation_config = match request
         .model_config
         .as_ref()
         .and_then(|cfg| cfg.effort.as_deref())
-        .and_then(ReasoningEffort::parse)
-        .map(|effort| GeminiGenerationConfig {
-            thinking_config: Some(GeminiThinkingConfig {
-                thinking_level: match effort {
-                    ReasoningEffort::Low => "LOW",
-                    ReasoningEffort::Medium => "MEDIUM",
-                    ReasoningEffort::High | ReasoningEffort::XHigh => "HIGH",
-                },
-                include_thoughts: true,
-            }),
-        });
-    GenerateContentRequest {
+    {
+        None => None,
+        Some(raw) => {
+            let thinking_level = match raw {
+                "low" => "LOW",
+                "medium" => "MEDIUM",
+                "high" => "HIGH",
+                _ => return Err(GeminiError::InvalidRequest),
+            };
+            Some(GeminiGenerationConfig {
+                thinking_config: Some(GeminiThinkingConfig { thinking_level }),
+            })
+        }
+    };
+    Ok(GenerateContentRequest {
         contents,
         system_instruction: system.map(|text| SystemInstruction {
             parts: vec![GeminiPart {
@@ -473,7 +478,7 @@ pub(crate) fn generate_content_request(request: &AiRequest) -> GenerateContentRe
         }),
         tools,
         generation_config,
-    }
+    })
 }
 
 /// Format a secret-free trace line for a thought signature.
@@ -984,7 +989,7 @@ fn classify_status(status: u16, retry_after_secs: Option<u64>) -> GeminiError {
 /// exposes only [`ExecutorError::Failure`] вЂ” this richer classification exists
 /// so diagnostics can distinguish failure classes in the logs.
 #[derive(Debug, Clone, Copy)]
-enum GeminiError {
+pub(crate) enum GeminiError {
     /// The Gemini endpoint rejected the request as malformed (HTTP 400) or
     /// addressed an unknown model/route (HTTP 404).
     InvalidRequest,
@@ -1128,7 +1133,7 @@ mod tests {
 
     #[test]
     fn system_message_is_mapped_to_system_instruction() {
-        let body = generate_content_request(&sample_request());
+        let body = generate_content_request(&sample_request()).expect("valid request");
         // The system instruction is extracted into the top-level
         // `systemInstruction` parameter, not emitted as a content entry.
         let instruction = body
@@ -1167,7 +1172,7 @@ mod tests {
             model_config: None,
             request_timeout: None,
         };
-        let body = generate_content_request(&request);
+        let body = generate_content_request(&request).expect("valid request");
         assert_eq!(
             body.system_instruction.expect("system present").parts[0]
                 .text
@@ -1178,7 +1183,7 @@ mod tests {
 
     #[test]
     fn contents_hold_no_system_role_and_only_user_and_model() {
-        let body = generate_content_request(&sample_request());
+        let body = generate_content_request(&sample_request()).expect("valid request");
         let roles: Vec<&str> = body.contents.iter().map(|c| c.role.as_str()).collect();
         // User -> user, assistant -> model, chronological order preserved.
         assert_eq!(roles, vec!["user", "model"]);
@@ -1202,7 +1207,7 @@ mod tests {
             model_config: None,
             request_timeout: None,
         };
-        let body = generate_content_request(&request);
+        let body = generate_content_request(&request).expect("valid request");
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&body).expect("serialize")).expect("parse");
         assert!(value.get("systemInstruction").is_none());
@@ -1211,8 +1216,10 @@ mod tests {
 
     #[test]
     fn request_serialization_matches_gemini_contract() {
-        let json =
-            serde_json::to_string(&generate_content_request(&sample_request())).expect("serialize");
+        let json = serde_json::to_string(
+            &generate_content_request(&sample_request()).expect("valid request"),
+        )
+        .expect("serialize");
         let value: serde_json::Value = serde_json::from_str(&json).expect("parse");
 
         // System content is a top-level systemInstruction, not a content entry,
@@ -1588,12 +1595,64 @@ mod tests {
         );
 
         // The wire body carries no credential value.
-        let body_json =
-            serde_json::to_string(&generate_content_request(&sample_request())).expect("serialize");
+        let body_json = serde_json::to_string(
+            &generate_content_request(&sample_request()).expect("valid request"),
+        )
+        .expect("serialize");
         assert!(
             !body_json.contains("sk-secret-example"),
             "the body must not contain the credential"
         );
+    }
+
+    #[test]
+    fn native_gemini_effort_is_exact_or_absent_on_both_transports() {
+        let json = r#"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#;
+        for streaming in [false, true] {
+            for (effort, expected) in [
+                (None, None),
+                (Some("low"), Some("LOW")),
+                (Some("medium"), Some("MEDIUM")),
+                (Some("high"), Some("HIGH")),
+            ] {
+                let response = if streaming {
+                    format!("data: {json}\n\n")
+                } else {
+                    json.to_owned()
+                };
+                let (url, captured, server) = spawn_server(200, &response);
+                let executor = GeminiExecutor::with_endpoint(url);
+                let mut req = sample_request();
+                req.model = "gemini-3.8-flash".to_owned();
+                req.model_config =
+                    Some(ModelConfig::new(&req.model).with_effort(effort.map(str::to_owned)));
+                let token = CancellationToken::new();
+                if streaming {
+                    executor.execute_stream_events(&req, "fixture-only", &token, &|_| {})
+                } else {
+                    executor.execute(&req, "fixture-only", &token)
+                }
+                .expect("synthetic Gemini response");
+                server.join().unwrap();
+                let raw = captured.recv().unwrap();
+                let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                let wire: serde_json::Value = serde_json::from_slice(&raw[end..]).unwrap();
+                assert_eq!(
+                    wire.get("generationConfig").cloned(),
+                    expected.map(|level| serde_json::json!({
+                        "thinkingConfig":{"thinkingLevel":level}
+                    }))
+                );
+            }
+        }
+        for raw in ["xhigh", "unsupported"] {
+            let mut req = sample_request();
+            req.model_config = Some(ModelConfig::new(&req.model).with_effort(Some(raw.into())));
+            assert!(matches!(
+                generate_content_request(&req),
+                Err(GeminiError::InvalidRequest)
+            ));
+        }
     }
 
     #[test]
@@ -1639,7 +1698,9 @@ mod tests {
                 tool_calls: Vec::new(),
                 tool_result: None,
             });
-        let json = serde_json::to_string(&generate_content_request(&request)).expect("serialize");
+        let json =
+            serde_json::to_string(&generate_content_request(&request).expect("valid request"))
+                .expect("serialize");
 
         // A text part plus one `inlineData` part per binary attachment,
         // per the generateContent REST contract (camelCase field names).
@@ -1668,7 +1729,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 tool_result: None,
             });
-        let body = generate_content_request(&request);
+        let body = generate_content_request(&request).expect("valid request");
         let user = body
             .contents
             .iter()
@@ -1708,7 +1769,9 @@ mod tests {
             model_config: None,
             request_timeout: None,
         };
-        let json = serde_json::to_string(&generate_content_request(&request)).expect("serialize");
+        let json =
+            serde_json::to_string(&generate_content_request(&request).expect("valid request"))
+                .expect("serialize");
         let value: serde_json::Value = serde_json::from_str(&json).expect("parse");
         let tools = value
             .get("tools")
@@ -1743,7 +1806,9 @@ mod tests {
             model_config: None,
             request_timeout: None,
         };
-        let json = serde_json::to_string(&generate_content_request(&request)).expect("serialize");
+        let json =
+            serde_json::to_string(&generate_content_request(&request).expect("valid request"))
+                .expect("serialize");
         let value: serde_json::Value = serde_json::from_str(&json).expect("parse");
         assert!(
             value.get("tools").is_none(),
@@ -2060,7 +2125,7 @@ mod tests {
             model_config: None,
             request_timeout: None,
         };
-        let body = generate_content_request(&request);
+        let body = generate_content_request(&request).expect("valid request");
         let value: serde_json::Value =
             serde_json::to_value(&body).expect("request body serializes");
 
@@ -2201,20 +2266,35 @@ mod tests {
             let (mut stream, _) = listener.accept().expect("accept connection");
             let mut raw = Vec::new();
             let mut buf = [0u8; 1024];
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
             loop {
-                match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        raw.extend_from_slice(&buf[..n]);
-                        if raw.windows(4).any(|w| w == b"\r\n\r\n") {
-                            break;
-                        }
+                let n = stream.read(&mut buf).expect("read request");
+                assert!(n > 0, "incomplete fixture request");
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let len = String::from_utf8_lossy(&raw[..end])
+                        .lines()
+                        .find_map(|line| {
+                            let (key, value) = line.split_once(':')?;
+                            key.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .expect("known-length JSON body");
+                    if raw.len() >= end + 4 + len {
+                        break;
                     }
                 }
             }
+            let content_type = if response_body.starts_with("data:") {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
             let _ = tx.send(raw.clone());
             let response = format!(
-                "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
                 reason(status),
                 response_body.len()
             );
@@ -2285,8 +2365,10 @@ mod tests {
     /// `tools` key at all — no empty array may reach the wire.
     #[test]
     fn chat_requests_still_omit_the_tools_field() {
-        let json =
-            serde_json::to_string(&generate_content_request(&sample_request())).expect("serialize");
+        let json = serde_json::to_string(
+            &generate_content_request(&sample_request()).expect("valid request"),
+        )
+        .expect("serialize");
         let value: serde_json::Value = serde_json::from_str(&json).expect("parse");
         assert!(
             value.get("tools").is_none(),
@@ -2529,10 +2611,9 @@ mod tests {
             sent["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "MEDIUM"
         );
-        assert_eq!(
-            sent["generationConfig"]["thinkingConfig"]["includeThoughts"],
-            true
-        );
+        assert!(sent["generationConfig"]["thinkingConfig"]
+            .get("includeThoughts")
+            .is_none());
         assert_eq!(resp.content, "Hi there");
         assert_eq!(resp.tool_calls.len(), 1);
         assert_eq!(
