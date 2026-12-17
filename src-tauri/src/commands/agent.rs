@@ -117,12 +117,23 @@ impl AgentRunHost for TauriAgentHost {
 #[serde(rename_all = "snake_case")]
 struct WorkQueueUpdatedPayload {
     conversation_id: i64,
+    // Ephemeral notice for automatic admission only. A successful ordinary
+    // launch has committed the prompt before it returns the accepted run ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_started_run_id: Option<i64>,
 }
 
-fn emit_work_queue_updated(app: &AppHandle, conversation_id: i64) {
+fn emit_work_queue_updated(
+    app: &AppHandle,
+    conversation_id: i64,
+    auto_started_run_id: Option<i64>,
+) {
     if let Err(err) = app.emit(
         "work-queue-updated",
-        WorkQueueUpdatedPayload { conversation_id },
+        WorkQueueUpdatedPayload {
+            conversation_id,
+            auto_started_run_id,
+        },
     ) {
         log::warn!("work queue event emission failed: {err}");
     }
@@ -274,7 +285,7 @@ fn advance_work_queue_on_completion(
     let Ok(Some(item)) = work_queue::claim_next(db, conversation_id) else {
         return;
     };
-    match launch_run_from_shell(
+    let auto_started_run_id = match launch_run_from_shell(
         app,
         db,
         registry,
@@ -289,15 +300,17 @@ fn advance_work_queue_on_completion(
             prompt_references: None,
         },
     ) {
-        Ok(_) => {
+        Ok(run_id) => {
             let _ = work_queue::finish_claimed(db, item.id, true);
+            Some(run_id)
         }
         Err(err) => {
             log::warn!("work queue auto-advance failed to launch run: {err:?}");
             let _ = work_queue::revert_claim(db, item.id);
+            None
         }
-    }
-    emit_work_queue_updated(app, conversation_id);
+    };
+    emit_work_queue_updated(app, conversation_id, auto_started_run_id);
 }
 
 impl TauriAgentHost {
@@ -1236,7 +1249,7 @@ pub(crate) fn enqueue_work_item(
         effort.as_deref(),
     )
     .map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, conversation_id);
+    emit_work_queue_updated(&app, conversation_id, None);
     Ok(item)
 }
 
@@ -1259,7 +1272,7 @@ pub(crate) fn update_work_queue_item(
 ) -> Result<WorkQueueItem, CommandError> {
     let item =
         work_queue::update_content(db.inner(), item_id, &content).map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, item.conversation_id);
+    emit_work_queue_updated(&app, item.conversation_id, None);
     Ok(item)
 }
 
@@ -1273,7 +1286,7 @@ pub(crate) fn reorder_work_queue(
 ) -> Result<Vec<WorkQueueItem>, CommandError> {
     let items = work_queue::reorder(db.inner(), conversation_id, &ordered_ids)
         .map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, conversation_id);
+    emit_work_queue_updated(&app, conversation_id, None);
     Ok(items)
 }
 
@@ -1286,7 +1299,7 @@ pub(crate) fn cancel_work_queue_item(
 ) -> Result<(), CommandError> {
     let conversation_id =
         work_queue::cancel_item(db.inner(), item_id).map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, conversation_id);
+    emit_work_queue_updated(&app, conversation_id, None);
     Ok(())
 }
 
@@ -1324,12 +1337,12 @@ pub(crate) async fn run_next_work_item(
         ) {
             Ok(run_id) => {
                 let _ = work_queue::finish_claimed(&db_client, item.id, true);
-                emit_work_queue_updated(&handle, conversation_id);
+                emit_work_queue_updated(&handle, conversation_id, None);
                 Ok(Some(StartAgentRunResponse { run_id }))
             }
             Err(err) => {
                 let _ = work_queue::revert_claim(&db_client, item.id);
-                emit_work_queue_updated(&handle, conversation_id);
+                emit_work_queue_updated(&handle, conversation_id, None);
                 Err(err)
             }
         }
@@ -1422,6 +1435,26 @@ mod tests {
     use super::*;
     use crate::application::agent::service::AgentRunError as ServiceError;
     use crate::application::execution::RequestError;
+
+    #[test]
+    fn queue_update_only_serializes_an_automatic_acceptance_when_present() {
+        assert_eq!(
+            serde_json::to_value(WorkQueueUpdatedPayload {
+                conversation_id: 3,
+                auto_started_run_id: None,
+            })
+            .unwrap(),
+            serde_json::json!({"conversation_id": 3}),
+        );
+        assert_eq!(
+            serde_json::to_value(WorkQueueUpdatedPayload {
+                conversation_id: 3,
+                auto_started_run_id: Some(41),
+            })
+            .unwrap(),
+            serde_json::json!({"conversation_id": 3, "auto_started_run_id": 41}),
+        );
+    }
 
     fn safe_message(err: &CommandError) -> bool {
         const SECRET_SENTINELS: [&str; 4] = ["sk-", "secret", "credential", "api_key"];

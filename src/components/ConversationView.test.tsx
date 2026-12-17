@@ -91,6 +91,11 @@ const {
   })),
 }));
 
+vi.mock("@tauri-apps/api/event", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/event")>()),
+  listen: vi.fn(async () => () => {}),
+}));
+
 vi.mock("../lib/tauri", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/tauri")>()),
   agentSetMode: agentSetModeMock,
@@ -110,6 +115,7 @@ vi.mock("../lib/tauri", async (importOriginal) => ({
 // (ADD-01) seed exactly the rows it pins without touching the others.
 let conversationMessages: Message[] = [];
 let draftAttachments: Attachment[] = [];
+const reloadConversationMock = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../lib/useConversation", () => ({
   useConversation: () => {
     const [error, setError] = useState<CommandError | null>(null);
@@ -119,7 +125,7 @@ vi.mock("../lib/useConversation", () => ({
       loading: false,
       error,
       sending,
-      reload: vi.fn(async () => {}),
+      reload: reloadConversationMock,
       send: async (...args: Parameters<ConversationStore["send"]>) => {
         setError(null);
         setSending(true);
@@ -960,6 +966,81 @@ describe("agent admission and authoritative thread history", () => {
     } finally {
       await act(async () => { finishQueueRead([]); });
     }
+  });
+
+  async function captureThreadEvents() {
+    const events = await import("@tauri-apps/api/event");
+    const handlers = new Map<string, (payload: unknown) => void>();
+    vi.spyOn(events, "listen").mockImplementation(async (name, handler) => {
+      handlers.set(name, (payload) => handler({ event: name, id: 0, payload: payload as never }));
+      return () => {};
+    });
+    return handlers;
+  }
+
+  it("reconciles a promoted user turn after the prior Finished read has already completed", async () => {
+    const user: Message = {
+      id: 71, conversation_id: 1, role: "user", content: "Previous request",
+      provider_id: null, model_name: null, created_at: 990,
+    };
+    const stored: Message[] = [user];
+    const history = await routeStoredHistory(stored);
+    const { list, start } = await routePausedQueue();
+    const events = await captureThreadEvents();
+    const setDraft = vi.fn();
+    render(pane("Unrelated draft", setDraft));
+    const thread = screen.getByRole("log");
+    await within(thread).findByText("Previous request");
+    const queueEvent = events.get("work-queue-updated")!;
+    const finishedEvent = events.get("agent-run-event")!;
+
+    // Ordinary queue edits/cancellations don't announce an accepted run.
+    await act(async () => { queueEvent({ conversation_id: 1 }); });
+    expect(history).toHaveBeenCalledTimes(1);
+    stored.push({ ...user, id: 72, role: "assistant", content: "Previous answer", created_at: 998 });
+    await act(async () => {
+      finishedEvent({ type: "finished", run_id: 80, event: {
+        conversation_id: 1, status: "completed", final_content: "Previous answer", error: null,
+      } });
+    });
+    await within(thread).findByText("Previous answer");
+    expect(history).toHaveBeenCalledTimes(2);
+
+    stored.push({ ...user, id: 73, content: "Auto-promoted request", created_at: 1000 });
+    agentRuns = [{ ...agentRuns[0], run_id: 103, started_at: 1000, finished_at: null, status: "running" }];
+    list.mockResolvedValue([]);
+    await act(async () => {
+      queueEvent({ conversation_id: 1, auto_started_run_id: 103 });
+      queueEvent({ conversation_id: 1, auto_started_run_id: 103 });
+      queueEvent({ conversation_id: 2, auto_started_run_id: 104 });
+    });
+    const run = await within(thread).findByRole("region", { name: "Agent run 103" });
+    expect(thread.querySelectorAll('[data-message-id="73"]')).toHaveLength(1);
+    expect(thread.querySelector('[data-message-id="73"]')?.nextElementSibling).toBe(run);
+    expect(history).toHaveBeenCalledTimes(3);
+    expect(start).not.toHaveBeenCalled();
+    expect(startAgentRunMock).not.toHaveBeenCalled();
+    expect(setDraft).not.toHaveBeenCalled();
+  });
+
+  it("drops a late automatic promotion notification from the first A visit after A → B → A", async () => {
+    const history = await routeStoredHistory([]);
+    await routePausedQueue();
+    const events = await captureThreadEvents();
+    const { rerender } = render(pane("A draft"));
+    await waitFor(() => expect(history).toHaveBeenCalledWith(1));
+    const oldQueueEvent = events.get("work-queue-updated")!;
+    rerender(pane("B draft", undefined, 2));
+    rerender(pane("A draft"));
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(3));
+    const currentQueueEvent = events.get("work-queue-updated")!;
+    expect(currentQueueEvent).not.toBe(oldQueueEvent);
+    await act(async () => {
+      oldQueueEvent({ conversation_id: 1, auto_started_run_id: 105 });
+      currentQueueEvent({ conversation_id: 2, auto_started_run_id: 106 });
+    });
+    expect(history).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("log").querySelector("[data-message-id]")).toBeNull();
   });
 
   it.each([false, true])("ignores queue acceptance from an old conversation visit (return to A: %s)", async (returnToA) => {

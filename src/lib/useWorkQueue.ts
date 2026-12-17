@@ -36,9 +36,13 @@ export interface WorkQueueStore {
 
 interface WorkQueueUpdatedPayload {
   conversation_id: number;
+  auto_started_run_id?: number;
 }
 
-export function useWorkQueue(conversationId: number): WorkQueueStore {
+export function useWorkQueue(
+  conversationId: number,
+  onAutoStarted?: () => void
+): WorkQueueStore {
   const [items, setItems] = useState<WorkQueueItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,10 +76,14 @@ export function useWorkQueue(conversationId: number): WorkQueueStore {
 
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    listen<WorkQueueUpdatedPayload>("work-queue-updated", (event) => {
-      if (cancelled) return;
-      if (event.payload?.conversation_id === conversationId) {
-        void reload();
+    const seenAutomaticRuns = new Set<number>();
+    listen<WorkQueueUpdatedPayload>("work-queue-updated", ({ payload }) => {
+      if (cancelled || payload?.conversation_id !== conversationId) return;
+      void reload();
+      const runId = payload.auto_started_run_id;
+      if (runId !== undefined && !seenAutomaticRuns.has(runId)) {
+        seenAutomaticRuns.add(runId);
+        onAutoStarted?.();
       }
     })
       .then((dispose) => {
@@ -93,7 +101,7 @@ export function useWorkQueue(conversationId: number): WorkQueueStore {
       cancelled = true;
       unlisten?.();
     };
-  }, [conversationId, reload]);
+  }, [conversationId, onAutoStarted, reload]);
 
   const enqueue = useCallback(
     async (
