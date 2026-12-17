@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import {
+  isFallbackContextWindow,
   resolveContextWindow,
   resolveUsagePercent,
 } from "../lib/contextUsage";
@@ -71,7 +72,7 @@ export default function ContextRing({
   contextOpen = false,
 }: ContextRingProps) {
   const { t } = useStrings();
-  const [stats, setStats] = useState<ConversationContextStats | null>(null);
+
 
   const fetchStats = useCallback(async () => {
     const hasSelection = Boolean(selectedConnectionId && selectedModel);
@@ -83,14 +84,21 @@ export default function ContextRing({
       : conversationContextStats(conversationId);
   }, [conversationId, selectedConnectionId, selectedModel]);
 
+  // Keep usage during same-route run refreshes, never across route changes.
+  const [result, setResult] = useState<{
+    source: typeof fetchStats;
+    stats: ConversationContextStats;
+  } | null>(null);
+  const stats = result?.source === fetchStats ? result.stats : null;
+
   useEffect(() => {
     let cancelled = false;
     fetchStats()
       .then((next) => {
-        if (!cancelled) setStats(next);
+        if (!cancelled) setResult({ source: fetchStats, stats: next });
       })
       .catch(() => {
-        if (!cancelled) setStats(null);
+        if (!cancelled) setResult(null);
       });
     return () => {
       cancelled = true;
@@ -124,8 +132,13 @@ export default function ContextRing({
         ? t("conv.contextAriaUnknown")
         : t("conv.contextAriaNa");
 
+  const fallback = known && (
+    stats.context_window_provenance === "fallback_hint" || isFallbackContextWindow(stats)
+  );
+  const reading = fallback ? t("conv.modelFallbackLimit", { value: tooltipLabel }) : tooltipLabel;
+
   return (
-    <Tooltip label={tooltipLabel} side="top" align="end">
+    <Tooltip label={reading} side="top" align="end">
       <Button
         type="button"
         variant="ghost"
@@ -134,6 +147,7 @@ export default function ContextRing({
           "nex-composer-context-trigger" + (contextOpen ? " is-active" : "")
         }
         aria-label={label}
+        aria-description={fallback ? reading : undefined}
         aria-pressed={contextOpen || undefined}
         data-context={known ? "value" : windowUnknown ? "unknown" : "na"}
         onClick={onToggleContext}

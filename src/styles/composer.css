@@ -1210,8 +1210,8 @@
 }
 
 /* `type="search"` is the right semantics, but the UA's own clear button is
-   a light platform glyph on the dark popover. The field is filtered by
-   typing and Escape closes the popover, so the control is not needed. */
+   a light platform glyph on the dark popover. Zero-match recovery has
+   an explicit localized control instead. */
 .nex-composer-model-search input::-webkit-search-cancel-button {
   -webkit-appearance: none;
   appearance: none;
@@ -1304,6 +1304,16 @@
   padding: 8px;
   font-size: var(--type-size-label-medium);
   color: var(--muted-foreground);
+}
+
+.nex-composer-model-no-match {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.nex-composer-model-no-match > button {
+  margin-inline: var(--space-xs);
 }
 
 .nex-composer-model-footer {
@@ -2615,4 +2625,39 @@
 
 .nex-prompt-toggle input {
   accent-color: var(--foreground);
+}
+
+.nex-composer-model-option-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-xxs) var(--space-xs);
+  flex: 1;
+  min-width: 0;
+}
+
+.nex-composer-model-option-id {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+  font-size: var(--type-size-label-small);
+}
+
+[role="group"] > .nex-composer-model-option .nex-composer-model-option-name,
+.nex-composer-model-empty,
+.nex-composer-model-group-header {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.nex-composer-model-option[aria-disabled="true"] {
+  cursor: default;
+}
+
+.nex-composer-model-option-body > .nex-composer-model-option-meta {
+  max-inline-size: 15ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: end;
 }

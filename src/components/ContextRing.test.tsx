@@ -8,7 +8,7 @@
 //! not zero. The ring shows a solid boundary track and reads `n/a`; it never
 //! estimates tokens, cache hit rate or quota.
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConversationContextStats } from "../lib/tauri";
@@ -256,4 +256,29 @@ describe("formatCompactTokens & formatUsagePercent", () => {
     expect(formatUsagePercent(6)).toBe("6");
     expect(formatUsagePercent(50.4)).toBe("50");
   });
+});
+
+it("never paints a previous route's percentage during a same-slug change or late reply", async () => {
+  let finishLate!: (value: ConversationContextStats) => void;
+  mockStats.mockResolvedValueOnce(stats())
+    .mockReturnValueOnce(new Promise(resolve => { finishLate = resolve; }))
+    .mockResolvedValueOnce(stats({
+      context_window: 4000, context_window_provenance: "fallback_hint",
+      total_tokens: 1000, usage_percent: 25,
+    }));
+  const view = renderRing({ selectedConnectionId: "direct", selectedModel: "shared" });
+  await screen.findByRole("button", { name: "Context window: 6% used" });
+  const switchTo = (connection: string) => view.rerender(
+    <LocaleProvider>
+      <ContextRing conversationId={7} revision="0" selectedConnectionId={connection} selectedModel="shared" />
+    </LocaleProvider>
+  );
+  switchTo("host");
+  expect(screen.getByRole("button")).toHaveAttribute("data-context", "na");
+  expect(mockStats).toHaveBeenLastCalledWith(7, { connectionId: "host", modelId: "shared" });
+  switchTo("direct");
+  const current = await screen.findByRole("button", { name: "Context window: 25% used" });
+  expect(current).toHaveAccessibleDescription("Context · 1K / 4K (25%) (fallback)");
+  await act(async () => { finishLate(stats()); });
+  expect(current).toHaveAccessibleName("Context window: 25% used");
 });
