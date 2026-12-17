@@ -857,6 +857,23 @@ mod tests {
 
     const TREE_FIXTURE_PREFIX: &str = "nexora-timeout-fixture-";
     const TREE_FIXTURE_READY_LIMIT: Duration = Duration::from_secs(10);
+    const TREE_FIXTURE_WATCHDOG: Duration = Duration::from_mins(1);
+    const TREE_FIXTURE_PROOF_LIMIT: Duration = Duration::from_secs(45);
+
+    fn tree_fixture_proof_is_timely(elapsed: Duration) -> bool {
+        elapsed < TREE_FIXTURE_PROOF_LIMIT
+    }
+
+    #[test]
+    fn tree_fixture_slow_completion_cannot_impersonate_tree_termination() {
+        // Even if a broken kill is followed by the watchdog ending the child,
+        // the resulting shell return, absent PID and closed witness cannot pass.
+        assert!(tree_fixture_proof_is_timely(
+            TREE_FIXTURE_PROOF_LIMIT - Duration::from_millis(1)
+        ));
+        assert!(!tree_fixture_proof_is_timely(TREE_FIXTURE_PROOF_LIMIT));
+        assert!(!tree_fixture_proof_is_timely(TREE_FIXTURE_WATCHDOG));
+    }
 
     struct TreeFixtureWorkspace(std::path::PathBuf);
 
@@ -899,7 +916,7 @@ mod tests {
         let mut witness =
             TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect fixture witness");
         witness
-            .set_read_timeout(Some(Duration::from_mins(1)))
+            .set_read_timeout(Some(TREE_FIXTURE_WATCHDOG))
             .expect("bound fixture child lifetime");
         witness
             .write_all(&std::process::id().to_le_bytes())
@@ -1047,6 +1064,9 @@ mod tests {
         };
         let mut setup = None;
         let mut updates = Vec::new();
+        // Start before the shell is spawned. This clock includes readiness,
+        // timeout, blocking shell wait, and both descendant death checks.
+        let proof_start = Instant::now();
         let result = ToolRegistry::execute_command_at_boundary(
             &args,
             &workspace.0,
@@ -1103,5 +1123,11 @@ mod tests {
                 panic!("the terminated descendant must close its process-owned witness: {other:?}")
             }
         }
+        let elapsed = proof_start.elapsed();
+        assert!(
+            tree_fixture_proof_is_timely(elapsed),
+            "descendant PID {pid} death proof took {elapsed:?}; expected it strictly before \
+             {TREE_FIXTURE_PROOF_LIMIT:?} to rule out the {TREE_FIXTURE_WATCHDOG:?} cleanup watchdog"
+        );
     }
 }
