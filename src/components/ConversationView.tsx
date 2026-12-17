@@ -236,7 +236,7 @@ export default function ConversationView({
     applyPlanDecision,
     killSubagent,
   } = useAgentRun(conversationId);
-  const reconcileAutoStartedTurn = useCallback(() => {
+  const reconcileQueueHistory = useCallback(() => {
     void reloadChat({ silent: true });
   }, [reloadChat]);
   const {
@@ -246,7 +246,7 @@ export default function ConversationView({
     moveItem: moveQueueItem,
     cancelItem: cancelQueueItem,
     runNext: runNextQueueItem,
-  } = useWorkQueue(conversationId, reconcileAutoStartedTurn);
+  } = useWorkQueue(conversationId, reconcileQueueHistory);
   // R4-02: the pane opens in Agent mode. Chat is still one click away on
   // the composer's pills, and the choice is pane state for the session.
   const [agentMode, setAgentMode] = useState<boolean>(true);

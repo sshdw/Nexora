@@ -3,7 +3,7 @@
 //! Subscribes to `work-queue-updated` events for `conversationId`, loads initial
 //! queued items from SQLite, and exposes reorder/edit/cancel/run-next controls.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import {
@@ -41,7 +41,7 @@ interface WorkQueueUpdatedPayload {
 
 export function useWorkQueue(
   conversationId: number,
-  onAutoStarted?: () => void
+  reconcileHistory?: () => void
 ): WorkQueueStore {
   const [items, setItems] = useState<WorkQueueItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -49,6 +49,10 @@ export function useWorkQueue(
   const requestRef = useRef(0);
   const convRef = useRef(conversationId);
   convRef.current = conversationId;
+  const reconcileHistoryRef = useRef(reconcileHistory);
+  useLayoutEffect(() => {
+    reconcileHistoryRef.current = reconcileHistory;
+  }, [reconcileHistory]);
 
   const reload = useCallback(async () => {
     const req = ++requestRef.current;
@@ -76,22 +80,27 @@ export function useWorkQueue(
 
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    const isCurrent = () => !cancelled && convRef.current === conversationId;
     const seenAutomaticRuns = new Set<number>();
     listen<WorkQueueUpdatedPayload>("work-queue-updated", ({ payload }) => {
-      if (cancelled || payload?.conversation_id !== conversationId) return;
+      if (!isCurrent() || payload?.conversation_id !== conversationId) return;
       void reload();
       const runId = payload.auto_started_run_id;
       if (runId !== undefined && !seenAutomaticRuns.has(runId)) {
         seenAutomaticRuns.add(runId);
-        onAutoStarted?.();
+        reconcileHistoryRef.current?.();
       }
     })
       .then((dispose) => {
-        if (cancelled) {
+        if (!isCurrent()) {
           dispose();
           return;
         }
         unlisten = dispose;
+        // A promotion can commit after the initial history snapshot but
+        // before the listener is installed. Catch up from persisted data
+        // once, unless an already-delivered promotion did that read.
+        if (seenAutomaticRuns.size === 0) reconcileHistoryRef.current?.();
       })
       .catch(() => {
         /* Test environments without event mock still refresh via mutations. */
@@ -101,7 +110,7 @@ export function useWorkQueue(
       cancelled = true;
       unlisten?.();
     };
-  }, [conversationId, onAutoStarted, reload]);
+  }, [conversationId, reload]);
 
   const enqueue = useCallback(
     async (
