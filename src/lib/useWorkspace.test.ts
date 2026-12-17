@@ -46,3 +46,17 @@ it("leaves a failed registry unknown and can retry to a known unconfigured fallb
   await act(async () => result.current.reload());
   expect(result.current).toMatchObject({ root: "/app-data/fallback", configured: false, error: null });
 });
+
+it("omits only a positively identified implicit root from Projects, never from execution or the picker", async () => {
+  const active = "/internal/agent_workspace";
+  const sibling = "/user/agent_workspace";
+  recents.mockResolvedValue([]);
+  registry
+    .mockResolvedValueOnce({ active, configured: false, active_is_implicit: true, roots: [active, sibling] })
+    .mockResolvedValueOnce({ active, configured: false, active_is_implicit: false, roots: [active, sibling] });
+  const { result } = renderHook(useWorkspace);
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current).toMatchObject({ root: active, roots: [active, sibling], projectRoots: [sibling] });
+  await act(async () => result.current.reload());
+  expect(result.current.projectRoots).toEqual([active, sibling]);
+});

@@ -53,6 +53,8 @@ export interface RootsList {
   active: string;
   /** The active root is valid and explicit, not the fallback directory. */
   configured: boolean;
+  /** The active entry was injected for execution and has no explicit registration. */
+  active_is_implicit: boolean;
   roots: string[];
 }
 

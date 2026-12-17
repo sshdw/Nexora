@@ -102,6 +102,8 @@ export interface SessionsPanelProps {
   activeId: number | null;
   /** Registered workspace roots (`roots_list`). */
   workspaceRoots?: readonly string[];
+  projectsLoading?: boolean;
+  onRetryProjects?: () => void;
   /** Currently active global workspace root (`get_workspace_root`). */
   activeWorkspaceRoot?: string | null;
   /** Live execution / approval statuses keyed by conversation id. */
@@ -139,6 +141,8 @@ export default function SessionsPanel({
   loading,
   activeId,
   workspaceRoots = [],
+  projectsLoading = false,
+  onRetryProjects,
   activeWorkspaceRoot = null,
   liveStatuses,
   busy = false,
@@ -168,30 +172,41 @@ export default function SessionsPanel({
   const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
   const rowRefs = useRef(new Map<number, HTMLButtonElement>());
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const menuTrigger = useRef<HTMLButtonElement | null>(null);
+  const projectHeads = useRef(new Map<string, HTMLButtonElement>());
+  const addAction = useRef<HTMLSpanElement | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{
+    path: string | null;
+    origin: Element | null;
+  } | null>(null);
   const skipBlur = useRef(false);
+
+  // Registration updates arrive asynchronously. Honor the user's new focus
+  // if they navigated elsewhere while the picker or backend was open.
+  useEffect(() => {
+    if (!focusRequest || busy) return;
+    const focused = document.activeElement;
+    if (focused === document.body || focused === focusRequest.origin) {
+      const row = focusRequest.path ? projectHeads.current.get(focusRequest.path) : undefined;
+      (row ?? addAction.current?.querySelector("button"))?.focus();
+    }
+    setFocusRequest(null);
+  }, [focusRequest, busy]);
 
   const trimmedQuery = query.trim();
   const isFiltering = trimmedQuery !== "";
 
   useEffect(() => {
     if (openMenuPath === null) return;
+    menuContainerRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && menuContainerRef.current?.contains(target)) return;
       setOpenMenuPath(null);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpenMenuPath(null);
-      }
-    };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, [openMenuPath]);
 
@@ -497,9 +512,7 @@ export default function SessionsPanel({
     const hasMenuActions =
       (onSelectProject !== undefined && !group.isActive) ||
       (onRemoveProject !== undefined && group.registered);
-    const actionCount =
-      (onNewInProject !== undefined ? 1 : 0) + (hasMenuActions ? 1 : 0);
-    const hasHeaderActions = actionCount > 0;
+    const hasHeaderActions = onNewInProject !== undefined || hasMenuActions;
 
     return (
       <div
@@ -509,16 +522,30 @@ export default function SessionsPanel({
       >
         <div
           ref={isMenuOpen ? menuContainerRef : undefined}
-          className={
-            "nex-project-head-wrap" +
-            (isMenuOpen ? " is-menu-open" : "") +
-            (actionCount > 0 ? ` has-actions-${actionCount}` : "")
-          }
+          onKeyDown={(event) => {
+            if (isMenuOpen && event.key === "Escape") {
+              // The menu dismisses first, before the narrow sidebar's Escape handler.
+              event.preventDefault();
+              event.stopPropagation();
+              setOpenMenuPath(null);
+              menuTrigger.current?.focus();
+            }
+          }}
+          onBlur={(event) => {
+            if (isMenuOpen && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+              setOpenMenuPath(null);
+            }
+          }}
+          className={"nex-project-head-wrap" + (isMenuOpen ? " is-menu-open" : "")}
         >
           <Tooltip portal side="top" label={group.path}>
             <button
               type="button"
               className="nex-project-head"
+              ref={(node) => {
+                if (node) projectHeads.current.set(group.path, node);
+                else projectHeads.current.delete(group.path);
+              }}
               aria-expanded={isExpanded}
               onClick={() => toggleProjectCollapsed(group.path)}
             >
@@ -562,11 +589,10 @@ export default function SessionsPanel({
                   aria-haspopup="menu"
                   aria-expanded={isMenuOpen}
                   disabled={busy}
-                  onClick={() =>
-                    setOpenMenuPath((prev) =>
-                      prev === group.path ? null : group.path
-                    )
-                  }
+                  onClick={(event) => {
+                    menuTrigger.current = event.currentTarget;
+                    setOpenMenuPath((prev) => prev === group.path ? null : group.path);
+                  }}
                 >
                   <MoreHorizontalIcon />
                 </IconButton>
@@ -584,9 +610,11 @@ export default function SessionsPanel({
                   type="button"
                   role="menuitem"
                   className="nex-project-menu-item"
-                  onClick={() => {
+                  onClick={async () => {
+                    const origin = document.activeElement;
                     setOpenMenuPath(null);
-                    void onSelectProject(group.path);
+                    await onSelectProject(group.path);
+                    setFocusRequest({ path: group.path, origin });
                   }}
                 >
                   {t("dock.projectSetActive")}
@@ -597,9 +625,12 @@ export default function SessionsPanel({
                   type="button"
                   role="menuitem"
                   className="nex-project-menu-item is-danger"
-                  onClick={() => {
+                  onClick={async () => {
+                    const origin = document.activeElement;
                     setOpenMenuPath(null);
-                    void onRemoveProject(group.path);
+                    const result = await onRemoveProject(group.path);
+                    const next = projectGroups.find(({ path }) => path !== group.path);
+                    setFocusRequest({ path: result === null ? group.path : next?.path ?? null, origin });
                   }}
                 >
                   {t("dock.projectRemove")}
@@ -675,7 +706,7 @@ export default function SessionsPanel({
                   {t("dock.projectsGroup")}
                 </p>
                 {onAddProject && (
-                  <span className="nex-projects-section-action">
+                  <span className="nex-projects-section-action" ref={addAction}>
                     <IconButton
                       size="sm"
                       className="size-[24px]"
@@ -684,13 +715,31 @@ export default function SessionsPanel({
                       tooltipAlign="end"
                       label={t("dock.addProject")}
                       disabled={busy}
-                      onClick={() => void onAddProject()}
+                      onClick={async (event) => {
+                        const origin = event.currentTarget;
+                        const roots = await onAddProject();
+                        if (Array.isArray(roots) && typeof roots[0] === "string") {
+                          setFocusRequest({ path: roots[0], origin });
+                        }
+                      }}
                     >
                       <PlusIcon />
                     </IconButton>
                   </span>
                 )}
               </div>
+              {projectsLoading ? (
+                <p className="nex-dock-panel-note" role="status">{t("common.loading")}</p>
+              ) : onRetryProjects ? (
+                <div className="nex-dock-panel-note" role="status">
+                  {t("common.workspaceUnreachable")}{" "}
+                  <button type="button" className="nex-project-show-more" onClick={onRetryProjects}>
+                    {t("common.retry")}
+                  </button>
+                </div>
+              ) : projectGroups.length === 0 && !isFiltering ? (
+                <p className="nex-dock-panel-note">{t("dock.projectsEmpty")}</p>
+              ) : null}
               {projectGroups.length > 0 && (
                 <div className="nex-projects-list">
                   {projectGroups.map(renderProjectGroup)}
@@ -708,7 +757,7 @@ export default function SessionsPanel({
             </>
           )}
 
-          {!hasAnyContent && (
+          {!hasAnyContent && !projectsLoading && !onRetryProjects && (
             <p className="nex-dock-panel-note">
               {conversations.length === 0
                 ? t("dock.sessionsEmpty")

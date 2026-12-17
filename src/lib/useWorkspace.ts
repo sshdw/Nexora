@@ -65,10 +65,11 @@ function toCommandError(error: unknown): CommandError {
   };
 }
 
-export function useWorkspace(): WorkspaceStore {
+export function useWorkspace(): WorkspaceStore & { projectRoots: string[] } {
   const [root, setRoot] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
+  const [implicitRoot, setImplicitRoot] = useState<string | null>(null);
   const [roots, setRoots] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
@@ -85,11 +86,13 @@ export function useWorkspace(): WorkspaceStore {
       setRoot(registry.active);
       setConfigured(registry.configured === true);
       if (recents !== null) setRecent(recents);
+      setImplicitRoot(registry.active_is_implicit === true ? registry.active : null);
       setRoots(registry.roots);
       return registry.roots;
     } catch (error) {
       setRoot(null);
       setConfigured(false);
+      setImplicitRoot(null);
       setRoots([]);
       throw error;
     }
@@ -178,6 +181,13 @@ export function useWorkspace(): WorkspaceStore {
     void reload();
   }, [reload]);
 
+  // Only Projects omits the injected execution root. Keep the picker and
+  // execution state unchanged, including registered roots with the same name.
+  const projectRoots = useMemo(
+    () => implicitRoot === null ? roots : roots.filter((path) => path !== implicitRoot),
+    [implicitRoot, roots]
+  );
+
   // Memoized store identity (NEX-FE-002 audit): App threads `workspace`
   // through the palette-registry memo, so a fresh literal every render
   // rebuilt the ~35-item registry on every keystroke render.
@@ -187,6 +197,7 @@ export function useWorkspace(): WorkspaceStore {
       configured,
       recent,
       roots,
+      projectRoots,
       loading,
       saving,
       error,
@@ -202,6 +213,7 @@ export function useWorkspace(): WorkspaceStore {
       configured,
       recent,
       roots,
+      projectRoots,
       loading,
       saving,
       error,

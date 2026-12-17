@@ -128,6 +128,7 @@ export const ru: Record<StringKey, string> = {
   "dock.clearFilter": "Очистить фильтр",
   "dock.projectsGroup": "Проекты",
   "dock.conversationsGroup": "Разговоры",
+  "dock.projectsEmpty": "Пока нет проектов",
   "dock.addProject": "Добавить проект",
   "dock.projectNewChat": "Новый разговор в «{name}»",
   "dock.projectMenu": "Действия для «{name}»",

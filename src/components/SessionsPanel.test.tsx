@@ -959,6 +959,70 @@ describe("sessions panel — Stage 14 PR 3 Projects grouping (#35)", () => {
     expect(onRemoveProject).toHaveBeenCalledWith("D:\\projects\\nx");
   });
 
+  it("retains unassigned history while Projects loads, retries, or has no registrations", () => {
+    const retry = vi.fn();
+    const props = {
+      conversations: [conversation({ workspace_root: null })], loading: false, activeId: null,
+      onOpen: vi.fn(), onExport: vi.fn(), onRename: vi.fn(), onArchive: vi.fn(), onRestore: vi.fn(),
+      onDelete: vi.fn(), onAddProject: vi.fn(), workspaceRoots: [],
+    };
+    const state = (extra: Partial<SessionsPanelProps>) => (
+      <LocaleProvider><SessionsPanel {...props} {...extra} /></LocaleProvider>
+    );
+    const view = render(state({ projectsLoading: true }));
+    expect(screen.getByRole("status")).toHaveTextContent(/loading/i);
+    expect(screen.queryByText("No projects added")).toBeNull();
+    view.rerender(state({ onRetryProjects: retry }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: /Alpha thread/ })).toBeInTheDocument();
+    view.rerender(state({}));
+    expect(screen.getByText("No projects added")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add project" })).toBeInTheDocument();
+    expect(view.container.querySelector("[data-project-path]")).toBeNull();
+  });
+
+  it("rehomes focus after adding or removing a project", async () => {
+    const path = "/user/agent_workspace";
+    const props = {
+      conversations: [], loading: false, activeId: null, onOpen: vi.fn(), onExport: vi.fn(),
+      onRename: vi.fn(), onArchive: vi.fn(), onRestore: vi.fn(), onDelete: vi.fn(),
+      onAddProject: vi.fn(async () => [path]), onRemoveProject: vi.fn(async () => []),
+    };
+    const state = (roots: string[]) => (
+      <LocaleProvider><SessionsPanel {...props} workspaceRoots={roots} /></LocaleProvider>
+    );
+    const view = render(state([]));
+    const add = screen.getByRole("button", { name: "Add project" });
+    add.focus();
+    fireEvent.click(add);
+    view.rerender(state([path]));
+    await waitFor(() => expect(view.container.querySelector(".nex-project-head")).toHaveFocus());
+    fireEvent.click(screen.getByRole("button", { name: "Actions for agent_workspace" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove project" }));
+    view.rerender(state([]));
+    await waitFor(() => expect(add).toHaveFocus());
+  });
+
+  it("restores focus to the invoking project action on Escape", () => {
+    renderPanel({ conversations: [], workspaceRoots: ["/work/long-project-name"], onRemoveProject: vi.fn() });
+    const trigger = screen.getByRole("button", { name: "Actions for long-project-name" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const item = screen.getByRole("menuitem", { name: "Remove project" });
+    expect(item).toHaveFocus();
+    const outerKeyDown = vi.fn();
+    window.addEventListener("keydown", outerKeyDown);
+    try {
+      fireEvent.keyDown(item, { key: "Escape" });
+    } finally {
+      window.removeEventListener("keydown", outerKeyDown);
+    }
+    expect(outerKeyDown).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
   it("aligns the Projects + button flush with the right sidebar gutter and reveals project count only on hover/focus", () => {
     const sheet = readRepoFile("src/styles/dockPanels.css");
 
@@ -982,15 +1046,15 @@ describe("sessions panel — Stage 14 PR 3 Projects grouping (#35)", () => {
       /transition:\s*opacity\s+var\(--motion-duration-hover\)/
     );
 
-    // Revealed on focus-visible, focus-within, and hover without colliding with actions.
-    expect(sheet).toMatch(
-      /\.nex-project-head:focus-visible\s+\.nex-project-count,[\s\S]*?opacity:\s*1/
-    );
-    expect(sheet).toMatch(
-      /\.nex-project-head-wrap:hover\s+\.nex-project-count\s*\{[\s\S]*?opacity:\s*1/
-    );
-    expect(sheet).toMatch(
-      /\.nex-project-head-wrap\.has-actions-2:hover\s+\.nex-project-head\s*\{[\s\S]*?padding-inline-end:\s*62px/
-    );
+    // One intrinsic seat per action, never a hover-time change in row padding.
+    expect(sheet).toMatch(/\.nex-project-head-wrap\s*\{[^}]*display:\s*grid/);
+    expect(sheet).toMatch(/\.nex-project-head-wrap\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto/);
+    expect(sheet).not.toMatch(/\.nex-project-head-wrap[^{]*:(?:hover|focus-within)[^{]*\.nex-project-head\s*\{[^}]*padding/);
+    const actions = sheet.match(/\.nex-project-actions\s*\{([^}]*)\}/)?.[1];
+    expect(actions).toBeDefined();
+    expect(actions).not.toMatch(/background|position:\s*absolute/);
+    expect(sheet).not.toContain(".nex-project-head-wrap:hover .nex-project-head");
+    expect(sheet).toContain(":has(:focus-visible)");
+
   });
 });

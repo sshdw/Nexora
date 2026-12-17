@@ -496,6 +496,9 @@ pub(crate) struct RootsList {
     pub active: String,
     /// True only when an explicitly chosen root still passes validation.
     pub configured: bool,
+    /// True only for an unconfigured active projection with no matching
+    /// registry entry. An explicitly registered default directory is not implicit.
+    pub active_is_implicit: bool,
     /// Every registered root, active first, de-duplicated.
     pub roots: Vec<String>,
 }
@@ -512,8 +515,10 @@ pub(crate) fn list_roots(db: &Database, default_root: &Path) -> RootsList {
         .unwrap_or(default_root)
         .to_string_lossy()
         .into_owned();
+    let registered = stored_registry(db);
+    let active_is_implicit = configured_root.is_none() && !registered.contains(&active_text);
     let mut roots = vec![active_text.clone()];
-    for item in stored_registry(db) {
+    for item in registered {
         if item != active_text && !roots.contains(&item) {
             roots.push(item);
         }
@@ -521,6 +526,7 @@ pub(crate) fn list_roots(db: &Database, default_root: &Path) -> RootsList {
     RootsList {
         active: active_text,
         configured: configured_root.is_some(),
+        active_is_implicit,
         roots,
     }
 }
@@ -1355,6 +1361,30 @@ mod tests {
             "invalid workspace root: path must not be empty"
         );
         let _ = std::fs::remove_dir_all(&fallback);
+    }
+
+    #[test]
+    fn implicit_root_not_project_explicit_same_path_stays_visible() {
+        let db = crate::infrastructure::database::in_memory_database();
+        let fallback = strip_verbatim(temp_dir());
+        let other = temp_dir();
+        let fallback_path = fallback.to_str().unwrap();
+        let other_path = other.to_str().unwrap();
+
+        let fresh = list_roots(&db, &fallback);
+        assert!(fresh.active_is_implicit);
+        assert_eq!(fresh.active, fallback_path);
+        assert_eq!(fresh.roots, vec![fallback_path]);
+        register_root(&db, fallback_path).unwrap();
+        assert!(!list_roots(&db, &fallback).active_is_implicit);
+        register_root(&db, other_path).unwrap();
+        let restored = unregister_root(&db, other_path, &fallback).unwrap();
+        assert!(!restored.configured);
+        assert!(!restored.active_is_implicit);
+        assert_eq!(restored.roots, vec![fallback_path]);
+        assert_eq!(resolve_workspace_root(&db, &fallback), fallback);
+        std::fs::remove_dir_all(other).unwrap();
+        std::fs::remove_dir_all(fallback).unwrap();
     }
 
     #[test]

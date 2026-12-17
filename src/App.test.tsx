@@ -321,6 +321,7 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
           return {
             active: "D:\\projects\\nx",
             configured: state.workspaceConfigured,
+            active_is_implicit: !state.workspaceConfigured,
             roots: ["D:\\projects\\nx"],
           };
         case "get_active_agent_run":

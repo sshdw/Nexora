@@ -1567,7 +1567,9 @@ function AppShell() {
                   conversations={conversations}
                   loading={loading}
                   activeId={tabs.activeId}
-                  workspaceRoots={workspace.roots}
+                  workspaceRoots={workspace.projectRoots}
+                  projectsLoading={workspace.loading}
+                  onRetryProjects={workspace.error && !workspace.root ? workspace.reload : undefined}
                   activeWorkspaceRoot={workspace.root}
                   liveStatuses={liveStatuses}
                   busy={working || workspace.saving}
