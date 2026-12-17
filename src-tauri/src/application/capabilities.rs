@@ -1084,7 +1084,7 @@ mod tests {
         assert_eq!(builtin.provenance, CapabilityProvenance::BuiltInCatalog);
         assert_eq!(builtin.max_output_tokens, Some(65_536));
         assert!(builtin.supported_efforts.is_empty());
-        assert!(!builtin.supports_thinking);
+        assert!(builtin.supports_thinking);
 
         let builtin_thinking = resolve_model_capabilities(&db, "openai", model_id);
         assert_eq!(
@@ -1334,7 +1334,7 @@ mod tests {
             "deepseek-flash",
             128_000,
             8_192,
-            false,
+            true,
             false,
             true,
         ),
@@ -1445,9 +1445,20 @@ mod tests {
             assert_eq!(resolved.supports_thinking, thinking, "{conn}/{model}");
             assert_eq!(resolved.supports_attachments, attachments, "{conn}/{model}");
             assert_eq!(resolved.supports_tools, tools, "{conn}/{model}");
+            let expected_efforts: &[&str] = match (conn, model) {
+                ("deepseek", "deepseek-v4-pro")
+                | ("qwen", "qwq-plus")
+                | ("zai", "glm-4.5")
+                | ("minimax", "MiniMax-M1")
+                | ("moonshot", "kimi-thinking-preview")
+                | ("groq", "openai/gpt-oss-120b")
+                | ("xai", "grok-4.7")
+                | ("mistral", "magistral-medium-latest") => &["low", "medium", "high"],
+                ("xai", "grok-3-mini") => &["low", "high"],
+                _ => &[],
+            };
             assert_eq!(
-                resolved.supported_efforts.is_empty(),
-                !thinking,
+                resolved.supported_efforts, expected_efforts,
                 "{conn}/{model} efforts"
             );
         }

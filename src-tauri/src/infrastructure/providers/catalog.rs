@@ -95,7 +95,7 @@ pub(crate) mod gemini {
         "gemini-2.5-flash",
         // Flagship reasoning/coding model.
         "gemini-2.5-pro",
-        // Lightweight non-thinking tier.
+        // Lightweight tier; optional thinking is off by default.
         "gemini-2.5-flash-lite",
         // Rolling lite alias.
         "gemini-flash-lite-latest",
@@ -135,7 +135,7 @@ pub(crate) mod gemini {
             context_window: 1_048_576,
             max_output_tokens: 65_536,
             supported_efforts: &[],
-            supports_thinking: false,
+            supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
         },
@@ -412,7 +412,7 @@ pub(crate) mod openai {
             context_window: 128_000,
             max_output_tokens: 8_192,
             supported_efforts: &[],
-            supports_thinking: false,
+            supports_thinking: true,
             supports_attachments: false,
             supports_tools: true,
         },
@@ -984,5 +984,45 @@ pub(crate) mod local {
     #[must_use]
     pub(crate) fn is_local_provider(name: &str) -> bool {
         find_local_provider(name).is_some_and(|descriptor| descriptor.is_local)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gemini, openai};
+
+    #[test]
+    fn catalog_delta_preserves_saved_identity_and_dynamic_policies() {
+        // These lists are also used to choose a default on new connections.
+        assert_eq!(
+            openai::DEEPSEEK_MODELS,
+            &["deepseek-flash", "deepseek-v4-pro"]
+        );
+        assert_eq!(
+            gemini::SUPPORTED_MODELS,
+            &[
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-2.5-flash-lite",
+                "gemini-flash-lite-latest",
+                "gemini-pro-latest",
+            ]
+        );
+
+        for (connection, model, context, output) in [
+            ("deepseek", "deepseek-flash", 128_000, 8_192),
+            ("gemini", "gemini-2.5-flash-lite", 1_048_576, 65_536),
+        ] {
+            let spec = openai::find_builtin_model_spec(connection, model).unwrap();
+            assert!(spec.supports_thinking);
+            assert!(spec.supported_efforts.is_empty());
+            assert_eq!(
+                (spec.context_window, spec.max_output_tokens),
+                (context, output)
+            );
+            for other in ["openai_compat", "ollama", "chatgpt_subscription"] {
+                assert!(openai::find_builtin_model_spec(other, model).is_none());
+            }
+        }
     }
 }
