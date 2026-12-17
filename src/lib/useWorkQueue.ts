@@ -31,7 +31,7 @@ export interface WorkQueueStore {
   updateItem: (itemId: number, content: string) => Promise<WorkQueueItem>;
   moveItem: (itemId: number, direction: "up" | "down") => Promise<void>;
   cancelItem: (itemId: number) => Promise<void>;
-  runNext: () => Promise<number | null>;
+  runNext: (onAccepted?: () => Promise<void>) => Promise<number | null>;
 }
 
 interface WorkQueueUpdatedPayload {
@@ -153,11 +153,15 @@ export function useWorkQueue(conversationId: number): WorkQueueStore {
     []
   );
 
-  const runNext = useCallback(async (): Promise<number | null> => {
-    const res = await runNextWorkItem(conversationId);
-    await reload();
-    return res?.run_id ?? null;
-  }, [conversationId, reload]);
+  const runNext = useCallback(
+    async (onAccepted?: () => Promise<void>): Promise<number | null> => {
+      const res = await runNextWorkItem(conversationId);
+      // Queue reconciliation must not delay rendering the accepted turn.
+      await Promise.all([reload(), res ? onAccepted?.() : undefined]);
+      return res?.run_id ?? null;
+    },
+    [conversationId, reload]
+  );
 
   return {
     items,

@@ -1084,12 +1084,14 @@ export default function ConversationView({
   const handleRunNextQueued = useCallback(async () => {
     setAgentError(null);
     try {
-      await runNextQueueItem();
-      await reloadAgent();
+      await runNextQueueItem(async () => {
+        // The promoted item is now a persisted user turn, not a draft.
+        await Promise.allSettled([reloadChat({ silent: true }), reloadAgent()]);
+      });
     } catch (e) {
       setAgentError(formatIpcError(e));
     }
-  }, [runNextQueueItem, reloadAgent]);
+  }, [runNextQueueItem, reloadAgent, reloadChat]);
 
   // Chronological thread: messages and agent runs interleaved by timestamp
   // (Task 5.1 DP-6). Memoized per AC-203 (review 03 §2): the array identity

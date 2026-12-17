@@ -25,7 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 
 import { tr } from "../lib/strings";
-import type { Attachment, CommandError, Message } from "../lib/tauri";
+import type { Attachment, CommandError, Message, WorkQueueItem } from "../lib/tauri";
 import type { ConversationStore } from "../lib/useConversation";
 import type { AgentRunView } from "../lib/useAgentRun";
 import type { AutonomyStore } from "../lib/useAutonomy";
@@ -191,11 +191,15 @@ function workspaceStub(): WorkspaceStore {
 }
 
 /** The pane wired the way App wires it, with a lifted test draft. */
-function pane(draft = "", setDraft: (value: string) => void = () => {}) {
+function pane(
+  draft = "",
+  setDraft: (value: string) => void = () => {},
+  conversationId = 1,
+) {
   return (
     <LocaleProvider>
       <ConversationView
-        conversationId={1}
+        conversationId={conversationId}
         selectedProvider="gemini"
         selectedModel="gemini-3.6-flash"
         models={["gemini-3.6-flash"]}
@@ -897,6 +901,91 @@ describe("agent admission and authoritative thread history", () => {
     expect(startAgentRunMock).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(within(thread).getAllByText("Keep working")).toHaveLength(1);
+  });
+
+  async function routePausedQueue() {
+    agentRuns = [{
+      run_id: 80, conversation_id: 1, status: "cancelled", model: "gemini-3.6-flash",
+      started_at: 990, finished_at: 991, error: null, steps: [], steps_loaded: true,
+      total_steps: 0, pending_approval: null,
+    }];
+    const item: WorkQueueItem = {
+      id: 7, conversation_id: 1, content: "Queued request", provider: "gemini",
+      model: "gemini-3.6-flash", effort: null, position: 0, status: "queued",
+      created_at: 992, updated_at: 992,
+    };
+    const api = await import("../lib/tauri");
+    const list = vi.spyOn(api, "listWorkQueue")
+      .mockImplementation(async (id) => id === 1 ? [item] : []);
+    return { list, start: vi.spyOn(api, "runNextWorkItem") };
+  }
+
+  it("shows one persisted queued turn before its run finishes, without waiting for the queue refresh", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    const { list, start } = await routePausedQueue();
+    let finishQueueRead!: (items: WorkQueueItem[]) => void;
+    const queuedListRefresh = new Promise<WorkQueueItem[]>((resolve) => { finishQueueRead = resolve; });
+    let accept!: () => void;
+    const acceptance = new Promise<void>((resolve) => { accept = resolve; });
+    start.mockImplementationOnce(async () => {
+      await acceptance;
+      stored.push({
+        id: 62, conversation_id: 1, role: "user", content: "Queued request",
+        provider_id: null, model_name: null, created_at: 1000,
+      });
+      agentRuns = [...agentRuns, {
+        ...agentRuns[0], run_id: 102, started_at: 1000, finished_at: null, status: "running",
+      }];
+      list.mockReturnValueOnce(queuedListRefresh);
+      return { run_id: 102 };
+    });
+    const setDraft = vi.fn();
+    render(pane("Unrelated draft", setDraft));
+    const button = await screen.findByRole("button", { name: "Run next" });
+    const thread = screen.getByRole("log");
+    expect(thread.querySelector('[data-message-id="62"]')).toBeNull();
+
+    fireEvent.click(button);
+    try {
+      expect(within(thread).queryByText("Queued request")).not.toBeInTheDocument();
+      await act(async () => { accept(); });
+      const run = await within(thread).findByRole("region", { name: "Agent run 102" });
+      await waitFor(() => expect(thread.querySelectorAll('[data-message-id="62"]')).toHaveLength(1));
+      expect(thread.querySelector('[data-message-id="62"]')?.nextElementSibling).toBe(run);
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenCalledExactlyOnceWith(1);
+      expect(startAgentRunMock).not.toHaveBeenCalled();
+      expect(setDraft).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => { finishQueueRead([]); });
+    }
+  });
+
+  it.each([false, true])("ignores queue acceptance from an old conversation visit (return to A: %s)", async (returnToA) => {
+    const current: Message = {
+      id: 63, conversation_id: returnToA ? 1 : 2, role: "user", content: "Current turn",
+      provider_id: null, model_name: null, created_at: 1000,
+    };
+    const history = await routeStoredHistory([]);
+    const { start } = await routePausedQueue();
+    let accept!: (value: { run_id: number }) => void;
+    const acceptance = new Promise<{ run_id: number }>((resolve) => { accept = resolve; });
+    start.mockReturnValueOnce(acceptance);
+    const setDraft = vi.fn();
+    const { rerender } = render(pane("Original draft", setDraft));
+    fireEvent.click(await screen.findByRole("button", { name: "Run next" }));
+    history.mockImplementation(async (id) => id === current.conversation_id ? [current] : []);
+    rerender(pane("Current draft", setDraft, 2));
+    if (returnToA) rerender(pane("Current draft", setDraft, 1));
+    const thread = screen.getByRole("log");
+    await within(thread).findByText("Current turn");
+    const reads = history.mock.calls.length;
+    await act(async () => { accept({ run_id: 102 }); });
+    expect(history).toHaveBeenCalledTimes(reads);
+    expect(thread.querySelectorAll("[data-message-id]")).toHaveLength(1);
+    expect(thread.querySelector('[data-message-id="63"]')).toBeInTheDocument();
+    expect(setDraft).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("preserves an unaccepted draft and reads only what was persisted (write: %s)", async (persisted) => {
