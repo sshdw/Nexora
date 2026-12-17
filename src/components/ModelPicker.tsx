@@ -74,15 +74,18 @@ interface PickerEntry {
   connectionName: string | null;
 }
 
+function matchesQuery(entry: PickerEntry, needle: string): boolean {
+  return (
+    entry.label.toLowerCase().includes(needle) ||
+    entry.model.toLowerCase().includes(needle) ||
+    entry.connectionName?.toLowerCase().includes(needle) === true
+  );
+}
+
 function filterEntries(entries: PickerEntry[], query: string): PickerEntry[] {
   const needle = query.trim().toLowerCase();
   return needle
-    ? entries.filter(
-        (entry) =>
-          entry.label.toLowerCase().includes(needle) ||
-          entry.model.toLowerCase().includes(needle) ||
-          entry.connectionName?.toLowerCase().includes(needle)
-      )
+    ? entries.filter((entry) => matchesQuery(entry, needle))
     : entries;
 }
 
@@ -102,7 +105,8 @@ export default function ModelPicker({
   const { t } = useStrings();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<PickerEntry | null>(null);
+  const mousePoint = useRef<{ x: number; y: number } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const layout = useComposerPopoverLayout(open);
   const listId = useId();
@@ -163,22 +167,35 @@ export default function ModelPicker({
     entry.connectionId === selectedConnectionId ||
     (Boolean(entry.connectionId) && onSelectConnectionModel !== undefined);
   const active = filtered.findIndex(
-    (entry) => entry.key === cursor && canPick(entry)
+    (entry) => entry.key === cursor?.key && canPick(entry)
   );
   const defaultCursor = (rows: PickerEntry[]) =>
-    rows.find((entry) => entry === selection && canPick(entry))?.key ??
-    rows.find(canPick)?.key ??
+    rows.find((entry) => entry === selection && canPick(entry)) ??
+    rows.find(canPick) ??
     null;
 
-  // Search can choose a new active descendant when the current one is
-  // filtered out. Catalog updates do not do that: Enter must not commit
-  // a different route just because a late response removed the active row.
+  // Remember the highlighted identity and its searchable text even when a
+  // refresh removes it. A shared query must not arm another route unless
+  // the edit itself excludes the remembered row.
   const changeQuery = (next: string) => {
-    const results = filterEntries(entries, next);
-    if (!results.some((entry) => entry.key === cursor && canPick(entry))) {
-      setCursor(defaultCursor(results));
+    const current =
+      entries.find((entry) => entry.key === cursor?.key) ?? cursor;
+    if (!current || !matchesQuery(current, next.trim().toLowerCase())) {
+      setCursor(defaultCursor(filterEntries(entries, next)));
     }
     setQuery(next);
+  };
+
+  const moveCursor = (
+    event: React.MouseEvent<HTMLDivElement>,
+    entry: PickerEntry
+  ) => {
+    // Reflow can move a different option under a stationary pointer and fire
+    // boundary events. Only movement to a different point may steer Enter.
+    const { clientX: x, clientY: y } = event;
+    if (mousePoint.current?.x === x && mousePoint.current.y === y) return;
+    mousePoint.current = { x, y };
+    if (canPick(entry)) setCursor(entry);
   };
 
   const activeId = filtered[active] ? optionId(active) : undefined;
@@ -225,27 +242,27 @@ export default function ModelPicker({
     }
     const selectable = filtered.filter(canPick);
     if (selectable.length === 0) return;
-    const index = selectable.findIndex((entry) => entry.key === cursor);
+    const index = selectable.findIndex((entry) => entry.key === cursor?.key);
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
-        setCursor(selectable[(index + 1) % selectable.length]!.key);
+        setCursor(selectable[(index + 1) % selectable.length]!);
         break;
       case "ArrowUp":
         event.preventDefault();
         setCursor(
           selectable[
             (Math.max(0, index) - 1 + selectable.length) % selectable.length
-          ]!.key
+          ]!
         );
         break;
       case "Home":
         event.preventDefault();
-        setCursor(selectable[0]!.key);
+        setCursor(selectable[0]!);
         break;
       case "End":
         event.preventDefault();
-        setCursor(selectable[selectable.length - 1]!.key);
+        setCursor(selectable[selectable.length - 1]!);
         break;
       case "Enter": {
         event.preventDefault();
@@ -357,7 +374,8 @@ export default function ModelPicker({
               variant="ghost"
               size="xs"
               onClick={() => {
-                changeQuery("");
+                setCursor(defaultCursor(entries));
+                setQuery("");
                 inputRef.current?.focus();
               }}
             >
@@ -437,9 +455,7 @@ export default function ModelPicker({
                       data-active={index === active ? "true" : undefined}
                       data-connection-id={entry.connectionId ?? undefined}
                       className="nex-composer-model-option"
-                      onMouseEnter={
-                        disabled ? undefined : () => setCursor(entry.key)
-                      }
+                      onMouseMove={(event) => moveCursor(event, entry)}
                       onClick={() => pick(entry)}
                     >
                       <div className="nex-composer-model-option-body">

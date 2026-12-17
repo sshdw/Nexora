@@ -89,12 +89,12 @@ describe("ModelPicker — active row and query lifecycle", () => {
     expect(search()).toHaveAttribute("aria-activedescendant", options[0]!.id);
   });
 
-  it("moves the active row on hover without picking", () => {
+  it("moves the active row on real pointer motion without picking", () => {
     const onSelectModel = vi.fn();
     renderPicker({ onSelectModel });
     openPicker();
     const options = within(list()).getAllByRole("option");
-    fireEvent.mouseEnter(options[1]!);
+    fireEvent.mouseMove(options[1]!, { clientX: 88, clientY: 120 });
     expect(search()).toHaveAttribute("aria-activedescendant", options[1]!.id);
     expect(options[1]).toHaveAttribute("data-active", "true");
     expect(onSelectModel).not.toHaveBeenCalled();
@@ -602,6 +602,82 @@ describe("search edits and catalog refresh use distinct focus rules", () => {
     fireEvent.keyDown(search(), { key: "ArrowDown" });
     expect(activeOption()).toHaveAttribute("data-connection-id", "host");
     fireEvent.keyDown(search(), { key: "Enter" });
+    expect(onSelectConnectionModel.mock.calls).toEqual([
+      ["host", "same/ultra"],
+    ]);
+  });
+
+  function removeHighlightedRoute() {
+    const onSelectConnectionModel = vi.fn();
+    const third = {
+      connectionId: "third",
+      connectionName: "Third",
+      models: ["same/ultra"],
+    };
+    const display = {
+      selectedConnectionId: "third",
+      selectedModel: "same/ultra",
+      connectionGroups: [...sharedGroups, third],
+      models: [],
+      onSelectModel: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onSelectConnectionModel,
+    };
+    const { rerender } = renderPicker(display);
+    openPicker();
+    fireEvent.keyDown(search(), { key: "Home" });
+    const point = { clientX: 88, clientY: 120 };
+    fireEvent.mouseMove(activeOption()!, point);
+    expect(activeOption()).toHaveAttribute("data-connection-id", "direct");
+    rerender(
+      <LocaleProvider>
+        <ModelPicker
+          {...display}
+          connectionGroups={[sharedGroups[1]!, third]}
+        />
+      </LocaleProvider>
+    );
+    expect(activeOption()).toBeNull();
+    return { onSelectConnectionModel, point };
+  }
+
+  it("ignores catalog-induced pointer entry, but reacts to genuine movement", () => {
+    const { onSelectConnectionModel, point } = removeHighlightedRoute();
+    const replacement = within(list()).getAllByRole("option")[0]!;
+    fireEvent.mouseEnter(replacement, point);
+    fireEvent.mouseMove(replacement, point);
+    expect(activeOption()).toBeNull();
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(onSelectConnectionModel).not.toHaveBeenCalled();
+
+    fireEvent.mouseMove(replacement, { ...point, clientY: point.clientY + 2 });
+    expect(activeOption()).toHaveAttribute("data-connection-id", "host");
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(onSelectConnectionModel.mock.calls).toEqual([
+      ["host", "same/ultra"],
+    ]);
+  });
+
+  it("keeps a shared query disarmed after removal but honors a connection-specific edit", () => {
+    const { onSelectConnectionModel } = removeHighlightedRoute();
+    fireEvent.change(search(), { target: { value: "s" } });
+    expect(within(list()).getAllByRole("option")).toHaveLength(2);
+    expect(activeOption()).toBeNull();
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(onSelectConnectionModel).not.toHaveBeenCalled();
+
+    fireEvent.change(search(), { target: { value: "Hosted" } });
+    expect(activeOption()).toHaveAttribute("data-connection-id", "host");
+    expect(onSelectConnectionModel).not.toHaveBeenCalled();
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(onSelectConnectionModel.mock.calls).toEqual([
+      ["host", "same/ultra"],
+    ]);
+  });
+
+  it("still accepts an explicit click on a replacement without moving the pointer", () => {
+    const { onSelectConnectionModel } = removeHighlightedRoute();
+    fireEvent.click(within(list()).getAllByRole("option")[0]!);
     expect(onSelectConnectionModel.mock.calls).toEqual([
       ["host", "same/ultra"],
     ]);
