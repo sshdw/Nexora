@@ -16,7 +16,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import { LocaleProvider } from "../lib/useLocale";
 import ModelPicker from "./ModelPicker";
@@ -284,7 +292,9 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
       onSelectConnectionModel,
     });
 
-    const trigger = screen.getByRole("button", { name: "Agent mode and model" });
+    const trigger = screen.getByRole("button", {
+      name: "Agent mode and model",
+    });
     expect(trigger).toHaveTextContent("GPT-5.4");
 
     openPicker();
@@ -297,7 +307,7 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
     );
   });
 
-  it("renders Local — Ollama group with context window, capability labels, and n/a when unknown", () => {
+  it("renders Local — Ollama group with context window, capability labels, and unknown capacity", () => {
     const onSelectConnectionModel = vi.fn();
     const capabilitiesByKey = new Map([
       [
@@ -363,7 +373,7 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
     expect(gemmaOption.textContent).toContain("Thinking");
 
     const thinOption = screen.getByRole("option", { name: "thin-local" });
-    expect(thinOption.textContent).toContain("n/a");
+    expect(thinOption.textContent).toContain("Unknown");
 
     fireEvent.click(thinOption);
     expect(onSelectConnectionModel).toHaveBeenCalledWith(
@@ -371,4 +381,155 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
       "thin-local"
     );
   });
+});
+
+const sharedGroups = [
+  {
+    connectionId: "direct",
+    connectionName: "Direct",
+    models: ["same/ultra"],
+    modelLabels: { "same/ultra": "Aster Ultra" },
+  },
+  {
+    connectionId: "host",
+    connectionName: "Hosted",
+    models: ["same/ultra"],
+    modelLabels: { "same/ultra": "Hosted Aster" },
+  },
+];
+
+describe("connection-scoped model rows", () => {
+  it("duplicate_ids_remain_bound_to_selected_connection", () => {
+    const select = vi.fn();
+    renderPicker({
+      connectionGroups: sharedGroups,
+      selectedModel: "same/ultra",
+      selectedConnectionId: "host",
+      onSelectConnectionModel: select,
+    });
+    openPicker();
+    const direct = within(list()).getByRole("group", { name: "Direct" });
+    const hosted = within(list()).getByRole("group", { name: "Hosted" });
+    expect(within(hosted).getByRole("option")).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(within(direct).getByRole("option")).toHaveAttribute(
+      "aria-selected",
+      "false"
+    );
+    expect(within(hosted).getByText("same/ultra")).toBeVisible();
+    expect(within(hosted).getByText("Unknown")).toBeVisible();
+    fireEvent.change(search(), { target: { value: "same/ultra" } });
+    expect(within(list()).getAllByRole("option")).toHaveLength(2);
+    fireEvent.change(search(), { target: { value: "ASTER ULTRA" } });
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(select.mock.calls).toEqual([["direct", "same/ultra"]]);
+  });
+
+  it("retains the navigated identity when a refreshed list changes row order", () => {
+    const props = {
+      models: [],
+      selectedModel: "same/ultra",
+      selectedConnectionId: "direct",
+      connectionGroups: sharedGroups,
+      onSelectModel: vi.fn(),
+      onSelectConnectionModel: vi.fn(),
+      onOpenSettings: vi.fn(),
+    };
+    const view = renderPicker(props);
+    openPicker();
+    fireEvent.keyDown(search(), { key: "End" });
+    view.rerender(
+      <LocaleProvider>
+        <ModelPicker
+          {...props}
+          connectionGroups={[...sharedGroups].reverse()}
+        />
+      </LocaleProvider>
+    );
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(props.onSelectConnectionModel.mock.calls).toEqual([
+      ["host", "same/ultra"],
+    ]);
+  });
+
+  it("preserves missing selection and does not pick a same-id alternative", async () => {
+    const props = {
+      models: ["same/ultra"],
+      selectedModel: "same/ultra",
+      selectedConnectionId: "host",
+      connectionGroups: [sharedGroups[0]!],
+      onSelectModel: vi.fn(),
+      onSelectConnectionModel: vi.fn(),
+      onOpenSettings: vi.fn(),
+    };
+    const view = renderPicker(props);
+    openPicker();
+    expect(screen.getByRole("status")).toHaveTextContent("same/ultra");
+    expect(within(list()).getByRole("option")).toHaveAttribute(
+      "aria-selected",
+      "false"
+    );
+    view.rerender(
+      <LocaleProvider>
+        <ModelPicker {...props} connectionGroups={[]} />
+      </LocaleProvider>
+    );
+    expect(screen.queryByRole("option")).toBeNull();
+    view.rerender(
+      <LocaleProvider>
+        <ModelPicker {...props} connectionGroups={sharedGroups} />
+      </LocaleProvider>
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(trigger()).toHaveTextContent("Hosted Aster");
+    expect(props.onSelectModel).not.toHaveBeenCalled();
+    expect(props.onSelectConnectionModel).not.toHaveBeenCalled();
+  });
+});
+
+it("does not borrow label, capacity, or a flat dispatch across connection identities", () => {
+  const onSelectModel = vi.fn();
+  const caps = {
+    connection_id: "direct",
+    model_id: "same/ultra",
+    context_window: 131072,
+    max_output_tokens: null,
+    supported_efforts: [],
+    supports_thinking: false,
+    supports_attachments: false,
+    supports_tools: false,
+    provenance: "unknown" as const,
+    has_manual_override: false,
+    field_sources: {
+      context_window: "fallback_hint" as const,
+      max_output_tokens: "unknown" as const,
+      supports_thinking: "unknown" as const,
+      supports_attachments: "unknown" as const,
+      supports_tools: "unknown" as const,
+      supported_efforts: "unknown" as const,
+    },
+  };
+  renderPicker({
+    connectionGroups: [
+      sharedGroups[0]!,
+      { ...sharedGroups[1]!, modelLabels: undefined },
+    ],
+    selectedConnectionId: "direct",
+    selectedModel: "same/ultra",
+    modelLabels: { "same/ultra": "Other connection's label" },
+    onSelectModel,
+    capabilities: caps,
+    capabilitiesByKey: new Map([["host::same/ultra", caps]]),
+  });
+  openPicker();
+  expect(
+    within(list()).getByRole("option", { name: "Aster Ultra" })
+  ).toHaveTextContent("131K (fallback)");
+  const host = within(list()).getByRole("option", { name: "same/ultra" });
+  expect(host).toHaveTextContent("Unknown");
+  expect(host).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(host);
+  expect(onSelectModel).not.toHaveBeenCalled();
 });

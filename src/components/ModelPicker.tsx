@@ -11,11 +11,10 @@
 //!   - Portal-anchored via a static non-scaling `<PopoverAnchor>` wrapper so
 //!     trigger `:active scale(0.97)` never wobbles the popover (#31).
 
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useComposerPopoverLayout } from "../lib/composerPopover";
 import type { ConnectionModelCapabilities } from "../lib/tauri";
-import { isLocalProvider } from "../lib/useProviders";
 import { useStrings } from "../lib/useLocale";
 import { formatCompactTokens } from "./ContextRing";
 import { Button } from "./ui/button";
@@ -82,6 +81,7 @@ export default function ModelPicker({
   connectionGroups,
   selectedConnectionId = null,
   onSelectConnectionModel,
+  capabilities,
   capabilitiesByKey,
   modelError = null,
   onOpenSettings,
@@ -89,14 +89,13 @@ export default function ModelPicker({
   const { t } = useStrings();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  const [cursor, setCursor] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const layout = useComposerPopoverLayout(open);
   const listId = useId();
   const optionId = (index: number): string => `${listId}-option-${index}`;
 
-  const groupedMode =
-    connectionGroups !== undefined && connectionGroups.length > 0;
+  const groupedMode = connectionGroups !== undefined;
 
   const entries = useMemo<PickerEntry[]>(() => {
     if (groupedMode && connectionGroups) {
@@ -104,9 +103,9 @@ export default function ModelPicker({
       for (const group of connectionGroups) {
         for (const model of group.models) {
           out.push({
-            key: `${group.connectionId}::${model}`,
+            key: JSON.stringify([group.connectionId, model]),
             model,
-            label: group.modelLabels?.[model] ?? modelLabels?.[model] ?? model,
+            label: group.modelLabels?.[model] ?? model,
             connectionId: group.connectionId,
             connectionName: group.connectionName,
           });
@@ -121,20 +120,25 @@ export default function ModelPicker({
       connectionId: selectedConnectionId,
       connectionName: null,
     }));
-  }, [groupedMode, connectionGroups, models, modelLabels, selectedConnectionId]);
+  }, [
+    groupedMode,
+    connectionGroups,
+    models,
+    modelLabels,
+    selectedConnectionId,
+  ]);
 
-  const selectedModelLabel = useMemo(() => {
-    if (selectedModel === null) return null;
-    const matched = entries.find(
-      (entry) =>
-        entry.model === selectedModel &&
-        (!groupedMode ||
-          !selectedConnectionId ||
-          entry.connectionId === selectedConnectionId)
-    );
-    if (matched) return matched.label;
-    return modelLabels?.[selectedModel] ?? selectedModel;
-  }, [entries, groupedMode, modelLabels, selectedConnectionId, selectedModel]);
+  const selection = entries.find(
+    (entry) =>
+      entry.model === selectedModel &&
+      (!groupedMode || entry.connectionId === selectedConnectionId)
+  );
+  const selectedModelLabel = selection?.label ?? selectedModel;
+  const unavailable = selectedModel !== null && !selection;
+  const routeName =
+    connectionGroups?.find(
+      (group) => group.connectionId === selectedConnectionId
+    )?.connectionName ?? selectedConnectionId;
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -148,19 +152,28 @@ export default function ModelPicker({
     );
   }, [entries, query]);
 
-  // Opening (or changing the query) puts the active row on the current
-  // selection when it survives the filter, otherwise on the first row.
+  const active =
+    cursor === null
+      ? Math.max(
+          0,
+          filtered.findIndex((entry) => entry === selection)
+        )
+      : filtered.findIndex((entry) => entry.key === cursor);
+  const activeId = filtered[active] ? optionId(active) : undefined;
   useEffect(() => {
-    if (!open) return;
-    const selected = filtered.findIndex(
-      (entry) =>
-        entry.model === selectedModel &&
-        (!groupedMode ||
-          !selectedConnectionId ||
-          entry.connectionId === selectedConnectionId)
-    );
-    setActive(selected >= 0 ? selected : 0);
-  }, [open, filtered, selectedModel, groupedMode, selectedConnectionId]);
+    if (open && activeId)
+      document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeId, filtered]);
+
+  const groups = new Map<
+    string | null,
+    { entry: PickerEntry; index: number }[]
+  >();
+  filtered.forEach((entry, index) => {
+    const group = groups.get(entry.connectionId);
+    if (group) group.push({ entry, index });
+    else groups.set(entry.connectionId, [{ entry, index }]);
+  });
 
   const handleOpenChange = (next: boolean) => {
     // Measure before the content mounts, so the first paint already has the
@@ -168,19 +181,23 @@ export default function ModelPicker({
     if (next) layout.measure();
     setOpen(next);
     if (!next) setQuery("");
+    setCursor(null);
   };
 
   const pick = (entry: PickerEntry) => {
     if (entry.connectionId && onSelectConnectionModel) {
       onSelectConnectionModel(entry.connectionId, entry.model);
-    } else {
+    } else if (!groupedMode || entry.connectionId === selectedConnectionId) {
       onSelectModel(entry.model);
+    } else {
+      return;
     }
     setOpen(false);
     setQuery("");
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (filtered.length === 0) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -192,19 +209,23 @@ export default function ModelPicker({
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
-        setActive((index) => (index + 1) % filtered.length);
+        setCursor(filtered[(active + 1) % filtered.length]!.key);
         break;
       case "ArrowUp":
         event.preventDefault();
-        setActive((index) => (index - 1 + filtered.length) % filtered.length);
+        setCursor(
+          filtered[
+            (Math.max(0, active) - 1 + filtered.length) % filtered.length
+          ]!.key
+        );
         break;
       case "Home":
         event.preventDefault();
-        setActive(0);
+        setCursor(filtered[0]!.key);
         break;
       case "End":
         event.preventDefault();
-        setActive(filtered.length - 1);
+        setCursor(filtered[filtered.length - 1]!.key);
         break;
       case "Enter": {
         event.preventDefault();
@@ -221,6 +242,7 @@ export default function ModelPicker({
   };
 
   const noModels = entries.length === 0;
+  const showSearch = !noModels || (groupedMode && unavailable);
   const noMatch = !noModels && filtered.length === 0;
 
   return (
@@ -237,6 +259,11 @@ export default function ModelPicker({
               /* `shrink` is load-bearing, not decorative: see Composer.test.tsx. */
               className="nex-composer-model-trigger shrink"
               aria-label={t("conv.modePickerAria")}
+              aria-description={
+                unavailable
+                  ? t("conv.modelUnavailable", { model: selectedModel })
+                  : (selectedModelLabel ?? undefined)
+              }
               title={selectedModelLabel ?? t("conv.modelTagTitle")}
             >
               <span
@@ -265,7 +292,7 @@ export default function ModelPicker({
             : { maxHeight: layout.maxHeight }
         }
         onOpenAutoFocus={(event) => {
-          if (!noModels) {
+          if (showSearch) {
             event.preventDefault();
             inputRef.current?.focus();
           }
@@ -275,7 +302,7 @@ export default function ModelPicker({
           <PopoverTitle>{t("conv.modelSection")}</PopoverTitle>
         </PopoverHeader>
 
-        {!noModels && (
+        {showSearch && (
           <div className="nex-composer-model-search">
             <SearchIcon
               className="nex-composer-model-search-icon"
@@ -287,14 +314,23 @@ export default function ModelPicker({
               value={query}
               placeholder={t("conv.modelSearch")}
               aria-label={t("conv.modelSearch")}
-              aria-controls={listId}
-              aria-activedescendant={
-                filtered.length > 0 ? optionId(active) : undefined
-              }
-              onChange={(event) => setQuery(event.target.value)}
+              aria-controls={filtered.length ? listId : undefined}
+              aria-activedescendant={activeId}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setCursor(null);
+              }}
               onKeyDown={onKeyDown}
             />
           </div>
+        )}
+
+        {unavailable && (
+          <p role="status" className="nex-composer-model-empty">
+            {t("conv.modelUnavailable", {
+              model: [routeName, selectedModel].filter(Boolean).join(" · "),
+            })}
+          </p>
         )}
 
         {noModels ? (
@@ -308,89 +344,110 @@ export default function ModelPicker({
             aria-label={t("conv.modelSection")}
             className="nex-composer-model-list"
           >
-            {filtered.map((entry, index) => {
-              const previousConnectionId =
-                index > 0 ? filtered[index - 1]?.connectionId : null;
-              const showGroupHeader =
-                groupedMode &&
-                entry.connectionId !== null &&
-                entry.connectionId !== previousConnectionId;
-              const selected =
-                entry.model === selectedModel &&
-                (!groupedMode ||
-                  !selectedConnectionId ||
-                  entry.connectionId === selectedConnectionId);
-              const entryCap =
-                entry.connectionId && capabilitiesByKey
-                  ? (capabilitiesByKey.get(
-                      `${entry.connectionId}::${entry.model}`
-                    ) ?? null)
-                  : null;
-              const metaParts: string[] = [];
-              if (entryCap) {
-                if (
-                  entryCap.context_window !== null &&
-                  entryCap.context_window > 0
-                ) {
-                  metaParts.push(formatCompactTokens(entryCap.context_window));
-                } else if (isLocalProvider(entry.connectionId)) {
-                  metaParts.push(t("common.na"));
+            {Array.from(groups, ([id, rows]) => (
+              <li
+                key={id ?? ""}
+                role={groupedMode ? "group" : "presentation"}
+                aria-label={
+                  groupedMode
+                    ? (rows[0]?.entry.connectionName ?? id ?? undefined)
+                    : undefined
                 }
-                if (entryCap.supports_tools) {
-                  metaParts.push(t("conv.capTools"));
-                }
-                if (entryCap.supports_attachments) {
-                  metaParts.push(t("conv.capVision"));
-                }
-                if (entryCap.supports_thinking) {
-                  metaParts.push(t("conv.capThinking"));
-                }
-              }
-              return (
-                <Fragment key={entry.key}>
-                  {showGroupHeader && (
-                    <li
-                      role="presentation"
-                      className="nex-composer-model-group-header"
-                      aria-hidden="true"
-                    >
-                      <span>{entry.connectionName ?? entry.connectionId}</span>
-                    </li>
-                  )}
-                  <li
-                    id={optionId(index)}
-                    role="option"
-                    aria-selected={selected}
-                    data-active={index === active ? "true" : undefined}
-                    data-connection-id={entry.connectionId ?? undefined}
-                    className="nex-composer-model-option"
-                    onMouseEnter={() => setActive(index)}
-                    onClick={() => pick(entry)}
+              >
+                {groupedMode && (
+                  <div
+                    className="nex-composer-model-group-header"
+                    aria-hidden="true"
                   >
-                    <span
-                      className="nex-composer-model-option-name"
-                      title={entry.label}
+                    {rows[0]?.entry.connectionName ?? id}
+                  </div>
+                )}
+                {rows.map(({ entry, index }) => {
+                  const lookup = capabilitiesByKey?.get(
+                    `${entry.connectionId}::${entry.model}`
+                  );
+                  // Never render another route's metadata, even for identical slugs.
+                  const cap = [lookup, capabilities].find(
+                    (c) =>
+                      c &&
+                      c.connection_id === entry.connectionId &&
+                      c.model_id === entry.model
+                  );
+                  const limit = cap?.context_window;
+                  const context =
+                    limit != null && limit > 0
+                      ? formatCompactTokens(limit)
+                      : t("common.unknown");
+                  const details = [
+                    cap?.field_sources?.context_window === "fallback_hint" &&
+                    limit != null &&
+                    limit > 0
+                      ? t("conv.modelFallbackLimit", { value: context })
+                      : context,
+                    cap?.supports_tools && t("conv.capTools"),
+                    cap?.supports_attachments && t("conv.capVision"),
+                    cap?.supports_thinking && t("conv.capThinking"),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  const description = [
+                    entry.connectionName,
+                    entry.model !== entry.label && entry.model,
+                    t("conv.contextWindow") + ": " + details,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  const disabled =
+                    groupedMode &&
+                    !onSelectConnectionModel &&
+                    entry.connectionId !== selectedConnectionId;
+                  return (
+                    <div
+                      key={entry.key}
+                      id={optionId(index)}
+                      role="option"
+                      aria-label={entry.label}
+                      aria-description={description}
+                      aria-selected={entry === selection}
+                      aria-disabled={disabled || undefined}
+                      data-active={index === active ? "true" : undefined}
+                      data-connection-id={entry.connectionId ?? undefined}
+                      className="nex-composer-model-option"
+                      onMouseEnter={() => setCursor(entry.key)}
+                      onClick={() => pick(entry)}
                     >
-                      {entry.label}
-                    </span>
-                    {metaParts.length > 0 && (
-                      <span
-                        className="nex-composer-model-option-meta"
-                        aria-hidden="true"
-                      >
-                        {metaParts.join(" · ")}
-                      </span>
-                    )}
-                    {selected && (
-                      <CheckIcon
-                        className="nex-composer-model-option-check"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </li>
-                </Fragment>
-              );
-            })}
+                      <div className="nex-composer-model-option-body">
+                        <span
+                          className="nex-composer-model-option-name"
+                          title={entry.label}
+                        >
+                          {entry.label}
+                        </span>
+                        {entry.model !== entry.label && (
+                          <span className="nex-composer-model-option-id">
+                            {entry.model}
+                          </span>
+                        )}
+                        {(groupedMode || cap) && (
+                          <span
+                            className="nex-composer-model-option-meta"
+                            title={t("conv.contextWindow")}
+                          >
+                            {details}
+                          </span>
+                        )}
+                      </div>
+                      {entry === selection && (
+                        <CheckIcon
+                          className="nex-composer-model-option-check"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </li>
+            ))}
           </ul>
         )}
 

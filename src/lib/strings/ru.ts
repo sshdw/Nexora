@@ -312,6 +312,8 @@ export const ru: Record<StringKey, string> = {
   "conv.modelNone": "Модель не выбрана",
   "conv.modelSearch": "Поиск моделей",
   "conv.modelEmpty": "Модели не настроены",
+  "conv.modelFallbackLimit": "{value} (резервное значение)",
+  "conv.modelUnavailable": "Нет в текущем списке моделей: {model}",
   "conv.modelNoMatch": "Ни одна модель не подходит",
   "conv.modelSwitchFailed": "Не удалось сохранить выбор модели",
   "conv.modelOpenSettings": "Настройки провайдера",
