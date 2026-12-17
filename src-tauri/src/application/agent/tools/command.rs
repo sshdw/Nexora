@@ -855,99 +855,280 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
-    fn pid_is_alive_safe(pid: u32) -> bool {
+    const TREE_FIXTURE_PREFIX: &str = "nexora-timeout-fixture-";
+    const TREE_FIXTURE_READY_LIMIT: Duration = Duration::from_secs(10);
+    const TREE_FIXTURE_WATCHDOG: Duration = Duration::from_mins(1);
+    const TREE_FIXTURE_PROOF_LIMIT: Duration = Duration::from_secs(45);
+
+    fn tree_fixture_proof_is_timely(elapsed: Duration) -> bool {
+        elapsed < TREE_FIXTURE_PROOF_LIMIT
+    }
+
+    #[test]
+    fn tree_fixture_slow_completion_cannot_impersonate_tree_termination() {
+        // Even if a broken kill is followed by the watchdog ending the child,
+        // the resulting shell return, absent PID and closed witness cannot pass.
+        let just_before = TREE_FIXTURE_PROOF_LIMIT
+            .checked_sub(Duration::from_millis(1))
+            .expect("proof cutoff exceeds one millisecond");
+        assert!(tree_fixture_proof_is_timely(just_before));
+        assert!(!tree_fixture_proof_is_timely(TREE_FIXTURE_PROOF_LIMIT));
+        assert!(!tree_fixture_proof_is_timely(TREE_FIXTURE_WATCHDOG));
+    }
+
+    struct TreeFixtureWorkspace(std::path::PathBuf);
+
+    impl Drop for TreeFixtureWorkspace {
+        fn drop(&mut self) {
+            // On Windows the loader may briefly hold the fixture image open
+            // while the descendant exits after its scope-owned socket closes.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match std::fs::remove_dir_all(&self.0) {
+                    Err(err)
+                        if err.kind() != std::io::ErrorKind::NotFound
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+
+    // The only process allowed in fixture-child mode is a synthetic copy/link
+    // of this test binary. The copied image name supplies a loopback port
+    // without extending the production command environment allowlist.
+    fn tree_fixture_child_port() -> Option<u16> {
+        let arg0 = std::env::args_os().next()?;
+        Path::new(&arg0)
+            .file_stem()?
+            .to_str()?
+            .strip_prefix(TREE_FIXTURE_PREFIX)?
+            .parse()
+            .ok()
+    }
+
+    fn run_tree_fixture_child(port: u16) {
+        use std::io::{Read as _, Write as _};
+        use std::net::{Ipv4Addr, TcpStream};
+
+        let mut witness =
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect fixture witness");
+        witness
+            .set_read_timeout(Some(TREE_FIXTURE_WATCHDOG))
+            .expect("bound fixture child lifetime");
+        witness
+            .write_all(&std::process::id().to_le_bytes())
+            .expect("publish live descendant PID");
+        // No self-exit during the tested hard timeout. On an assertion failure,
+        // dropping the parent's accepted socket releases this synthetic child
+        // even if process-tree cleanup itself is broken.
+        let _ = witness.read(&mut [0]);
+    }
+
+    fn accept_tree_fixture(
+        listener: &std::net::TcpListener,
+    ) -> std::io::Result<(u32, std::net::TcpStream)> {
+        use std::io::{Error, ErrorKind, Read as _};
+
+        let deadline = Instant::now() + TREE_FIXTURE_READY_LIMIT;
+        let mut witness = loop {
+            match listener.accept() {
+                Ok((witness, _)) => break witness,
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Err(Error::new(ErrorKind::TimedOut, "no descendant connection"));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        witness.set_nonblocking(false)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::new(
+                ErrorKind::TimedOut,
+                "descendant connected after readiness deadline",
+            ));
+        }
+        witness.set_read_timeout(Some(remaining))?;
+        let mut raw_pid = [0; size_of::<u32>()];
+        witness.read_exact(&mut raw_pid)?;
+        let pid = u32::from_le_bytes(raw_pid);
+        if pid == 0 || pid == std::process::id() {
+            return Err(Error::new(ErrorKind::InvalidData, "invalid descendant PID"));
+        }
+        if !fixture_pid_is_alive(pid, deadline)? {
+            return Err(Error::other("published descendant PID is not alive"));
+        }
+        Ok((pid, witness))
+    }
+
+    fn fixture_pid_is_alive(pid: u32, deadline: Instant) -> std::io::Result<bool> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let Ok(out) = Command::new("tasklist")
+            let tasklist = nexora_os_exec::platform_shell_path()?.with_file_name("tasklist.exe");
+            let mut probe = Command::new(tasklist)
                 .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
                 .creation_flags(CREATE_NO_WINDOW)
-                .output()
-            else {
-                return false;
-            };
-            let text = String::from_utf8_lossy(&out.stdout);
-            text.contains(&format!("\"{pid}\""))
+                .stdout(Stdio::piped())
+                .spawn()?;
+            loop {
+                let failure = match probe.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    Ok(None) => std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "tasklist probe deadline elapsed",
+                    ),
+                    Err(err) => err,
+                };
+                let _ = probe.kill();
+                let _ = probe.wait();
+                return Err(failure);
+            }
+            let out = probe.wait_with_output()?;
+            if !out.status.success() {
+                return Err(std::io::Error::other(format!(
+                    "tasklist probe failed with status {}",
+                    out.status
+                )));
+            }
+            let column = format!("\"{pid}\"");
+            Ok(String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line.split(',').nth(1) == Some(column.as_str())))
         }
         #[cfg(not(windows))]
         {
+            let _ = deadline;
             Command::new("kill")
                 .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
                 .status()
-                .is_ok_and(|s| s.success())
+                .map(|status| status.success())
         }
     }
 
     #[test]
     fn timeout_terminates_entire_process_tree_including_descendant() {
-        let ws = temp_workspace();
-        let pid_file = ws.join("descendant.pid");
-        let token = CancellationToken::new();
-        let cmd = if cfg!(windows) {
-            let script_path = ws.join("spawn_descendant.ps1");
-            let escaped = pid_file.display().to_string().replace('\'', "''");
-            // Avoid cmdlets (`Start-Process`/`Start-Sleep`) that trigger PowerShell module
-            // autoloading on cold CI runners; direct .NET calls start quickly inside the Job.
-            std::fs::write(
-                &script_path,
-                format!(
-                    "$psi = [System.Diagnostics.ProcessStartInfo]::new('ping.exe', '-n 60 127.0.0.1')\r\n\
-                     $psi.UseShellExecute = $false\r\n\
-                     $psi.CreateNoWindow = $true\r\n\
-                     $p = [System.Diagnostics.Process]::Start($psi)\r\n\
-                     [System.IO.File]::WriteAllText('{escaped}', [string]$p.Id)\r\n\
-                     [System.Threading.Thread]::Sleep(60000)\r\n"
-                ),
-            )
-            .expect("write helper ps1");
-            "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File spawn_descendant.ps1"
-                .to_string()
+        use std::io::Read as _;
+        use std::net::{Ipv4Addr, TcpListener};
+
+        if let Some(port) = tree_fixture_child_port() {
+            run_tree_fixture_child(port);
+            return;
+        }
+
+        let workspace = TreeFixtureWorkspace(temp_workspace());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind fixture witness");
+        listener
+            .set_nonblocking(true)
+            .expect("poll fixture witness");
+        let port = listener.local_addr().expect("fixture address").port();
+        let image = format!("{TREE_FIXTURE_PREFIX}{port}.exe");
+        let image_path = workspace.0.join(&image);
+        let current_exe = std::env::current_exe().expect("find test executable");
+        // Hard-link on a shared volume; copy on runners whose temp and target
+        // directories live on different volumes. Neither operation is timed.
+        if let Err(link_error) = std::fs::hard_link(&current_exe, &image_path) {
+            std::fs::copy(&current_exe, &image_path).unwrap_or_else(|copy_error| {
+                panic!("prepare fixture image: hard link {link_error}; copy {copy_error}");
+            });
+        }
+        let case = concat!(
+            "application::agent::tools::command::tests::",
+            "timeout_terminates_entire_process_tree_including_descendant",
+        );
+        let command = if cfg!(windows) {
+            // cmd.exe waits for the console test executable; it is a distinct
+            // descendant inside the production command's Job Object.
+            format!(r".\{image} --exact {case}")
         } else {
-            let escaped = pid_file.display().to_string().replace('\'', "'\"'\"'");
-            format!("sleep 60 & echo $! > '{escaped}'; wait")
+            // Keep the shell as a separate parent rather than allowing exec.
+            format!("./{image} --exact {case} & wait")
         };
-        let args = serde_json::json!({ "command": cmd });
+        let args = serde_json::json!({ "command": command });
+        let token = CancellationToken::new();
         let limits = CommandLimits {
-            timeout: if cfg!(windows) {
-                Duration::from_secs(6)
-            } else {
-                Duration::from_secs(3)
-            },
+            timeout: Duration::from_secs(if cfg!(windows) { 6 } else { 3 }),
             drain_grace: Duration::from_millis(250),
             capture_cap: MAX_CAPTURE_BYTES,
         };
-        let mut saw_killed_done = false;
-        let err = ToolRegistry::execute_command_with_limits_streaming(
+        let mut setup = None;
+        let mut updates = Vec::new();
+        // Start before the shell is spawned. This clock includes readiness,
+        // timeout, blocking shell wait, and both descendant death checks.
+        let proof_start = Instant::now();
+        let result = ToolRegistry::execute_command_at_boundary(
             &args,
-            &ws,
+            &workspace.0,
             &limits,
             &token,
-            &mut |u| {
-                if let CommandStreamUpdate::Done { killed, .. } = u {
-                    saw_killed_done = killed;
+            None,
+            &mut || {
+                // This callback runs after contained spawn and before the
+                // command's own deadline. Only readiness, not the subsequent
+                // hard-timeout path, uses the separate fixture limit.
+                let ready = accept_tree_fixture(&listener);
+                if ready.is_err() {
+                    token.cancel();
                 }
+                setup = Some(ready);
             },
-        )
-        .expect_err("long-running descendant command must time out");
-        assert!(matches!(err, ToolError::Timeout(_)), "got: {err:?}");
-        assert!(saw_killed_done, "timeout must emit Done {{ killed: true }}");
+            Some(&mut |update| updates.push(update)),
+        );
+        let (pid, mut witness) = setup
+            .unwrap_or_else(|| panic!("fixture never started: {result:?}, updates: {updates:?}"))
+            .unwrap_or_else(|err| {
+                panic!("fixture not ready before timeout: {err}; {result:?}, updates: {updates:?}")
+            });
+        assert!(matches!(result, Err(ToolError::Timeout(_))), "{result:?}");
+        assert!(
+            matches!(
+                updates.last(),
+                Some(CommandStreamUpdate::Done { killed: true, .. })
+            ),
+            "hard timeout must emit Done {{ killed: true }}: {updates:?}"
+        );
 
-        let raw = std::fs::read_to_string(&pid_file)
-            .expect("descendant pid file must be written before timeout");
-        let desc_pid = raw
-            .trim()
-            .trim_start_matches('\u{feff}')
-            .parse::<u32>()
-            .expect("valid descendant pid");
         let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline && pid_is_alive_safe(desc_pid) {
+        loop {
+            let alive = fixture_pid_is_alive(pid, deadline).unwrap_or_else(|err| {
+                panic!("probe ready descendant PID {pid} after timeout: {err}")
+            });
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "ready descendant PID {pid} survived the hard timeout"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
+        witness
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .expect("bound final fixture witness check");
+        match witness.read(&mut [0]) {
+            Ok(0) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => {
+                panic!("the terminated descendant must close its process-owned witness: {other:?}")
+            }
+        }
+        let elapsed = proof_start.elapsed();
         assert!(
-            !pid_is_alive_safe(desc_pid),
-            "descendant PID {desc_pid} must be terminated on COMMAND_TIMEOUT"
+            tree_fixture_proof_is_timely(elapsed),
+            "descendant PID {pid} death proof took {elapsed:?}; expected it strictly before \
+             {TREE_FIXTURE_PROOF_LIMIT:?} to rule out the {TREE_FIXTURE_WATCHDOG:?} cleanup watchdog"
         );
-        let _ = std::fs::remove_dir_all(&ws);
     }
 }
