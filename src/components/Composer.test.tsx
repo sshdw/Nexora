@@ -693,6 +693,19 @@ describe("composer — the one action (D2 / R5-07)", () => {
     expect(stop.tagName).toBe("BUTTON");
   });
 
+  it("does not submit the draft on release if the held Stop becomes Send", () => {
+    const { rerender, props } = renderComposer({ liveRunId: 7, draft: "keep", canSend: true });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Stop agent run" }));
+    rerender(<LocaleProvider><Composer {...props} liveRunId={null} /></LocaleProvider>);
+    const send = screen.getByRole("button", { name: "Send message" });
+    fireEvent.pointerUp(send);
+    fireEvent.click(send, { detail: 1 });
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    fireEvent.pointerDown(send);
+    fireEvent.click(send, { detail: 1 });
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+  });
+
   it("swaps the arrow for the square, and dispatches stop instead of send", () => {
     const onStop = vi.fn();
     const { rerender, props } = renderComposer({
@@ -2309,8 +2322,8 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     const sendBtn = screen.getByRole("button", { name: "Send message" });
     const sendSvg = sendBtn.querySelector('[data-icon="send"] svg');
     const stopSvg = sendBtn.querySelector('[data-icon="stop"] svg');
-    expect(sendSvg).toHaveClass("size-4");
-    expect(stopSvg).toHaveClass("size-2.5");
+    expect(sendSvg).toHaveClass("size-5");
+    expect(stopSvg).toHaveClass("size-3");
   });
 
   it("renders compact skill chips and moves the no-shell notice into a Tooltip info button", async () => {
@@ -2355,7 +2368,7 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     expect(preview).toHaveTextContent("Animation skill");
   });
 
-  it("keeps Stop available while the primary action clarifies or queues a live draft", () => {
+  it("stop_remains_reachable_with_live_draft while the primary action clarifies or queues", () => {
     const onStop = vi.fn();
     const onClarifyNow = vi.fn();
     const onQueuePrompt = vi.fn();
@@ -2406,6 +2419,7 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     expect(screen.getByRole("button", { name: "Stop agent run" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Stop agent run" }));
     expect(onStop).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText("Message")).toHaveValue("Focus on unit tests");
     expect(onClarifyNow).not.toHaveBeenCalled();
     expect(onQueuePrompt).not.toHaveBeenCalled();
 
@@ -2741,6 +2755,16 @@ describe("composer — Stage 14 PR 5 (#37a compact + menu, #45 quiet Plan/tokens
     expect(clampCaretPosition(Number.NaN, 10)).toBe(0);
     expect(clampCaretPosition(Number.POSITIVE_INFINITY, 10)).toBe(0);
     expect(clampCaretPosition(3, -5)).toBe(0);
+  });
+
+  it("plus_menu_has_one_shortcut_glyph_and_named_rows", () => {
+    renderComposer({ agentMode: true });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const menu = screen.getByRole("menu", { name: "Attach files, commands, or context" });
+    for (const [label, glyph] of [["Commands", "/"], ["Mentions", "@"]] as const) {
+      const row = within(menu).getByRole("menuitem", { name: label });
+      expect(row.textContent?.split(glyph)).toHaveLength(2);
+    }
   });
 
   it("focuses the + menu container with aria-activedescendant roving keyboard and Escape focus restore (#37a)", () => {

@@ -561,10 +561,19 @@
 .nex-message-bubble {
   max-width: min(75%, var(--layout-prose-max));
   background: var(--bg-surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  padding: var(--space-sm);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-md);
+  padding: var(--space-xs) var(--space-sm);
   color: var(--foreground);
+}
+
+.nex-message-bubble .nex-message-attachments {
+  gap: var(--space-xxs);
+  margin-block-end: var(--space-xs);
+}
+
+.nex-message-bubble .nex-chip {
+  max-width: min(100%, 320px);
 }
 
 .nex-message-user .nex-message-body {
@@ -572,7 +581,7 @@
   line-height: var(--type-line-height-normal);
   color: var(--foreground);
   white-space: pre-wrap;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 .nex-message-assistant .nex-message-body {

@@ -382,6 +382,8 @@ export default function Composer({
   const canLiveSteer =
     hasLiveDraft && Boolean(onClarifyNow) && !liveTextOnlyBlocked;
   const showStop = live && !canLiveSteer;
+  const primaryAction = showStop ? "stop" : canLiveSteer ? "steer" : "send";
+  const pressedAction = useRef<{ action: typeof primaryAction; run: number | null } | null>(null);
   const canAttach = !busy && !attachmentsBusy && !live;
 
   // Cancel any pending handoff animation frame on unmount.
@@ -1056,7 +1058,6 @@ export default function Composer({
       role: "menuitem" | "menuitemcheckbox";
       label: string;
       hint?: string;
-      hintAriaHidden?: boolean;
       disabled: boolean;
       checked?: boolean;
       separatorBefore?: boolean;
@@ -1076,8 +1077,6 @@ export default function Composer({
         id: "slash",
         role: "menuitem",
         label: t("conv.plusMenuCommands"),
-        hint: "/",
-        hintAriaHidden: true,
         disabled: busy,
         run: () => handoffFromPlus("slash"),
       },
@@ -1085,8 +1084,6 @@ export default function Composer({
         id: "mention",
         role: "menuitem",
         label: t("conv.plusMenuMentions"),
-        hint: "@",
-        hintAriaHidden: true,
         disabled: busy,
         run: () => handoffFromPlus("mention"),
       },
@@ -1714,7 +1711,7 @@ export default function Composer({
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        className="nex-composer-attach rounded-full"
+                        className="nex-composer-attach rounded-full border-border"
                         aria-label={t("conv.plusMenuAria")}
                         disabled={busy}
                       >
@@ -1746,9 +1743,6 @@ export default function Composer({
                     }
                   }}
                 >
-                  <p className="nex-composer-plus-header">
-                    {t("conv.plusMenuHeader")}
-                  </p>
                   <div
                     ref={plusListRef}
                     role="menu"
@@ -1850,10 +1844,7 @@ export default function Composer({
                             {item.label}
                           </span>
                           {item.hint && (
-                            <span
-                              className="nex-composer-plus-hint"
-                              aria-hidden={item.hintAriaHidden || undefined}
-                            >
+                            <span className="nex-composer-plus-hint">
                               {item.hint}
                             </span>
                           )}
@@ -2006,7 +1997,7 @@ export default function Composer({
                   aria-label={t("conv.stopAria")}
                   onClick={onStop}
                 >
-                  <StopIcon size={16} className="size-2.5" />
+                  <StopIcon size={16} className="size-3" />
                 </Button>
               )}
 
@@ -2044,13 +2035,21 @@ export default function Composer({
                         ? "armed"
                         : "idle"
                 }
-                onClick={
-                  showStop
-                    ? onStop
-                    : canLiveSteer
-                      ? onClarifyNow
-                      : submitDraft
-                }
+                onPointerDown={() => {
+                  pressedAction.current = { action: primaryAction, run: liveRunId };
+                }}
+                onPointerCancel={() => { pressedAction.current = null; }}
+                onClick={(event) => {
+                  const pressed = pressedAction.current;
+                  pressedAction.current = null;
+                  // A run can finish while the pointer is held. Never turn
+                  // that release into a different operation on the same seat.
+                  if (event.detail > 0 && pressed &&
+                      (pressed.action !== primaryAction || pressed.run !== liveRunId)) return;
+                  if (showStop) onStop();
+                  else if (canLiveSteer) onClarifyNow?.();
+                  else submitDraft();
+                }}
               >
                 <span className="nex-composer-send-morph" aria-hidden="true">
                   <span
@@ -2060,7 +2059,7 @@ export default function Composer({
                     data-icon="stop"
                     data-visible={showStop ? "true" : "false"}
                   >
-                    <StopIcon size={16} className="size-2.5" />
+                    <StopIcon size={16} className="size-3" />
                   </span>
                   <span
                     className={
@@ -2070,9 +2069,8 @@ export default function Composer({
                     data-visible={!showStop ? "true" : "false"}
                   >
                     <ArrowUpIcon
-                      size={16}
-                      strokeWidth={2}
-                      className="size-4"
+                      size={20}
+                      className="size-5"
                     />
                   </span>
                 </span>
