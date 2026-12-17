@@ -118,8 +118,10 @@ function AgentRunSteps({
     () => [...run.steps].sort((a, b) => a.seq - b.seq),
     [run.steps]
   );
-  const isRunning = run.status === "running";
-  const isPaused = run.status === "paused";
+  const isInterrupted = run.interrupted === true || run.status === "interrupted";
+  const effectiveStatus = isInterrupted ? "interrupted" : run.status;
+  const isRunning = effectiveStatus === "running";
+  const isPaused = effectiveStatus === "paused";
   const isActive = isRunning || isPaused;
   const streamingSteps = useMemo<AgentStepView[]>(() => {
     if (!isActive || !run.streaming_commands?.length) return [];
@@ -156,7 +158,7 @@ function AgentRunSteps({
     () => (streamingSteps.length > 0 ? [...sorted, ...streamingSteps] : sorted),
     [sorted, streamingSteps]
   );
-  const pending = run.status === "interrupted" ? null : run.pending_approval;
+  const pending = isInterrupted ? null : run.pending_approval;
   const thinkingText = run.streaming_thinking || run.thinking || null;
   const displayTimelineSteps = useMemo(() => {
     const finalTrim = run.final_content?.trim() ?? "";
@@ -166,7 +168,7 @@ function AgentRunSteps({
       const obs = step.observation?.trim() ?? "";
       if (finalTrim && obs === finalTrim) return false;
       if (thinkingTrim && obs === thinkingTrim) return false;
-      if (!obs && finalTrim) return false;
+      if (!obs && (finalTrim || thinkingTrim)) return false;
       return true;
     });
   }, [run.final_content, thinkingText, timelineSteps]);
@@ -435,13 +437,22 @@ function AgentRunSteps({
     locale
   );
   let lineText: string;
-  if (isRunning && lineStepCount === 0) {
+  if (isInterrupted) {
+    lineText = statusLabel("interrupted", locale);
+    if (lineStepCount > 0) lineText += ` · ${stepPhrase}`;
+  } else if (parked) {
+    lineText = t(
+      pending.name === "ask_user_question" ? "agent.questionTitle" : "agent.approvalTitle"
+    );
+  } else if (isRunning && lineStepCount === 0) {
     lineText = tr(locale, "agent.runStarting");
   } else if (isRunning) {
     const latestStep = sorted[sorted.length - 1];
     lineText = tr(
       locale,
-      latestStep?.kind === "model_turn" ? "agent.thinking" : "agent.working"
+      !thinkingText && latestStep?.kind === "model_turn"
+        ? "agent.thinking"
+        : "agent.working"
     );
   } else if (run.status === "completed") {
     lineText = tr(locale, "agent.doneIn", { steps: stepPhrase });
@@ -450,9 +461,31 @@ function AgentRunSteps({
   } else {
     lineText = `${statusLabel(run.status, locale)} · ${stepPhrase}`;
   }
-  if (durationText !== null) lineText = `${lineText} · ${durationText}`;
+  const elapsedLead = durationText !== null && effectiveStatus === "completed"
+    ? t("inspector.subagentsWorkedFor", { duration: durationText })
+    : null;
+  if (durationText !== null && elapsedLead === null) lineText += ` · ${durationText}`;
   if (cancelledNote)
     lineText = `${lineText} · ${tr(locale, "agent.cancelledNote")}`;
+
+  const summaryLabel = elapsedLead === null ? lineText : (
+    <>
+      {elapsedLead}
+      <span className="nex-agent-run-outcome">{` · ${lineText}`}</span>
+    </>
+  );
+
+  const hasDetails =
+    displayTimelineSteps.length > 0 ||
+    Boolean(thinkingText) ||
+    (unloaded && !isActive && (run.total_steps ?? 0) > 0);
+  // A single row the reader has touched must not remount inside a repeat
+  // group when another call arrives. Uninspected neighbors still coalesce.
+  const [inspected, setInspected] = useState<ReadonlySet<number>>(
+    () => new Set()
+  );
+  const preserveSingle = (seq: number) =>
+    setInspected((prev) => prev.has(seq) ? prev : new Set([...prev, seq]));
 
   // ---- THE ERROR BLOCK (SYSTEM §8) --------------------------------------
   // "Errors answer: what happened / what survived / next action."
@@ -469,9 +502,6 @@ function AgentRunSteps({
   // the run for a state that is waiting on a decision the user is being
   // offered. `error` and `spend_limit_exceeded` stopped on their own and
   // get the block.
-  const isInterrupted =
-    run.interrupted === true || run.status === "interrupted";
-  const effectiveStatus = isInterrupted ? "interrupted" : run.status;
   const isErrorRun =
     !isInterrupted &&
     (effectiveStatus === "error" || effectiveStatus === "spend_limit_exceeded");
@@ -507,14 +537,14 @@ function AgentRunSteps({
             MUST still render as the disclosure — a static line here would
             leave a folded run with no way to expand, so its steps could
             never lazy-load. */}
-        {displayTimelineSteps.length === 0 && !(foldable && !run.steps_loaded) ? (
+        {!hasDetails ? (
           <span className="nex-agent-run-disclosure is-static" role="status">
             <span
               className={
-                "nex-agent-run-status" + (isRunning && !parked ? " is-live" : "")
+                "nex-agent-run-status" + (spineLive ? " is-live" : "")
               }
             >
-              {lineText}
+              {summaryLabel}
             </span>
           </span>
         ) : (
@@ -527,11 +557,11 @@ function AgentRunSteps({
           >
             <span
               className={
-                "nex-agent-run-status" + (isRunning && !parked ? " is-live" : "")
+                "nex-agent-run-status" + (spineLive ? " is-live" : "")
               }
               role="status"
             >
-              {lineText}
+              {summaryLabel}
             </span>
             <span className="nex-agent-disclosure-chevron" aria-hidden="true">
               <ChevronRightIcon size={16} />
@@ -629,22 +659,8 @@ function AgentRunSteps({
         </div>
       )}
 
-      {renderApprovalInline && (
+      {renderApprovalInline && !isInterrupted && (
         <ApprovalPanel run={run} onResolveApproval={onResolveApproval} />
-      )}
-
-      {thinkingText && (
-        <ThinkingBlock
-          thinking={thinkingText}
-          streaming={Boolean(run.streaming_thinking)}
-          supportsThinking={supportsThinking}
-        />
-      )}
-
-      {!collapsed && displayTimelineSteps.length > 0 && summaryText && (
-        <div className="nex-agent-run-detail">
-          <span className="nex-agent-run-summary">{summaryText}</span>
-        </div>
       )}
 
       {sorted.length === 0 &&
@@ -657,7 +673,28 @@ function AgentRunSteps({
           <p className="nex-agent-empty-state">{t("agent.emptyRunState")}</p>
         )}
 
-      {displayTimelineSteps.length > 0 && (
+      {/* Recovery stays usable without opening unrelated work. Only explicit
+          disclosure renders the protected step's bounded output. */}
+      {collapsed && displayTimelineSteps.filter(isProtectedRow).map(step => {
+        const cp = checkpointForStep(step);
+        return (
+          <StepSection
+            key={step.seq}
+            step={step}
+            runId={run.run_id}
+            defaultOpen={false}
+            fade=""
+            live={false}
+            onExpandStep={onExpandStep}
+            onCollapseStep={onCollapseStep}
+            checkpoint={cp}
+            onRevertCheckpoint={onRevertCheckpoint ? handleStepRevert : undefined}
+            reverting={cp !== null && revertingKey === `file:${cp.id}`}
+          />
+        );
+      })}
+
+      {hasDetails && (
         <>
           {/* Keep rows mounted so their own disclosures survive a fold.
               `inert` removes the folded timeline from interaction and the
@@ -668,8 +705,36 @@ function AgentRunSteps({
             hidden={collapsed}
             inert={collapsed}
           >
+            {thinkingText && (
+              <ThinkingBlock
+                thinking={thinkingText}
+                streaming={spineLive && Boolean(run.streaming_thinking)}
+                supportsThinking={supportsThinking}
+              />
+            )}
+
+            {!collapsed && displayTimelineSteps.length > 0 && summaryText && (
+              <div className="nex-agent-run-detail">
+                <span className="nex-agent-run-summary">{summaryText}</span>
+              </div>
+            )}
+
+            {unloaded && !isActive && (
+              <div className="nex-agent-run-detail">
+                {t("agent.waitingSteps")}
+                {onLoadRunSteps && (
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    onClick={() => onLoadRunSteps(run.run_id)}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                )}
+              </div>
+            )}
             <div className="nex-agent-steps">
-              {groupSteps(displayTimelineSteps).map((item, idx, all) => {
+              {groupSteps(displayTimelineSteps, inspected).map((item, idx, all) => {
                 const isLast = idx === all.length - 1;
                 const protectedRow = isGroup(item)
                   ? item.steps.some(isProtectedRow)
@@ -736,6 +801,8 @@ function AgentRunSteps({
                   return (
                     <div
                       key={`${run.run_id}-${singleStep.seq}`}
+                      onFocus={() => preserveSingle(singleStep.seq)}
+                      onClick={() => preserveSingle(singleStep.seq)}
                       className={slotClass}
                     >
                       <StepSection

@@ -365,7 +365,13 @@ export function formatRunDuration(
   finishedAt: number | null,
   locale: Locale = getLocale()
 ): string | null {
-  if (finishedAt === null || startedAt <= 0 || finishedAt < startedAt)
+  if (
+    finishedAt === null ||
+    !Number.isFinite(startedAt) ||
+    !Number.isFinite(finishedAt) ||
+    startedAt <= 0 ||
+    finishedAt < startedAt
+  )
     return null;
   const total = Math.max(0, Math.round(finishedAt - startedAt));
   if (total < 60) return tr(locale, "agent.durationSeconds", { n: total });

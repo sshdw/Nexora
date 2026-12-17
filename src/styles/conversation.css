@@ -1234,26 +1234,13 @@
   font-weight: var(--type-weight-medium);
   overflow-wrap: anywhere;
 }
-.nex-agent-run-status.is-live {
-  background: linear-gradient(
-    90deg,
-    var(--muted-foreground) 0%,
-    var(--foreground) 40%,
-    var(--muted-foreground) 80%
-  );
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: nex-text-shimmer var(--motion-loop-skeleton) linear infinite;
+.nex-agent-run-outcome {
+  color: var(--muted-foreground);
+  font-weight: var(--type-weight-regular);
 }
-@keyframes nex-text-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: -100% 0;
-  }
+.nex-agent-run-status.is-live {
+  color: var(--foreground);
+  font-weight: var(--type-weight-semibold);
 }
 .nex-agent-run-state-paused .nex-agent-run-status,
 .nex-agent-run-parked .nex-agent-run-status {

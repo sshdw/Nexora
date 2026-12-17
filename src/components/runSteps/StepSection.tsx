@@ -352,13 +352,15 @@ export const StepSection = memo(function StepSection({
   reverting?: boolean;
 }) {
   const { locale, t } = useStrings();
-  const [open, setOpen] = useState<boolean>(defaultOpen);
+  const [autoOpen, setAutoOpen] = useState(defaultOpen);
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen ?? autoOpen;
   const [wasDefaultOpen, setWasDefaultOpen] = useState(defaultOpen);
   // Reset only on the falling edge. A manually closed command must not
   // reopen when it becomes current again.
   if (wasDefaultOpen !== defaultOpen) {
     setWasDefaultOpen(defaultOpen);
-    if (!defaultOpen) setOpen(false);
+    if (!defaultOpen) setAutoOpen(false);
   }
 
   const bodyId = useId();
@@ -439,7 +441,7 @@ export const StepSection = memo(function StepSection({
         className="nex-agent-step-header"
         aria-expanded={open}
         aria-controls={open || keepBody ? bodyId : undefined}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setManualOpen(!open)}
       >
         <StepLine step={step} live={live} locale={locale} />
         {formattedDuration !== null && (

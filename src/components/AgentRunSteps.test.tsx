@@ -22,6 +22,7 @@
 //! live in conversation.css + the global motion.css gate.
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -2227,5 +2228,139 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     expect(
       screen.getByRole("button", { name: "Hide raw output" })
     ).toBeInTheDocument();
+  });
+});
+
+describe("recorded activity hierarchy", () => {
+  const read = (seq: number) =>
+    stepView({ seq, id: seq, arguments: '{"path":"src/work.ts"}' });
+
+  it("grouping_preserves_approval_failure_and_interruption", () => {
+    const failed = {
+      ...read(3),
+      status: "failed",
+      observation: "File unavailable",
+    };
+    const run = runView({ steps: [read(1), read(2), failed] });
+    const ui = renderRun(run);
+    fireEvent.click(disclosure(ui.container)!);
+    const failure = screen.getByRole("button", { name: /Read.*failed/ });
+    fireEvent.click(failure);
+    expect(screen.getByText("File unavailable")).toBeVisible();
+    const park = {
+      name: "write_file",
+      arguments: "{}",
+      call_id: "approval",
+      timeout_secs: 0,
+      requested_at: 1000,
+    };
+    ui.rerenderRun({ ...run, pending_approval: park });
+    expect(screen.getByRole("button", { name: /Deny/i })).toBeEnabled();
+    ui.rerenderRun({ ...run, status: "interrupted", interrupted: true });
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+  });
+
+  it("highlight_only_for_active_nonparked_run", () => {
+    const run = runView({ steps: [read(1)] });
+    const ui = renderRun(run);
+    expect(
+      ui.container.querySelector(".nex-agent-run-status.is-live")
+    ).toBeVisible();
+    ui.rerenderRun({ ...run, interrupted: true });
+    expect(
+      ui.container.querySelector(".nex-agent-run-status.is-live")
+    ).toBeNull();
+    expect(disclosure(ui.container)).toHaveTextContent("Interrupted");
+  });
+
+  it("keeps a selected single disclosure intact as neighboring repeats arrive", () => {
+    const ui = renderRun(runView({ steps: [read(1)] }));
+    const row = screen.getByRole("button", { name: /Read.*work.ts/ });
+    act(() => row.focus());
+    fireEvent.click(row);
+    ui.rerenderRun(runView({ steps: [read(1), read(2), read(3)] }));
+    expect(screen.getByRole("button", { name: /^Read.*work.ts/ })).toBe(row);
+    expect(row).toHaveFocus();
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByRole("button", { name: /Show 2 tool calls/ })
+    ).toBeVisible();
+  });
+
+  it("does not fold reads across a filtered model event", () => {
+    renderRun(
+      runView({
+        final_content: "Synthetic result",
+        steps: [
+          read(1),
+          stepView({
+            seq: 2,
+            kind: "model_turn",
+            tool_name: null,
+            observation: "Synthetic result",
+          }),
+          read(3),
+        ],
+      })
+    );
+    expect(
+      screen.getAllByRole("button", { name: /^Read.*work.ts/ })
+    ).toHaveLength(2);
+    expect(
+      screen.queryByRole("button", { name: /Show 2 tool calls/ })
+    ).toBeNull();
+  });
+
+  it("leaves manually reopened command output open across later steps", () => {
+    const command = stepView({
+      tool_name: "execute_command",
+      arguments: '{"command":"echo fixture"}',
+    });
+    const ui = renderRun(runView({ steps: [command] }));
+    const row = screen.getByRole("button", { name: /Ran.*echo fixture/ });
+    fireEvent.click(row);
+    fireEvent.click(row);
+    ui.rerenderRun(runView({ steps: [command, read(2)] }));
+    expect(row).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("keeps the recorded thinking and identical model event inside one fold, not twice", () => {
+    const ui = renderRun(
+      runView({
+        thinking: "Fixture summary",
+        steps: [
+          stepView({
+            seq: 1,
+            kind: "model_turn",
+            tool_name: null,
+            observation: "Fixture summary",
+          }),
+        ],
+      })
+    );
+    const line = disclosure(ui.container)!;
+    expect(screen.queryByRole("button", { name: /Thought/ })).toBeNull();
+    fireEvent.click(line);
+    expect(screen.queryByRole("button", { name: "Thinking" })).toBeNull();
+    fireEvent.click(line);
+    expect(screen.getByRole("button", { name: "Thinking" })).toBeVisible();
+  });
+
+  it("leads completed activity with measured time only, outside the final reply", () => {
+    const run = runView({
+      status: "completed",
+      steps: [read(1)],
+      finished_at: 1063,
+      final_content: "Fixture result",
+    });
+    const ui = renderRun(run);
+    const line = disclosure(ui.container)!;
+    expect(line.textContent).toMatch(/^Worked for 1m 3s/);
+    fireEvent.click(line);
+    expect(screen.getByText("Fixture result")).toBeVisible();
+    for (const end of [null, NaN, Infinity, 999]) {
+      ui.rerenderRun({ ...run, finished_at: end });
+      expect(line.textContent).not.toMatch(/Worked for|NaN|Infinity/);
+    }
   });
 });

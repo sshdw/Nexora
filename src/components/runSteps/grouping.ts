@@ -114,7 +114,8 @@ function groupKey(step: AgentStepView): string | null {
 }
 
 export function groupSteps(
-  steps: AgentStepView[]
+  steps: AgentStepView[],
+  inspected: ReadonlySet<number> = new Set()
 ): Array<AgentStepView | StepGroup> {
   const out: Array<AgentStepView | StepGroup> = [];
   let current: StepGroup | null = null;
@@ -125,7 +126,11 @@ export function groupSteps(
       out.push(step);
       continue;
     }
-    if (current !== null && current.key === key) {
+    if (
+      current !== null && current.key === key &&
+      current.steps[current.steps.length - 1].seq === step.seq - 1 &&
+      !inspected.has(current.steps[0].seq) && !inspected.has(step.seq)
+    ) {
       current.steps.push(step);
       continue;
     }
