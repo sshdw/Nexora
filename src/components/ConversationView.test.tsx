@@ -24,6 +24,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 
 import { tr } from "../lib/strings";
 import type { Attachment, CommandError, Message, WorkQueueItem } from "../lib/tauri";
@@ -240,6 +241,7 @@ function switchModeViaSlash(command: "/chat" | "/agent") {
 }
 
 beforeEach(() => {
+  vi.mocked(listen).mockReset();
   conversationMessages = [];
   draftAttachments = [];
   agentRuns = [];
@@ -931,6 +933,40 @@ describe("agent admission and authoritative thread history", () => {
     return { list, start: vi.spyOn(api, "runNextWorkItem") };
   }
 
+  it("keeps two identical same-second inputs with the runs identified by direct and automatic receipts", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    const events = await captureThreadEvents();
+    const first: Message = { id: 201, conversation_id: 1, role: "user", content: "Repeat",
+      created_at: 1000, provider_id: null, model_name: null };
+    const previous: AgentRunView = { run_id: 14, conversation_id: 1, status: "completed", model: "test",
+      started_at: 1000, finished_at: 1000, error: null, steps: [], steps_loaded: true,
+      total_steps: 0, pending_approval: null };
+    startAgentRunMock.mockImplementationOnce(async () => {
+      stored.push(first);
+      agentRuns = [previous]; // This run finished before its admission response arrived.
+      return { run_id: 14, user_message_id: 201 };
+    });
+    render(pane("Repeat"));
+    await waitFor(() => expect(history).toHaveBeenCalledWith(1));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    const thread = screen.getByRole("log");
+    await within(thread).findByRole("region", { name: "Agent run 14" });
+
+    stored.push({ ...first, id: 205 });
+    agentRuns = [{ ...previous, run_id: 17, status: "running", finished_at: null }, previous];
+    const notice = { conversation_id: 1, auto_started_run_id: 17, user_message_id: 205 };
+    await act(async () => {
+      events.get("work-queue-updated")!(notice);
+      events.get("work-queue-updated")!(notice);
+    });
+    const firstRun = within(thread).getByRole("region", { name: "Agent run 14" });
+    const secondRun = await within(thread).findByRole("region", { name: "Agent run 17" });
+    expect(thread.querySelector('[data-message-id="201"]')?.nextElementSibling).toBe(firstRun);
+    expect(thread.querySelector('[data-message-id="205"]')?.nextElementSibling).toBe(secondRun);
+    expect(within(thread).getAllByText("Repeat")).toHaveLength(2);
+  });
+
   it("shows one persisted queued turn before its run finishes, without waiting for the queue refresh", async () => {
     const stored: Message[] = [];
     const history = await routeStoredHistory(stored);
@@ -945,11 +981,12 @@ describe("agent admission and authoritative thread history", () => {
         id: 62, conversation_id: 1, role: "user", content: "Queued request",
         provider_id: null, model_name: null, created_at: 1000,
       });
+      stored.push({ ...stored[0], id: 63 });
       agentRuns = [...agentRuns, {
         ...agentRuns[0], run_id: 102, started_at: 1000, finished_at: null, status: "running",
       }];
       list.mockReturnValueOnce(queuedListRefresh);
-      return { run_id: 102 };
+      return { run_id: 102, user_message_id: 62 };
     });
     const setDraft = vi.fn();
     render(pane("Unrelated draft", setDraft));
@@ -971,6 +1008,25 @@ describe("agent admission and authoritative thread history", () => {
     } finally {
       await act(async () => { finishQueueRead([]); });
     }
+  });
+
+  it("reconciles persisted history after a rejected queue claim without clearing the draft", async () => {
+    const stored: Message[] = [];
+    await routeStoredHistory(stored);
+    const { start } = await routePausedQueue();
+    start.mockImplementationOnce(async () => {
+      stored.push({ id: 64, conversation_id: 1, role: "user", content: "Written before rejection",
+        provider_id: null, model_name: null, created_at: 1000 });
+      throw { kind: "request", message: "Queue admission rejected" };
+    });
+    const setDraft = vi.fn();
+    render(pane("Unsent", setDraft));
+    fireEvent.click(await screen.findByRole("button", { name: "Run next" }));
+    const thread = screen.getByRole("log");
+    expect(await within(thread).findByText("Written before rejection")).toBeInTheDocument();
+    expect(thread.querySelectorAll('[data-message-id="64"]')).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Queue admission rejected");
+    expect(setDraft).not.toHaveBeenCalled();
   });
 
   async function captureThreadEvents(firstQueueReady?: Promise<void>, disposeFirst = vi.fn()) {

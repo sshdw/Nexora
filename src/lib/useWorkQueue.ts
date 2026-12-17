@@ -8,6 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 
 import {
   type WorkQueueItem,
+  type AcceptedRun,
   cancelWorkQueueItem,
   enqueueWorkItem,
   formatIpcError,
@@ -31,17 +32,18 @@ export interface WorkQueueStore {
   updateItem: (itemId: number, content: string) => Promise<WorkQueueItem>;
   moveItem: (itemId: number, direction: "up" | "down") => Promise<void>;
   cancelItem: (itemId: number) => Promise<void>;
-  runNext: (onAccepted?: () => Promise<void>) => Promise<number | null>;
+  runNext: (onAccepted?: (accepted: AcceptedRun) => Promise<void>) => Promise<number | null>;
 }
 
 interface WorkQueueUpdatedPayload {
   conversation_id: number;
   auto_started_run_id?: number;
+  user_message_id?: number;
 }
 
 export function useWorkQueue(
   conversationId: number,
-  reconcileHistory?: () => void
+  reconcileHistory?: (accepted?: AcceptedRun) => void
 ): WorkQueueStore {
   const [items, setItems] = useState<WorkQueueItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -88,7 +90,7 @@ export function useWorkQueue(
       const runId = payload.auto_started_run_id;
       if (runId !== undefined && !seenAutomaticRuns.has(runId)) {
         seenAutomaticRuns.add(runId);
-        reconcileHistoryRef.current?.();
+        reconcileHistoryRef.current?.({ run_id: runId, user_message_id: payload.user_message_id });
       }
     })
       .then((dispose) => {
@@ -171,10 +173,10 @@ export function useWorkQueue(
   );
 
   const runNext = useCallback(
-    async (onAccepted?: () => Promise<void>): Promise<number | null> => {
+    async (onAccepted?: (accepted: AcceptedRun) => Promise<void>): Promise<number | null> => {
       const res = await runNextWorkItem(conversationId);
       // Queue reconciliation must not delay rendering the accepted turn.
-      await Promise.all([reload(), res ? onAccepted?.() : undefined]);
+      await Promise.all([reload(), res ? onAccepted?.(res) : undefined]);
       return res?.run_id ?? null;
     },
     [conversationId, reload]

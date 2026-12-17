@@ -237,7 +237,8 @@ impl MessageRepository<'_> {
     /// Rows are filtered only by `conversation_id` and ordered by `created_at`
     /// ascending, the ordering defined by DATABASE.md §7.2 ("SELECT by
     /// `conversation_id` ordered by `created_at`"), which preserves strict
-    /// chronological order within a conversation per FR-005. No pagination,
+    /// chronological order within a conversation per FR-005. The message ID
+    /// breaks ties within one second, not across tables. No pagination,
     /// filtering, search, or archive logic is applied here.
     ///
     /// # Errors
@@ -248,7 +249,7 @@ impl MessageRepository<'_> {
         let mut stmt = conn.prepare(
             "SELECT id, conversation_id, role, content, provider_id, \
              model_name, created_at FROM messages \
-             WHERE conversation_id = ?1 ORDER BY created_at",
+             WHERE conversation_id = ?1 ORDER BY created_at, id",
         )?;
         let rows = stmt.query_map([conversation_id], |row| {
             Ok(Message {

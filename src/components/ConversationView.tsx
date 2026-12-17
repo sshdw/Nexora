@@ -44,6 +44,7 @@ import {
   resumeAgentRun,
   startAgentRun,
   type AccessProfile,
+  type AcceptedRun,
   type CompactionResult,
   type ConnectionModelCapabilities,
   type PlanDecisionKind,
@@ -56,6 +57,7 @@ import { useAttachments } from "../lib/useAttachments";
 import { useComposerContext, type ComposerPromptDraftStore } from "../lib/useComposerContext";
 import { useConversation } from "../lib/useConversation";
 import { useReducedMotion } from "../lib/useReducedMotion";
+import { orderThread, useAcceptedTurnLinks } from "../lib/acceptedTurnOrder";
 import { useWorkQueue } from "../lib/useWorkQueue";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import AgentRunSteps from "./AgentRunSteps";
@@ -236,9 +238,11 @@ export default function ConversationView({
     applyPlanDecision,
     killSubagent,
   } = useAgentRun(conversationId);
-  const reconcileQueueHistory = useCallback(() => {
+  const { links: acceptedLinks, remember: rememberAccepted } = useAcceptedTurnLinks(conversationId);
+  const reconcileQueueHistory = useCallback((receipt?: AcceptedRun) => {
+    rememberAccepted(receipt);
     void reloadChat({ silent: true });
-  }, [reloadChat]);
+  }, [reloadChat, rememberAccepted]);
   const {
     items: queueItems,
     enqueue: enqueueQueueItem,
@@ -913,7 +917,7 @@ export default function ConversationView({
         const submittedDraft = chatDraftRef.current;
         let accepted = false;
         try {
-          await startAgentRun(
+          const receipt = await startAgentRun(
             conversationId,
             content,
             selectedProvider,
@@ -924,6 +928,7 @@ export default function ConversationView({
             ...(references ? [references] : [])
           );
           accepted = true;
+          rememberAccepted(receipt);
           if (!preserveDraft) {
             clearAcceptedDraft(submittedDraft);
             promptContext.consumeSelection();
@@ -980,6 +985,7 @@ export default function ConversationView({
       refreshAttachments,
       reloadAgent,
       reloadChat,
+      rememberAccepted,
       selectedModel,
       selectedProvider,
       send,
@@ -1087,37 +1093,26 @@ export default function ConversationView({
   const handleRunNextQueued = useCallback(async () => {
     setAgentError(null);
     try {
-      await runNextQueueItem(async () => {
+      await runNextQueueItem(async (receipt) => {
+        rememberAccepted(receipt);
         // The promoted item is now a persisted user turn, not a draft.
         await Promise.allSettled([reloadChat({ silent: true }), reloadAgent()]);
       });
     } catch (e) {
       setAgentError(formatIpcError(e));
+      // As for a direct start, rejection can follow persistence. Recover
+      // only the turns the backend actually wrote, without inventing a link.
+      await Promise.allSettled([reloadChat({ silent: true }), reloadAgent()]);
     }
-  }, [runNextQueueItem, reloadAgent, reloadChat]);
+  }, [runNextQueueItem, reloadAgent, reloadChat, rememberAccepted]);
 
   // Chronological thread: messages and agent runs interleaved by timestamp
   // (Task 5.1 DP-6). Memoized per AC-203 (review 03 §2): the array identity
   // is stable across renders that touch neither `messages` nor `runs`, so a
   // keystroke in the composer no longer rebuilds the whole thread.
-  const threadItems: Array<
-    | { kind: "message"; ts: number; message: (typeof messages)[number] }
-    | { kind: "run"; ts: number; run: (typeof runs)[number] }
-  > = useMemo(
-    () =>
-      [
-        ...messages.map((m) => ({
-          kind: "message" as const,
-          ts: m.created_at,
-          message: m,
-        })),
-        ...runs.map((r) => ({
-          kind: "run" as const,
-          ts: r.started_at,
-          run: r,
-        })),
-      ].sort((a, b) => a.ts - b.ts),
-    [messages, runs]
+  const threadItems = useMemo(
+    () => orderThread(messages, runs, acceptedLinks),
+    [messages, runs, acceptedLinks]
   );
 
   // Stagger order for the spatial slide-in: genuinely inserted messages

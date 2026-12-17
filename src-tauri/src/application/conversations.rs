@@ -1992,6 +1992,37 @@ mod tests {
     }
 
     #[test]
+    fn history_breaks_timestamp_ties_by_durable_message_id() {
+        let db = test_db();
+        let service = ConversationService::new(&db);
+        let chat = service.create("Tied timestamps").unwrap();
+        // Make an unspecified order observable without relying on a particular
+        // real-world planner or changing the production schema.
+        db.lock()
+            .unwrap()
+            .execute_batch(
+                "DROP INDEX messages_conversation_order;
+                 CREATE INDEX messages_conversation_order
+                    ON messages (conversation_id, created_at, id DESC);",
+            )
+            .unwrap();
+        // Pin the timestamp in the fixture rather than depending on the
+        // test schema's clock default or the speed of two successive writes.
+        let timestamp = 1_000;
+        db.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO messages (id, conversation_id, role, content, created_at)
+                 VALUES (71, ?1, 'user', 'Repeat', ?2), (72, ?1, 'user', 'Repeat', ?2)",
+                rusqlite::params![chat, timestamp],
+            )
+            .unwrap();
+        let rows = service.history(chat).unwrap();
+        assert_eq!([rows[0].created_at, rows[1].created_at], [timestamp; 2]);
+        assert_eq!([rows[0].id, rows[1].id], [71, 72]);
+    }
+
+    #[test]
     fn successful_send_persists_user_then_assistant_message() {
         let db = test_db();
         let provider_id = ProviderRepository::new(&db)

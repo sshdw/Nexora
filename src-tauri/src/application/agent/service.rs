@@ -738,6 +738,41 @@ pub(crate) fn start_run_with_options(
     preset: RunPreset,
     options: RunLaunchOptions,
 ) -> Result<i64, AgentRunError> {
+    admit_run_with_options(
+        db,
+        registry,
+        host,
+        executor,
+        workspace_root,
+        request,
+        mode,
+        preset,
+        options,
+    )
+    .map(|accepted| accepted.run_id)
+}
+
+/// IDs from the actual writes, not an association reconstructed from history.
+/// A continuation or an internal launch without an ordinary user turn has no link.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct AcceptedRun {
+    pub run_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_message_id: Option<i64>,
+}
+
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
+pub(crate) fn admit_run_with_options(
+    db: &Database,
+    registry: Arc<AgentRunRegistry>,
+    host: Arc<dyn AgentRunHost>,
+    executor: Arc<dyn ProviderExecutor + Send + Sync>,
+    workspace_root: PathBuf,
+    request: AgentRunRequest,
+    mode: AutonomyMode,
+    preset: RunPreset,
+    options: RunLaunchOptions,
+) -> Result<AcceptedRun, AgentRunError> {
     let access = super::access::AccessContext::root(db).with_workspace(&workspace_root);
     start_run_scoped_with_options(
         db,
@@ -886,6 +921,7 @@ fn start_run_scoped(
         access,
         RunLaunchOptions::default(),
     )
+    .map(|accepted| accepted.run_id)
 }
 
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
@@ -900,7 +936,7 @@ fn start_run_scoped_with_options(
     preset: RunPreset,
     access: super::access::AccessContext,
     options: RunLaunchOptions,
-) -> Result<i64, AgentRunError> {
+) -> Result<AcceptedRun, AgentRunError> {
     if super::tools::path_safety::check_private(&workspace_root).is_err() {
         return Err(AgentRunError::WorkspaceProtected);
     }
@@ -1005,7 +1041,7 @@ fn start_run_claimed(
     preset: RunPreset,
     access: super::access::AccessContext,
     options: RunLaunchOptions,
-) -> Result<i64, AgentRunError> {
+) -> Result<AcceptedRun, AgentRunError> {
     // Load the persisted history BEFORE persisting the current user
     // message (agent memory slice): after the persist the current turn is
     // already in the table, so loading first is what makes it appear exactly
@@ -1039,28 +1075,29 @@ fn start_run_claimed(
 
     // Prepare and link current attachments synchronously before spawning.
     // Current bytes are appended by the runner exactly once, after history.
-    let current_attachments = if options.persist_user_message && options.source.is_none() {
-        ConversationService::new(db)
-            .persist_user_message_with_attachments(
-                request.conversation_id,
-                &request.user_request,
-                &request.provider,
-                &request.model,
-                &options.attachment_ids,
-            )
-            .map(|(_, attachments)| attachments)
-            .map_err(|err| match err {
-                crate::application::conversations::ConversationError::NotFound { id } => {
-                    AgentRunError::ConversationNotFound { id }
-                }
-                crate::application::conversations::ConversationError::Database(err) => {
-                    AgentRunError::Database(err)
-                }
-                other => AgentRunError::Attachment(other),
-            })?
-    } else {
-        Vec::new()
-    };
+    let (user_message_id, current_attachments) =
+        if options.persist_user_message && options.source.is_none() {
+            ConversationService::new(db)
+                .persist_user_message_with_attachments(
+                    request.conversation_id,
+                    &request.user_request,
+                    &request.provider,
+                    &request.model,
+                    &options.attachment_ids,
+                )
+                .map(|(id, attachments)| (Some(id), attachments))
+                .map_err(|err| match err {
+                    crate::application::conversations::ConversationError::NotFound { id } => {
+                        AgentRunError::ConversationNotFound { id }
+                    }
+                    crate::application::conversations::ConversationError::Database(err) => {
+                        AgentRunError::Database(err)
+                    }
+                    other => AgentRunError::Attachment(other),
+                })?
+        } else {
+            (None, Vec::new())
+        };
 
     // Create the linked run row (D50) before spawning the run that adopts it.
     let checkpoint_store = host.checkpoint_store();
@@ -1175,7 +1212,10 @@ fn start_run_claimed(
         current_attachments,
         options.prompt_context,
     )?;
-    Ok(run_id)
+    Ok(AcceptedRun {
+        run_id,
+        user_message_id,
+    })
 }
 
 /// Spawn the run thread and the forwarder thread (design §2.1).
@@ -4277,6 +4317,41 @@ mod tests {
                 .pop_front()
                 .expect("unexpected model turn")
         }
+    }
+
+    #[test]
+    fn admission_reports_the_new_persisted_user_id_not_an_identical_prior_turn() {
+        let (db, workspace, rx, host) = setup("accepted-user-id");
+        let conversations = ConversationService::new(&db);
+        let conversation_id = conversations.create("Identical turns").unwrap();
+        let prior = conversations
+            .persist_user_message(conversation_id, "Repeat")
+            .unwrap();
+        let accepted = admit_run_with_options(
+            &db,
+            Arc::new(AgentRunRegistry::default()),
+            host,
+            Arc::new(CapturingScriptedExecutor::new(vec![Ok(text_response(
+                "Done",
+            ))])),
+            workspace.clone(),
+            request(conversation_id, "Repeat"),
+            AutonomyMode::Supervised,
+            RunPreset::Coding,
+            RunLaunchOptions::default(),
+        )
+        .unwrap();
+        collect_frames(&rx);
+        let history = conversations.history(conversation_id).unwrap();
+        let users: Vec<_> = history.iter().filter(|row| row.role == "user").collect();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].id, prior);
+        assert_eq!(accepted.user_message_id, Some(users[1].id));
+        assert_eq!(
+            list_runs_for_conversation(&db, conversation_id).unwrap()[0].id,
+            accepted.run_id
+        );
+        std::fs::remove_dir_all(workspace).unwrap();
     }
 
     #[test]

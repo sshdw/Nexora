@@ -285,8 +285,14 @@ export type AgentRunEventPayload =
 // NOTE: command ARGS are camelCase (Tauri v2); payloads/events stay snake_case
 // (serde `rename_all = "snake_case"`) — never align one to the other.
 
+/** Receipt for an accepted run. Only an ordinary persisted input has a message ID. */
+export interface AcceptedRun {
+  run_id: number;
+  user_message_id?: number;
+}
+
 /** Start one opt-in agent run for `conversationId` (Task 5.1).
- * Returns `{ run_id }` immediately; the run streams via `agent-run-event`. */
+ * Returns its admission receipt immediately; the run streams via `agent-run-event`. */
 export function startAgentRun(
   conversationId: number,
   content: string,
@@ -296,8 +302,8 @@ export function startAgentRun(
   isPlan?: boolean | null,
   attachmentIds: number[] = [],
   promptReferences?: PromptReferences
-): Promise<{ run_id: number }> {
-  return invoke<{ run_id: number }>("start_agent_run", {
+): Promise<AcceptedRun> {
+  return invoke<AcceptedRun>("start_agent_run", {
     conversationId,
     content,
     provider,
@@ -896,8 +902,8 @@ export function cancelWorkQueueItem(itemId: number): Promise<void> {
 /** Manually claim and start the next queued work item in `conversationId`. */
 export function runNextWorkItem(
   conversationId: number
-): Promise<{ run_id: number } | null> {
-  return invoke<{ run_id: number } | null>("run_next_work_item", {
+): Promise<AcceptedRun | null> {
+  return invoke<AcceptedRun | null>("run_next_work_item", {
     conversationId,
   });
 }
