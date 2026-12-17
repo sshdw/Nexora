@@ -39,6 +39,7 @@ interface WorkQueueUpdatedPayload {
   conversation_id: number;
   auto_started_run_id?: number;
   user_message_id?: number;
+  auto_admission_failed?: boolean;
 }
 
 export function useWorkQueue(
@@ -84,13 +85,20 @@ export function useWorkQueue(
     let unlisten: (() => void) | undefined;
     const isCurrent = () => !cancelled && convRef.current === conversationId;
     const seenAutomaticRuns = new Set<number>();
+    let reconciledAdmission = false;
     listen<WorkQueueUpdatedPayload>("work-queue-updated", ({ payload }) => {
       if (!isCurrent() || payload?.conversation_id !== conversationId) return;
       void reload();
       const runId = payload.auto_started_run_id;
       if (runId !== undefined && !seenAutomaticRuns.has(runId)) {
         seenAutomaticRuns.add(runId);
+        reconciledAdmission = true;
         reconcileHistoryRef.current?.({ run_id: runId, user_message_id: payload.user_message_id });
+      } else if (payload.auto_admission_failed === true) {
+        // A failed claim may have already written a user row. The backend
+        // won't give it an accepted-run receipt; reconcile without a link.
+        reconciledAdmission = true;
+        reconcileHistoryRef.current?.();
       }
     })
       .then((dispose) => {
@@ -102,7 +110,7 @@ export function useWorkQueue(
         // A promotion can commit after the initial history snapshot but
         // before the listener is installed. Catch up from persisted data
         // once, unless an already-delivered promotion did that read.
-        if (seenAutomaticRuns.size === 0) reconcileHistoryRef.current?.();
+        if (!reconciledAdmission) reconcileHistoryRef.current?.();
       })
       .catch(() => {
         /* Test environments without event mock still refresh via mutations. */

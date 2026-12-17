@@ -113,30 +113,52 @@ impl AgentRunHost for TauriAgentHost {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-struct WorkQueueUpdatedPayload {
-    conversation_id: i64,
-    // Ephemeral notice for automatic admission only. A successful ordinary
-    // launch has committed the prompt before it returns the accepted run ID.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    auto_started_run_id: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    user_message_id: Option<i64>,
+#[derive(Debug, Clone, Copy)]
+enum WorkQueueUpdate {
+    Changed,
+    AutoAccepted(AcceptedRun),
+    AutoRejected,
 }
 
-fn emit_work_queue_updated(
-    app: &AppHandle,
-    conversation_id: i64,
-    auto_started: Option<AcceptedRun>,
-) {
+#[derive(Debug, Clone, serde::Serialize)]
+struct WorkQueueUpdatedPayload {
+    #[serde(rename = "conversation_id")]
+    conversation: i64,
+    // An ordinary start commits the input before returning a run. A rejected
+    // automatic attempt can also fail after writing the input.
+    #[serde(
+        rename = "auto_started_run_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    accepted_run: Option<i64>,
+    #[serde(rename = "user_message_id", skip_serializing_if = "Option::is_none")]
+    accepted_prompt: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_admission_failed: Option<bool>,
+}
+
+impl WorkQueueUpdatedPayload {
+    fn new(conversation: i64, update: WorkQueueUpdate) -> Self {
+        let (accepted_run, accepted_prompt, auto_admission_failed) = match update {
+            WorkQueueUpdate::Changed => (None, None, None),
+            WorkQueueUpdate::AutoAccepted(receipt) => {
+                (Some(receipt.run_id), receipt.user_message_id, None)
+            }
+            WorkQueueUpdate::AutoRejected => (None, None, Some(true)),
+        };
+        Self {
+            conversation,
+            accepted_run,
+            accepted_prompt,
+            auto_admission_failed,
+        }
+    }
+}
+
+fn emit_work_queue_updated(app: &AppHandle, conversation_id: i64, update: WorkQueueUpdate) {
     if let Err(err) = app.emit(
         "work-queue-updated",
-        WorkQueueUpdatedPayload {
-            conversation_id,
-            auto_started_run_id: auto_started.map(|accepted| accepted.run_id),
-            user_message_id: auto_started.and_then(|accepted| accepted.user_message_id),
-        },
+        WorkQueueUpdatedPayload::new(conversation_id, update),
     ) {
         log::warn!("work queue event emission failed: {err}");
     }
@@ -288,7 +310,7 @@ fn advance_work_queue_on_completion(
     let Ok(Some(item)) = work_queue::claim_next(db, conversation_id) else {
         return;
     };
-    let auto_started = match launch_run_from_shell(
+    let update = match launch_run_from_shell(
         app,
         db,
         registry,
@@ -305,15 +327,15 @@ fn advance_work_queue_on_completion(
     ) {
         Ok(accepted) => {
             let _ = work_queue::finish_claimed(db, item.id, true);
-            Some(accepted)
+            WorkQueueUpdate::AutoAccepted(accepted)
         }
         Err(err) => {
             log::warn!("work queue auto-advance failed to launch run: {err:?}");
             let _ = work_queue::revert_claim(db, item.id);
-            None
+            WorkQueueUpdate::AutoRejected
         }
     };
-    emit_work_queue_updated(app, conversation_id, auto_started);
+    emit_work_queue_updated(app, conversation_id, update);
 }
 
 impl TauriAgentHost {
@@ -1243,7 +1265,7 @@ pub(crate) fn enqueue_work_item(
         effort.as_deref(),
     )
     .map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, conversation_id, None);
+    emit_work_queue_updated(&app, conversation_id, WorkQueueUpdate::Changed);
     Ok(item)
 }
 
@@ -1266,7 +1288,7 @@ pub(crate) fn update_work_queue_item(
 ) -> Result<WorkQueueItem, CommandError> {
     let item =
         work_queue::update_content(db.inner(), item_id, &content).map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, item.conversation_id, None);
+    emit_work_queue_updated(&app, item.conversation_id, WorkQueueUpdate::Changed);
     Ok(item)
 }
 
@@ -1280,7 +1302,7 @@ pub(crate) fn reorder_work_queue(
 ) -> Result<Vec<WorkQueueItem>, CommandError> {
     let items = work_queue::reorder(db.inner(), conversation_id, &ordered_ids)
         .map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, conversation_id, None);
+    emit_work_queue_updated(&app, conversation_id, WorkQueueUpdate::Changed);
     Ok(items)
 }
 
@@ -1293,7 +1315,7 @@ pub(crate) fn cancel_work_queue_item(
 ) -> Result<(), CommandError> {
     let conversation_id =
         work_queue::cancel_item(db.inner(), item_id).map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, conversation_id, None);
+    emit_work_queue_updated(&app, conversation_id, WorkQueueUpdate::Changed);
     Ok(())
 }
 
@@ -1331,12 +1353,12 @@ pub(crate) async fn run_next_work_item(
         ) {
             Ok(accepted) => {
                 let _ = work_queue::finish_claimed(&db_client, item.id, true);
-                emit_work_queue_updated(&handle, conversation_id, None);
+                emit_work_queue_updated(&handle, conversation_id, WorkQueueUpdate::Changed);
                 Ok(Some(accepted))
             }
             Err(err) => {
                 let _ = work_queue::revert_claim(&db_client, item.id);
-                emit_work_queue_updated(&handle, conversation_id, None);
+                emit_work_queue_updated(&handle, conversation_id, WorkQueueUpdate::Changed);
                 Err(err)
             }
         }
@@ -1431,24 +1453,29 @@ mod tests {
     use crate::application::execution::RequestError;
 
     #[test]
-    fn queue_update_only_serializes_an_automatic_acceptance_when_present() {
+    fn queue_update_distinguishes_changes_and_automatic_admission_outcomes() {
+        let wire = |update| serde_json::to_value(WorkQueueUpdatedPayload::new(3, update)).unwrap();
         assert_eq!(
-            serde_json::to_value(WorkQueueUpdatedPayload {
-                conversation_id: 3,
-                auto_started_run_id: None,
-                user_message_id: None,
-            })
-            .unwrap(),
+            wire(WorkQueueUpdate::Changed),
             serde_json::json!({"conversation_id": 3}),
         );
         assert_eq!(
-            serde_json::to_value(WorkQueueUpdatedPayload {
-                conversation_id: 3,
-                auto_started_run_id: Some(41),
+            wire(WorkQueueUpdate::AutoAccepted(AcceptedRun {
+                run_id: 41,
                 user_message_id: Some(67),
-            })
-            .unwrap(),
+            })),
             serde_json::json!({"conversation_id": 3, "auto_started_run_id": 41, "user_message_id": 67}),
+        );
+        assert_eq!(
+            wire(WorkQueueUpdate::AutoAccepted(AcceptedRun {
+                run_id: 41,
+                user_message_id: None,
+            })),
+            serde_json::json!({"conversation_id": 3, "auto_started_run_id": 41}),
+        );
+        assert_eq!(
+            wire(WorkQueueUpdate::AutoRejected),
+            serde_json::json!({"conversation_id": 3, "auto_admission_failed": true}),
         );
     }
 

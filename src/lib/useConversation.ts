@@ -170,7 +170,7 @@ export function useConversation(
           "agent-run-event",
           (event) => {
             const payload = event.payload;
-            if (payload.type !== "finished") return;
+            if (cancelled || payload.type !== "finished") return;
             if (payload.event.conversation_id !== activeConversationRef.current)
               return;
             void reload({ silent: true });

@@ -933,6 +933,65 @@ describe("agent admission and authoritative thread history", () => {
     return { list, start: vi.spyOn(api, "runNextWorkItem") };
   }
 
+  it("reads an automatic rejection after the preceding Finished read, without guessing a run link", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    await routePausedQueue();
+    const events = await captureThreadEvents();
+    const setDraft = vi.fn();
+    render(pane("Unsent", setDraft));
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      events.get("agent-run-event")!({ type: "finished", run_id: 80, event: {
+        conversation_id: 1, status: "completed", final_content: "Done", error: null,
+      } });
+    });
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(3));
+    stored.push({ id: 76, conversation_id: 1, role: "user", content: "Written before rejection",
+      provider_id: null, model_name: null, created_at: 1000 });
+    const queueEvent = events.get("work-queue-updated")!;
+    await act(async () => {
+      queueEvent({ conversation_id: 1 }); // Ordinary update: no history read.
+      queueEvent({ conversation_id: 2, auto_admission_failed: true });
+    });
+    expect(history).toHaveBeenCalledTimes(3);
+    await act(async () => { queueEvent({ conversation_id: 1, auto_admission_failed: true }); });
+    const thread = screen.getByRole("log");
+    await within(thread).findByText("Written before rejection");
+    expect(history).toHaveBeenCalledTimes(4);
+    expect(thread.querySelectorAll('[data-message-id="76"]')).toHaveLength(1);
+    expect(within(thread).getAllByRole("region")).toHaveLength(1); // Only the pre-existing run.
+    expect(setDraft).not.toHaveBeenCalled();
+  });
+
+  it("reads a live run with no queue notice and links only when a receipt arrives", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    await routePausedQueue();
+    const events = await captureThreadEvents();
+    const view = render(pane("Unsent"));
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2));
+    const previous = agentRuns[0];
+    stored.push(...[77, 78].map((id): Message => ({ id, conversation_id: 1, role: "user", content: "Repeat",
+      provider_id: null, model_name: null, created_at: 1000 })));
+    const live = { ...previous, run_id: 108, started_at: 1000, finished_at: null, status: "running" };
+    agentRuns = [previous, live]; // Run projection arrived, but no queue notice.
+    view.rerender(pane("Unsent"));
+    const thread = screen.getByRole("log");
+    const run = await within(thread).findByRole("region", { name: "Agent run 108" });
+    await waitFor(() => expect(within(thread).getAllByText("Repeat")).toHaveLength(2));
+    expect(thread.querySelector('[data-message-id="77"]')?.nextElementSibling).not.toBe(run);
+    expect(history).toHaveBeenCalledTimes(3);
+    agentRuns = [previous, { ...live, steps_loaded: false }];
+    view.rerender(pane("Unsent"));
+    expect(history).toHaveBeenCalledTimes(3);
+    await act(async () => { events.get("work-queue-updated")!({
+      conversation_id: 1, auto_started_run_id: 108, user_message_id: 77,
+    }); });
+    expect(history).toHaveBeenCalledTimes(4);
+    expect(thread.querySelector('[data-message-id="77"]')?.nextElementSibling).toBe(run);
+  });
+
   it("keeps two identical same-second inputs with the runs identified by direct and automatic receipts", async () => {
     const stored: Message[] = [];
     const history = await routeStoredHistory(stored);
@@ -1077,14 +1136,14 @@ describe("agent admission and authoritative thread history", () => {
     agentRuns = [{ ...agentRuns[0], run_id: 107, started_at: 1000, finished_at: null, status: "running" }];
     expect(handlers.has("work-queue-updated")).toBe(false);
     handlers.get("work-queue-updated")?.({ conversation_id: 1, auto_started_run_id: 107 });
-    rerender(pane("Unrelated draft", setDraft));
-    const run = await within(thread).findByRole("region", { name: "Agent run 107" });
     expect(thread.querySelector('[data-message-id="75"]')).toBeNull();
-
     await act(async () => { register(); });
     expect(thread.querySelectorAll('[data-message-id="75"]')).toHaveLength(1);
-    expect(thread.querySelector('[data-message-id="75"]')?.nextElementSibling).toBe(run);
     expect(history).toHaveBeenCalledTimes(2);
+
+    rerender(pane("Unrelated draft", setDraft));
+    const run = await within(thread).findByRole("region", { name: "Agent run 107" });
+    expect(thread.querySelector('[data-message-id="75"]')?.nextElementSibling).toBe(run);
     expect(setDraft).not.toHaveBeenCalled();
   });
 

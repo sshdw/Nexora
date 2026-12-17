@@ -239,10 +239,32 @@ export default function ConversationView({
     killSubagent,
   } = useAgentRun(conversationId);
   const { links: acceptedLinks, remember: rememberAccepted } = useAcceptedTurnLinks(conversationId);
+  const reconciledRuns = useMemo(() => new Set<number>(), [conversationId]);
   const reconcileQueueHistory = useCallback((receipt?: AcceptedRun) => {
     rememberAccepted(receipt);
+    // A real notice may follow the live-run fallback. Honor the latter read
+    // independently so an earlier transient history failure can recover.
+    if (receipt) reconciledRuns.add(receipt.run_id);
     void reloadChat({ silent: true });
-  }, [reloadChat, rememberAccepted]);
+  }, [reloadChat, rememberAccepted, reconciledRuns]);
+
+  // A live run may appear through run events even when the queue notice was
+  // missed. Its input was persisted before the run became visible. Read it
+  // without linking anything: only a real admission receipt can do that.
+  useEffect(() => {
+    let needsHistory = false;
+    for (const run of runs) {
+      if (
+        run.conversation_id !== conversationId ||
+        !["running", "paused", "budget_exhausted", "spend_limit_exceeded"].includes(run.status) ||
+        reconciledRuns.has(run.run_id)
+      ) continue;
+      reconciledRuns.add(run.run_id);
+      needsHistory = true;
+    }
+    if (needsHistory) void reloadChat({ silent: true });
+  }, [conversationId, reconciledRuns, reloadChat, runs]);
+
   const {
     items: queueItems,
     enqueue: enqueueQueueItem,
@@ -929,6 +951,7 @@ export default function ConversationView({
           );
           accepted = true;
           rememberAccepted(receipt);
+          if (receipt) reconciledRuns.add(receipt.run_id);
           if (!preserveDraft) {
             clearAcceptedDraft(submittedDraft);
             promptContext.consumeSelection();
@@ -986,6 +1009,7 @@ export default function ConversationView({
       reloadAgent,
       reloadChat,
       rememberAccepted,
+      reconciledRuns,
       selectedModel,
       selectedProvider,
       send,
@@ -1095,6 +1119,7 @@ export default function ConversationView({
     try {
       await runNextQueueItem(async (receipt) => {
         rememberAccepted(receipt);
+        reconciledRuns.add(receipt.run_id);
         // The promoted item is now a persisted user turn, not a draft.
         await Promise.allSettled([reloadChat({ silent: true }), reloadAgent()]);
       });
@@ -1104,7 +1129,7 @@ export default function ConversationView({
       // only the turns the backend actually wrote, without inventing a link.
       await Promise.allSettled([reloadChat({ silent: true }), reloadAgent()]);
     }
-  }, [runNextQueueItem, reloadAgent, reloadChat, rememberAccepted]);
+  }, [runNextQueueItem, reloadAgent, reloadChat, rememberAccepted, reconciledRuns]);
 
   // Chronological thread: messages and agent runs interleaved by timestamp
   // (Task 5.1 DP-6). Memoized per AC-203 (review 03 §2): the array identity
