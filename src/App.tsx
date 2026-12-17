@@ -1569,7 +1569,11 @@ function AppShell() {
                   activeId={tabs.activeId}
                   workspaceRoots={workspace.projectRoots}
                   projectsLoading={workspace.loading}
-                  onRetryProjects={workspace.error && !workspace.root ? workspace.reload : undefined}
+                  projectsPartial={workspace.projectRegistryIncomplete}
+                  onRetryProjects={
+                    workspace.projectRegistryIncomplete || (workspace.error && !workspace.root)
+                      ? workspace.reload : undefined
+                  }
                   activeWorkspaceRoot={workspace.root}
                   liveStatuses={liveStatuses}
                   busy={working || workspace.saving}

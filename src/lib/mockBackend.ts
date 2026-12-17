@@ -1862,6 +1862,7 @@ async function invoke(
         active: mockWorkspaceRoot,
         configured: mockWorkspaceConfigured,
         active_is_implicit: !mockWorkspaceConfigured && !mockWorkspaceRecent.includes(mockWorkspaceRoot),
+        registry_complete: true,
         roots: [
           mockWorkspaceRoot,
           ...mockWorkspaceRecent.filter((p) => p !== mockWorkspaceRoot),
@@ -1884,6 +1885,7 @@ async function invoke(
         active: mockWorkspaceRoot,
         configured: mockWorkspaceConfigured,
         active_is_implicit: !mockWorkspaceConfigured && !mockWorkspaceRecent.includes(mockWorkspaceRoot),
+        registry_complete: true,
         roots: [
           mockWorkspaceRoot,
           ...mockWorkspaceRecent.filter((p) => p !== mockWorkspaceRoot),
@@ -1901,6 +1903,7 @@ async function invoke(
         active: mockWorkspaceRoot,
         configured: mockWorkspaceConfigured,
         active_is_implicit: !mockWorkspaceConfigured && !mockWorkspaceRecent.includes(mockWorkspaceRoot),
+        registry_complete: true,
         roots: [
           mockWorkspaceRoot,
           ...mockWorkspaceRecent.filter((p) => p !== mockWorkspaceRoot),

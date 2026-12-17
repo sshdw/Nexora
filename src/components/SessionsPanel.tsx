@@ -103,6 +103,8 @@ export interface SessionsPanelProps {
   /** Registered workspace roots (`roots_list`). */
   workspaceRoots?: readonly string[];
   projectsLoading?: boolean;
+  /** Partial registry data is visible, but cannot be used for registry writes. */
+  projectsPartial?: boolean;
   onRetryProjects?: () => void;
   /** Currently active global workspace root (`get_workspace_root`). */
   activeWorkspaceRoot?: string | null;
@@ -142,6 +144,7 @@ export default function SessionsPanel({
   activeId,
   workspaceRoots = [],
   projectsLoading = false,
+  projectsPartial = false,
   onRetryProjects,
   activeWorkspaceRoot = null,
   liveStatuses,
@@ -198,6 +201,10 @@ export default function SessionsPanel({
 
   useEffect(() => {
     if (openMenuPath === null) return;
+    if (projectsPartial) {
+      setOpenMenuPath(null);
+      return;
+    }
     menuContainerRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
@@ -208,7 +215,7 @@ export default function SessionsPanel({
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [openMenuPath]);
+  }, [openMenuPath, projectsPartial]);
 
   const filtered = useMemo(() => {
     const needle = trimmedQuery.toLowerCase();
@@ -305,7 +312,8 @@ export default function SessionsPanel({
   const hasAnyContent =
     projectGroups.length > 0 || unboundActive.length > 0 || archived.length > 0;
   const showProjectsSection =
-    projectGroups.length > 0 || (!isFiltering && onAddProject !== undefined);
+    projectGroups.length > 0 || projectsPartial || onRetryProjects !== undefined ||
+    (!isFiltering && onAddProject !== undefined);
 
   const toggleProjectCollapsed = (path: string) => {
     setCollapsedProjects((prev) => {
@@ -509,9 +517,12 @@ export default function SessionsPanel({
       ? group.conversations
       : group.conversations.slice(0, PROJECTS_VISIBLE_LIMIT);
     const remaining = group.conversations.length - visibleConversations.length;
-    const hasMenuActions =
+    // All registry writes (including choosing an active root) can replace
+    // the registry. Don't offer them when only part of it was readable.
+    const hasMenuActions = !projectsPartial && (
       (onSelectProject !== undefined && !group.isActive) ||
-      (onRemoveProject !== undefined && group.registered);
+      (onRemoveProject !== undefined && group.registered)
+    );
     const hasHeaderActions = onNewInProject !== undefined || hasMenuActions;
 
     return (
@@ -714,7 +725,7 @@ export default function SessionsPanel({
                       tooltipSide="top"
                       tooltipAlign="end"
                       label={t("dock.addProject")}
-                      disabled={busy}
+                      disabled={busy || projectsPartial}
                       onClick={async (event) => {
                         const origin = event.currentTarget;
                         const roots = await onAddProject();
@@ -732,7 +743,7 @@ export default function SessionsPanel({
                 <p className="nex-dock-panel-note" role="status">{t("common.loading")}</p>
               ) : onRetryProjects ? (
                 <div className="nex-dock-panel-note" role="status">
-                  {t("common.workspaceUnreachable")}{" "}
+                  {t(projectsPartial ? "dock.projectsPartial" : "common.workspaceUnreachable")}{" "}
                   <button type="button" className="nex-project-show-more" onClick={onRetryProjects}>
                     {t("common.retry")}
                   </button>

@@ -483,7 +483,10 @@ pub(crate) struct RootsList {
     /// True only for an unconfigured active projection known to have no
     /// matching registry entry. Unknown provenance leaves the projection visible.
     pub active_is_implicit: bool,
-    /// Every registered root, active first, de-duplicated.
+    /// Both registry sources were read and decoded completely. When false,
+    /// the effective root and readable entries are usable but not exhaustive.
+    pub registry_complete: bool,
+    /// The effective root followed by readable registry entries, de-duplicated.
     pub roots: Vec<String>,
 }
 
@@ -512,6 +515,7 @@ pub(crate) fn list_roots(db: &Database, default_root: &Path) -> RootsList {
         active: active_text,
         configured: configured_root.is_some(),
         active_is_implicit,
+        registry_complete,
         roots,
     }
 }
@@ -1408,10 +1412,14 @@ mod tests {
         let fallback_path = fallback.to_str().unwrap();
         let other_path = other.to_str().unwrap();
 
-        assert!(list_roots(&db, &fallback).active_is_implicit);
+        let absent = list_roots(&db, &fallback);
+        assert!(absent.active_is_implicit);
+        assert!(absent.registry_complete);
         settings.write(WORKSPACE_ROOTS_KEY, Some("[]")).unwrap();
         settings.write(WORKSPACE_RECENT_KEY, Some("[]")).unwrap();
-        assert!(list_roots(&db, &fallback).active_is_implicit);
+        let empty = list_roots(&db, &fallback);
+        assert!(empty.active_is_implicit);
+        assert!(empty.registry_complete);
 
         let serialized_other = serde_json::to_string(&[other_path]).unwrap();
         settings
@@ -1420,6 +1428,7 @@ mod tests {
         settings.write(WORKSPACE_ROOTS_KEY, Some("[")).unwrap();
         let unknown_modern = list_roots(&db, &fallback);
         assert_eq!(unknown_modern.active, fallback_path);
+        assert!(!unknown_modern.registry_complete);
         assert_eq!(unknown_modern.roots, vec![fallback_path, other_path]);
         assert!(
             !unknown_modern.active_is_implicit,
@@ -1432,6 +1441,7 @@ mod tests {
         settings.write(WORKSPACE_RECENT_KEY, Some("null")).unwrap();
         let unknown_legacy = list_roots(&db, &fallback);
         assert_eq!(unknown_legacy.roots, vec![fallback_path, other_path]);
+        assert!(!unknown_legacy.registry_complete);
         assert!(
             !unknown_legacy.active_is_implicit,
             "invalid legacy list is not absence"
@@ -1447,6 +1457,7 @@ mod tests {
             vec![fallback_path, other_path]
         );
         assert!(!known_registered_legacy.active_is_implicit);
+        assert!(known_registered_legacy.registry_complete);
 
         std::fs::remove_dir_all(other).unwrap();
         std::fs::remove_dir_all(fallback).unwrap();

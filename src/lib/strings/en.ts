@@ -127,6 +127,7 @@ export const en = {
   "dock.clearFilter": "Clear filter",
   "dock.projectsGroup": "Projects",
   "dock.conversationsGroup": "Conversations",
+  "dock.projectsPartial": "The projects list is incomplete.",
   "dock.projectsEmpty": "No projects added",
   "dock.addProject": "Add project",
   "dock.projectNewChat": "New conversation in {name}",

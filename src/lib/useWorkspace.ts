@@ -65,12 +65,16 @@ function toCommandError(error: unknown): CommandError {
   };
 }
 
-export function useWorkspace(): WorkspaceStore & { projectRoots: string[] } {
+export function useWorkspace(): WorkspaceStore & {
+  projectRoots: string[];
+  projectRegistryIncomplete: boolean;
+} {
   const [root, setRoot] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
   const [implicitRoot, setImplicitRoot] = useState<string | null>(null);
   const [roots, setRoots] = useState<string[]>([]);
+  const [projectRegistryIncomplete, setProjectRegistryIncomplete] = useState(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<CommandError | null>(null);
@@ -86,7 +90,9 @@ export function useWorkspace(): WorkspaceStore & { projectRoots: string[] } {
       setRoot(registry.active);
       setConfigured(registry.configured === true);
       if (recents !== null) setRecent(recents);
-      setImplicitRoot(registry.active_is_implicit === true ? registry.active : null);
+      const incomplete = registry.registry_complete !== true;
+      setProjectRegistryIncomplete(incomplete);
+      setImplicitRoot(!incomplete && registry.active_is_implicit === true ? registry.active : null);
       setRoots(registry.roots);
       return registry.roots;
     } catch (error) {
@@ -198,6 +204,7 @@ export function useWorkspace(): WorkspaceStore & { projectRoots: string[] } {
       recent,
       roots,
       projectRoots,
+      projectRegistryIncomplete,
       loading,
       saving,
       error,
@@ -214,6 +221,7 @@ export function useWorkspace(): WorkspaceStore & { projectRoots: string[] } {
       recent,
       roots,
       projectRoots,
+      projectRegistryIncomplete,
       loading,
       saving,
       error,
