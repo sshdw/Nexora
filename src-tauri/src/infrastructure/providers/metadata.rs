@@ -253,7 +253,7 @@ pub(crate) fn probe_connection_metadata(
     match connection_id {
         "anthropic" => {
             let cred = credential.ok_or(MetadataProbeError::AuthFailed)?;
-            let outcome = client.get_json_probe(
+            let outcome = client.get_catalog_json_probe(
                 token,
                 "https://api.anthropic.com/v1/models",
                 Some(Credential::Header {
@@ -268,7 +268,7 @@ pub(crate) fn probe_connection_metadata(
         }
         "gemini" => {
             let cred = credential.ok_or(MetadataProbeError::AuthFailed)?;
-            let outcome = client.get_json_probe(
+            let outcome = client.get_catalog_json_probe(
                 token,
                 "https://generativelanguage.googleapis.com/v1beta/models",
                 Some(Credential::Header {
@@ -297,7 +297,7 @@ pub(crate) fn probe_connection_metadata(
             if connection_id != "openai_compat" && bearer.is_none() {
                 return Err(MetadataProbeError::AuthFailed);
             }
-            let outcome = client.get_json_probe(
+            let outcome = client.get_catalog_json_probe(
                 token,
                 &endpoint,
                 bearer,

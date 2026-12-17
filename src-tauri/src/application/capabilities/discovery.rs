@@ -12,6 +12,8 @@ use crate::infrastructure::providers::metadata::{
     ApiModelMetadata, CatalogPage, MetadataProbeError,
 };
 
+use crate::infrastructure::providers::transport::MAX_CATALOG_COOLDOWN_SECS;
+
 use super::{cache_api_metadata, metadata_cache};
 
 #[derive(Default)]
@@ -73,7 +75,7 @@ pub(crate) fn begin_mutation(id: &str) -> Option<Mutation<'_>> {
     Some(Mutation(id))
 }
 
-fn reserve(id: &str) -> Result<CancellationToken, MetadataProbeError> {
+fn reserve(id: &str, now: &impl Fn() -> Instant) -> Result<CancellationToken, MetadataProbeError> {
     if !fixed(id) {
         return Err(MetadataProbeError::InvalidConfig);
     }
@@ -90,10 +92,11 @@ fn reserve(id: &str) -> Result<CancellationToken, MetadataProbeError> {
     }
     if let Some(wait) = lane
         .retry_at
-        .and_then(|t| t.checked_duration_since(Instant::now()))
+        .and_then(|t| t.checked_duration_since(now()))
+        .filter(|wait| !wait.is_zero())
     {
         return Err(MetadataProbeError::RateLimited(Some(
-            wait.as_secs().saturating_add(1),
+            wait.as_secs() + u64::from(wait.subsec_nanos() != 0),
         )));
     }
     let token = CancellationToken::new();
@@ -145,7 +148,15 @@ pub(super) fn run(
     id: &str,
     fetch: impl FnOnce(&CancellationToken) -> Result<CatalogPage, MetadataProbeError>,
 ) -> Result<Vec<ApiModelMetadata>, MetadataProbeError> {
-    let token = reserve(id)?;
+    run_with_clock(id, fetch, Instant::now)
+}
+
+fn run_with_clock(
+    id: &str,
+    fetch: impl FnOnce(&CancellationToken) -> Result<CatalogPage, MetadataProbeError>,
+    now: impl Fn() -> Instant,
+) -> Result<Vec<ApiModelMetadata>, MetadataProbeError> {
+    let token = reserve(id, &now)?;
     let _flight = Flight(id);
     if token.is_cancelled() {
         return Err(MetadataProbeError::Superseded);
@@ -182,8 +193,12 @@ pub(super) fn run(
             cache_api_metadata(id, &[]);
         }
         Err(MetadataProbeError::RateLimited(seconds)) => {
-            lane.retry_at =
-                Some(Instant::now() + Duration::from_secs(seconds.unwrap_or(60).clamp(1, 86_400)));
+            lane.retry_at = Some(
+                now()
+                    + Duration::from_secs(
+                        seconds.unwrap_or(60).clamp(1, MAX_CATALOG_COOLDOWN_SECS),
+                    ),
+            );
         }
         _ => {}
     }
@@ -393,6 +408,71 @@ mod tests {
             assert!(scheduler().pending.is_empty());
             drop(release);
         });
+    }
+
+    #[test]
+    fn catalog_http_retry_after_survives_rotation_until_exact_expiry() {
+        use crate::infrastructure::providers::metadata::probe_connection_metadata;
+        use std::cell::Cell;
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert_eq!(line, "GET /v1/models HTTP/1.1\r\n");
+            // The numeric header takes precedence over even a usable body hint.
+            let body = r#"{"retry_after":2}"#;
+            write!(stream, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            stream.flush().unwrap();
+        });
+        let id = "gemini";
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        // Synthetic loopback sends no auth. The real metadata GET/429 decoder
+        // feeds the same fixed-route scheduler used for built-in discoveries.
+        let got = run_with_clock(
+            id,
+            |token| probe_connection_metadata(token, "openai_compat", None, Some(&endpoint), &[]),
+            || clock.get(),
+        );
+        assert_eq!(got, Err(MetadataProbeError::RateLimited(Some(120))));
+        server.join().unwrap();
+
+        clock.set(start + Duration::from_secs(31));
+        drop(begin_mutation(id));
+        assert_eq!(
+            run_with_clock(
+                id,
+                |_| panic!("cooldown must block before credential lookup"),
+                || clock.get()
+            ),
+            Err(MetadataProbeError::RateLimited(Some(89)))
+        );
+        clock.set(start + Duration::from_millis(119_500));
+        assert_eq!(
+            run_with_clock(
+                id,
+                |_| panic!("fractional cooldown must still block"),
+                || clock.get()
+            ),
+            Err(MetadataProbeError::RateLimited(Some(1)))
+        );
+        clock.set(start + Duration::from_mins(2));
+        assert_eq!(
+            run_with_clock(id, |_| Ok(partial(vec![])), || clock.get()),
+            Ok(vec![])
+        );
+        scheduler().lanes.remove(id);
     }
 
     #[test]

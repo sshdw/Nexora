@@ -48,6 +48,17 @@ use nexora_core::provider::{
 /// the cap falls back to the header hint or the computed backoff).
 pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1_024;
 
+/// A catalog cooldown gates future reads; unlike generation backoff it
+/// never sleeps or retries a request.
+pub(crate) const MAX_CATALOG_COOLDOWN_SECS: u64 = 86_400;
+
+#[derive(Clone, Copy)]
+struct GetProbePolicy {
+    connect_timeout: Duration,
+    request_timeout: Duration,
+    retry_after_ceiling: u64,
+}
+
 /// How often the driver polls the channel / cancellation token while an
 /// attempt is in flight. Bounds cancel-observation latency at ~10 ms, far
 /// under the ~2 s budget, without spinning.
@@ -552,10 +563,9 @@ impl HttpClient {
         }
     }
 
-    /// Send a single bounded `GET` diagnostic probe with both connect and
-    /// request timeout, classifying transport errors into a secret-free
-    /// [`TransportProbeError`] without ever surfacing URLs or raw bodies.
-    pub(crate) fn get_json_probe(
+    /// Send one catalog GET probe. Decode a bounded cooldown for future
+    /// discoveries, without changing the generation or local-probe limits.
+    pub(crate) fn get_catalog_json_probe(
         &self,
         token: &CancellationToken,
         url: &str,
@@ -564,14 +574,17 @@ impl HttpClient {
         extra_headers_owned: &[(String, String)],
         timeout: Duration,
     ) -> Result<PostOutcome, TransportProbeError> {
-        self.get_json_probe_with_timeouts(
+        self.get_json_probe_with_policy(
             token,
             url,
             credential,
             extra_headers,
             extra_headers_owned,
-            timeout,
-            timeout,
+            GetProbePolicy {
+                connect_timeout: timeout,
+                request_timeout: timeout,
+                retry_after_ceiling: MAX_CATALOG_COOLDOWN_SECS,
+            },
         )
     }
 
@@ -589,10 +602,33 @@ impl HttpClient {
         connect_timeout: Duration,
         request_timeout: Duration,
     ) -> Result<PostOutcome, TransportProbeError> {
+        self.get_json_probe_with_policy(
+            token,
+            url,
+            credential,
+            extra_headers,
+            extra_headers_owned,
+            GetProbePolicy {
+                connect_timeout,
+                request_timeout,
+                retry_after_ceiling: MAX_RETRY_DELAY_SECS,
+            },
+        )
+    }
+
+    fn get_json_probe_with_policy(
+        &self,
+        token: &CancellationToken,
+        url: &str,
+        credential: Option<Credential<'_>>,
+        extra_headers: &[(&'static str, &'static str)],
+        extra_headers_owned: &[(String, String)],
+        policy: GetProbePolicy,
+    ) -> Result<PostOutcome, TransportProbeError> {
         if token.is_cancelled() {
             return Err(TransportProbeError::Cancelled);
         }
-        let client = self.build_probe_client(connect_timeout, request_timeout)?;
+        let client = self.build_probe_client(policy.connect_timeout, policy.request_timeout)?;
         let url_owned = url.to_string();
         let owned_cred = credential.map(OwnedCredential::from);
         let extra = extra_headers.to_vec();
@@ -605,7 +641,8 @@ impl HttpClient {
                 owned_cred,
                 &extra,
                 &extra_owned,
-                request_timeout,
+                policy.request_timeout,
+                policy.retry_after_ceiling,
             )
             .await;
             let _ = tx.send(outcome);
@@ -990,11 +1027,18 @@ fn apply_request_auth_headers(
 }
 
 fn parse_retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    parse_retry_after_header_with_ceiling(headers, MAX_RETRY_DELAY_SECS)
+}
+
+fn parse_retry_after_header_with_ceiling(
+    headers: &reqwest::header::HeaderMap,
+    ceiling: u64,
+) -> Option<u64> {
     headers
         .get("retry-after")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(|secs| secs.min(MAX_RETRY_DELAY_SECS))
+        .map(|secs| secs.min(ceiling))
 }
 
 async fn get_once(
@@ -1046,6 +1090,7 @@ async fn get_once_probe(
     extra_headers: &[(&'static str, &'static str)],
     extra_headers_owned: &[(String, String)],
     timeout: Duration,
+    retry_after_ceiling: u64,
 ) -> Result<PostOutcome, TransportProbeError> {
     let builder = apply_request_auth_headers(
         client.get(url).header("accept", "application/json"),
@@ -1059,7 +1104,8 @@ async fn get_once_probe(
         .await
         .map_err(|err| classify_reqwest_probe_error(&err))?;
     let status = response.status();
-    let header_retry_after = parse_retry_after_header(response.headers());
+    let header_retry_after =
+        parse_retry_after_header_with_ceiling(response.headers(), retry_after_ceiling);
     let limit = if status.is_success() {
         8 * 1024 * 1024
     } else {
@@ -1088,7 +1134,8 @@ async fn get_once_probe(
     let status = status.as_u16();
     Ok(PostOutcome::Failure(ErrorSnapshot {
         status,
-        retry_after_secs: header_retry_after.or_else(|| extract_retry_after(&body)),
+        retry_after_secs: header_retry_after
+            .or_else(|| extract_retry_after_with_ceiling(&body, retry_after_ceiling)),
         is_context_length_exceeded: body_signals_context_length(status, &body),
     }))
 }
@@ -1341,6 +1388,10 @@ const RETRY_AFTER_FIELDS: [&str; 4] = [
 /// capped at [`MAX_RETRY_DELAY_SECS`] so a hostile or malfunctioning server
 /// cannot inflate the backoff or the surfaced category.
 pub(crate) fn extract_retry_after(body: &[u8]) -> Option<u64> {
+    extract_retry_after_with_ceiling(body, MAX_RETRY_DELAY_SECS)
+}
+
+fn extract_retry_after_with_ceiling(body: &[u8], ceiling: u64) -> Option<u64> {
     if body.is_empty() {
         return None;
     }
@@ -1352,7 +1403,7 @@ pub(crate) fn extract_retry_after(body: &[u8]) -> Option<u64> {
         let object = scope.as_object()?;
         for field in RETRY_AFTER_FIELDS {
             if let Some(found) = object.get(field).and_then(as_u64_seconds) {
-                return Some(found.min(MAX_RETRY_DELAY_SECS));
+                return Some(found.min(ceiling));
             }
         }
     }
@@ -1897,6 +1948,55 @@ mod tests {
             map_http_error(422, None, true),
             ExecutorError::ContextLengthExceeded
         ));
+    }
+
+    #[test]
+    fn catalog_get_cooldown_has_separate_header_and_json_bounds() {
+        let body = br#"{"error":{"retryAfter":170}}"#.to_vec();
+        let (endpoint, count, server) = spawn_scripted(vec![
+            (429, body.clone(), Some(u64::MAX.to_string())),
+            (429, body.clone(), None),
+            (429, body, Some("120".to_string())),
+        ]);
+        let client = HttpClient::new();
+        let token = idle_token();
+        let timeout = Duration::from_secs(2);
+
+        for expected in [MAX_CATALOG_COOLDOWN_SECS, 170] {
+            let outcome = client
+                .get_catalog_json_probe(&token, &endpoint, None, &[], &[], timeout)
+                .unwrap();
+            assert!(matches!(outcome, PostOutcome::Failure(ErrorSnapshot {
+                status: 429, retry_after_secs: Some(seconds), ..
+            }) if seconds == expected));
+        }
+        let ordinary = client
+            .get_json_probe_with_timeouts(&token, &endpoint, None, &[], &[], timeout, timeout)
+            .unwrap();
+        assert!(matches!(
+            ordinary,
+            PostOutcome::Failure(ErrorSnapshot {
+                status: 429,
+                retry_after_secs: Some(MAX_RETRY_DELAY_SECS),
+                ..
+            })
+        ));
+        server.join().unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 3, "no probe retries");
+        // Generation's numeric-header and JSON fallback bounds still agree.
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("120"),
+        );
+        assert_eq!(
+            parse_retry_after_header(&headers),
+            Some(MAX_RETRY_DELAY_SECS)
+        );
+        assert_eq!(
+            extract_retry_after(br#"{"retry_after":170}"#),
+            Some(MAX_RETRY_DELAY_SECS)
+        );
     }
 
     #[test]
