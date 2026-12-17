@@ -185,6 +185,50 @@ describe("useConversation", () => {
     expect(result.current.loading).toBe(false);
   });
 
+  it("never replaces newer same-second history with an older read or error", async () => {
+    const first = messageRow({ id: 14 });
+    const next = messageRow({ id: 17 }); // Same text and clock second; distinct persisted IDs.
+    let finishOld!: (rows: Message[]) => void;
+    let failOld!: (error: Error) => void;
+    mockInvoke
+      .mockReturnValueOnce(new Promise<Message[]>((resolve) => { finishOld = resolve; }))
+      .mockReturnValueOnce(new Promise<Message[]>((_, reject) => { failOld = reject; }))
+      .mockResolvedValueOnce([first, next]);
+    const { result } = renderHook(() => useConversation(1));
+    let old!: Promise<void>;
+    act(() => { old = result.current.reload({ silent: true }); });
+    await act(async () => { await result.current.reload({ silent: true }); });
+    expect(result.current.messages).toEqual([first, next]);
+    expect(result.current.loading).toBe(false);
+    await act(async () => {
+      finishOld([]);
+      failOld(new Error("superseded"));
+      await old;
+    });
+    expect(result.current.messages).toEqual([first, next]);
+    expect(result.current.error).toBeNull();
+  });
+
+  it("ignores reads and late reload callbacks from the first visit after A → B → A", async () => {
+    const current = messageRow({ id: 25 });
+    let finishOld!: (rows: Message[]) => void;
+    mockInvoke
+      .mockReturnValueOnce(new Promise<Message[]>((resolve) => { finishOld = resolve; }))
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([current]);
+    const { result, rerender } = renderHook(({ id }) => useConversation(id), { initialProps: { id: 1 } });
+    const reloadFromFirstVisit = result.current.reload;
+    rerender({ id: 2 });
+    rerender({ id: 1 });
+    await waitFor(() => expect(result.current.messages).toEqual([current]));
+    await act(async () => {
+      await reloadFromFirstVisit({ silent: true });
+      finishOld([]);
+    });
+    expect(historyCalls()).toBe(3);
+    expect(result.current.messages).toEqual([current]);
+  });
+
   it("ignores finished frames for a different conversation", async () => {
     routeHistory([[messageRow()]]);
 

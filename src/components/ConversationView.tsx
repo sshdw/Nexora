@@ -890,8 +890,12 @@ export default function ConversationView({
     ) => {
       if (!content || !selectedProvider || !selectedModel) return;
       setCompactNotice(null);
-      shouldAutoScrollRef.current = true;
-      setShowScrollDown(false);
+      // An accepted agent turn refreshes history in place. Respect readers
+      // anchored above the bottom; plain chat retains its send-time jump.
+      if (!useAgentMode) {
+        shouldAutoScrollRef.current = true;
+        setShowScrollDown(false);
+      }
       const preserveDraft = options?.preserveDraft === true;
       const attachmentIds =
         overrideAttachmentIds ?? attachments.map((attachment) => attachment.id);
@@ -904,6 +908,7 @@ export default function ConversationView({
         setAgentError(null);
         setAgentBusy(true);
         const submittedDraft = chatDraftRef.current;
+        let accepted = false;
         try {
           await startAgentRun(
             conversationId,
@@ -915,24 +920,27 @@ export default function ConversationView({
             attachmentIds,
             ...(references ? [references] : [])
           );
+          accepted = true;
           if (!preserveDraft) {
             clearAcceptedDraft(submittedDraft);
             promptContext.consumeSelection();
           }
-          // User message persisted before spawn; refresh both histories.
-          await Promise.all([refreshAttachments(), reloadAgent()]);
-          onMessageSent?.();
         } catch (e) {
-          // Start failed: surface error, restore draft, and reload to show persisted state.
+          // Admission can fail either side of persistence. Never reconstruct
+          // a turn from the draft, even when the backend has partially written it.
           setAgentError(formatIpcError(e));
-          await Promise.all([
-            refreshAttachments(),
-            reloadAgent(),
-            ...(hasAutomaticSkills ? [promptContext.refresh()] : []),
-          ]);
         } finally {
+          // A read error can't turn a saved prompt into a failed send. Each
+          // store owns its read error; don't wait for one to start the others.
+          await Promise.allSettled([
+            reloadChat({ silent: true }),
+            reloadAgent(),
+            refreshAttachments(),
+            ...(!accepted && hasAutomaticSkills ? [promptContext.refresh()] : []),
+          ]);
           setAgentBusy(false);
         }
+        if (accepted) onMessageSent?.();
         return;
       }
       const submittedDraft = chatDraftRef.current;
@@ -968,6 +976,7 @@ export default function ConversationView({
       promptContext,
       refreshAttachments,
       reloadAgent,
+      reloadChat,
       selectedModel,
       selectedProvider,
       send,

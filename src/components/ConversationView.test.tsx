@@ -862,6 +862,64 @@ describe("Stage 12 PR 1: streaming Markdown, smart scroll, and IPC error formatt
   });
 });
 
+describe("agent admission and authoritative thread history", () => {
+  async function routeStoredHistory(stored: Message[]) {
+    const history = await vi.importActual<typeof import("../lib/useConversation")>("../lib/useConversation");
+    const hook = await import("../lib/useConversation");
+    vi.spyOn(hook, "useConversation").mockImplementation(history.useConversation);
+    const api = await import("../lib/tauri");
+    return vi.spyOn(api, "conversationHistory").mockImplementation(async () => [...stored]);
+  }
+
+  it("shows the stored user turn exactly once above its live run before finished", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    reloadAgentMock.mockRejectedValueOnce(new Error("run list temporarily unavailable"));
+    startAgentRunMock.mockImplementationOnce(async () => {
+      stored.push({ id: 53, conversation_id: 1, role: "user", content: "Keep working",
+        provider_id: null, model_name: null, created_at: 1000 });
+      agentRuns = [{ run_id: 99, conversation_id: 1, status: "running", model: "gemini-3.6-flash",
+        started_at: 1000, finished_at: null, error: null, steps: [], steps_loaded: true,
+        total_steps: 0, pending_approval: null }];
+      return { run_id: 99 }; // No terminal event is emitted.
+    });
+    function Editor() {
+      const [draft, setDraft] = useState("Keep working");
+      return pane(draft, setDraft);
+    }
+    render(<Editor />);
+    await waitFor(() => expect(history).toHaveBeenCalledWith(1));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    const thread = screen.getByRole("log");
+    const run = await within(thread).findByRole("region", { name: /99/ });
+    await waitFor(() => expect(thread.querySelectorAll('[data-message-id="53"]')).toHaveLength(1));
+    expect(thread.querySelector('[data-message-id="53"]')?.nextElementSibling).toBe(run);
+    expect(startAgentRunMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(thread).getAllByText("Keep working")).toHaveLength(1);
+  });
+
+  it.each([false, true])("preserves an unaccepted draft and reads only what was persisted (write: %s)", async (persisted) => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    startAgentRunMock.mockImplementationOnce(async () => {
+      if (persisted) stored.push({ id: 61, conversation_id: 1, role: "user", content: "Try again",
+        provider_id: null, model_name: null, created_at: 1000 });
+      throw { kind: "request", message: "Start rejected" };
+    });
+    const setDraft = vi.fn();
+    render(pane("Try again", setDraft));
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Start rejected");
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2));
+    const thread = screen.getByRole("log");
+    expect(thread.querySelectorAll('[data-message-id="61"]')).toHaveLength(persisted ? 1 : 0);
+    expect(setDraft).not.toHaveBeenCalledWith("");
+    expect(startAgentRunMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover actions, Ctrl+F, Scrubber", () => {
   it("lets users stop from the composer with a clarification draft, without clearing it", async () => {
     agentRuns = [{
