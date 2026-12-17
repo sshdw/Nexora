@@ -4,14 +4,14 @@
 //! (AC-208 split, per the review §3.1 plan — moved verbatim from
 //! `AgentRunSteps.tsx`, which re-exports this module).
 
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
   AgentRunView,
   AgentStepView,
   RevertOutcome,
 } from "../../lib/useAgentRun";
-import type { FileCheckpoint } from "../../lib/tauri";
+import { formatIpcError, type FileCheckpoint } from "../../lib/tauri";
 import { tp, tr } from "../../lib/strings";
 import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
@@ -193,7 +193,21 @@ function AgentRunSteps({
   // Stable per run, so the line's `aria-controls` survives every step frame
   // and stays unique when a thread renders several runs at once.
   const timelineId = `nex-agent-timeline-${run.run_id}`;
+  const [recoveryRows, setRecoveryRows] = useState<ReadonlySet<number>>(
+    () => new Set()
+  );
+  const expandRecoveryOutput = useCallback(
+    (runId: number, seq: number) => {
+      // The store clears observation_error as soon as retry starts. Keep this
+      // control and result visible until the reader opens the full timeline.
+      setRecoveryRows((prev) => (prev.has(seq) ? prev : new Set([...prev, seq])));
+      onExpandStep?.(runId, seq);
+    },
+    [onExpandStep]
+  );
   const handleLineToggle = useCallback(() => {
+    // The full timeline becomes the way to inspect recovered output again.
+    setRecoveryRows((prev) => (prev.size > 0 ? new Set() : prev));
     setManualExpanded((value) => {
       const currentCollapsed = value === null ? foldable : !value;
       return currentCollapsed;
@@ -227,6 +241,11 @@ function AgentRunSteps({
     onLoadCheckpoints,
     run.run_id,
   ]);
+  const runRegion = useRef<HTMLElement>(null);
+  const runDisclosure = useRef<HTMLButtonElement>(null);
+  const revertOrigin = useRef<HTMLElement | null>(null);
+  const conflictRegion = useRef<HTMLDivElement>(null);
+  const errorRegion = useRef<HTMLDivElement>(null);
   const checkpointTurns = useMemo(() => {
     const list = run.checkpoints ?? [];
     if (list.length === 0) return [];
@@ -246,6 +265,35 @@ function AgentRunSteps({
     message: string;
   } | null>(null);
   const [revertError, setRevertError] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    const origin = revertOrigin.current;
+    if (!origin || revertingKey !== null) return;
+    const active = document.activeElement;
+    // Don't steal focus from something the user selected during the request.
+    if (
+      active !== origin &&
+      active !== document.body &&
+      !conflictRegion.current?.contains(active)
+    ) {
+      revertOrigin.current = null;
+      return;
+    }
+    if (conflict) {
+      conflictRegion.current
+        ?.querySelector<HTMLButtonElement>("[data-revert-cancel]")
+        ?.focus();
+    } else if (revertError) {
+      errorRegion.current?.focus();
+    } else {
+      const available =
+        origin.isConnected &&
+        !origin.closest("[hidden], [inert]") &&
+        !origin.matches(":disabled");
+      (available ? origin : runDisclosure.current)?.focus();
+      revertOrigin.current = null;
+    }
+  }, [conflict, revertError, revertingKey]);
+
   const [expandedDiffIds, setExpandedDiffIds] = useState<Set<number>>(
     () => new Set()
   );
@@ -326,6 +374,14 @@ function AgentRunSteps({
         target.kind === "file"
           ? `file:${target.checkpointId}`
           : `turn:${target.turnIndex}`;
+      if (!force) {
+        const active = document.activeElement;
+        revertOrigin.current =
+          active instanceof HTMLButtonElement && runRegion.current?.contains(active)
+            ? active
+            : null;
+        setConflict(null);
+      }
       setRevertingKey(key);
       setRevertError(null);
       try {
@@ -341,6 +397,9 @@ function AgentRunSteps({
           setConflict(null);
           setRevertError(outcome.message);
         }
+      } catch (cause) {
+        setConflict(null);
+        setRevertError(formatIpcError(cause));
       } finally {
         setRevertingKey((prev) => (prev === key ? null : prev));
       }
@@ -521,6 +580,7 @@ function AgentRunSteps({
 
   return (
     <section
+      ref={runRegion}
       className={
         "nex-agent-run " +
         runStateClass(effectiveStatus) +
@@ -551,6 +611,7 @@ function AgentRunSteps({
           <button
             type="button"
             className="nex-agent-run-disclosure"
+            ref={runDisclosure}
             aria-expanded={!collapsed}
             aria-controls={timelineId}
             onClick={handleLineToggle}
@@ -675,24 +736,77 @@ function AgentRunSteps({
 
       {/* Recovery stays usable without opening unrelated work. Only explicit
           disclosure renders the protected step's bounded output. */}
-      {collapsed && displayTimelineSteps.filter(isProtectedRow).map(step => {
-        const cp = checkpointForStep(step);
-        return (
-          <StepSection
-            key={step.seq}
-            step={step}
-            runId={run.run_id}
-            defaultOpen={false}
-            fade=""
-            live={false}
-            onExpandStep={onExpandStep}
-            onCollapseStep={onCollapseStep}
-            checkpoint={cp}
-            onRevertCheckpoint={onRevertCheckpoint ? handleStepRevert : undefined}
-            reverting={cp !== null && revertingKey === `file:${cp.id}`}
-          />
-        );
-      })}
+      {collapsed &&
+        displayTimelineSteps
+          .filter((step) => isProtectedRow(step) || recoveryRows.has(step.seq))
+          .map((step) => {
+            const cp = checkpointForStep(step);
+            return (
+              <StepSection
+                key={step.seq}
+                step={step}
+                runId={run.run_id}
+                defaultOpen={false}
+                fade=""
+                live={false}
+                onExpandStep={onExpandStep ? expandRecoveryOutput : undefined}
+                onCollapseStep={onCollapseStep}
+                checkpoint={cp}
+                onRevertCheckpoint={onRevertCheckpoint ? handleStepRevert : undefined}
+                reverting={cp !== null && revertingKey === `file:${cp.id}`}
+              />
+            );
+          })}
+
+      {/* Revert feedback belongs to the run, even when its timeline is inert. */}
+      {revertError && (
+        <div
+          className="nex-agent-checkpoint-error"
+          role="alert"
+          tabIndex={-1}
+          ref={errorRegion}
+        >
+          {revertError}
+        </div>
+      )}
+      {conflict && (
+        <div
+          className="nex-agent-checkpoint-conflict"
+          role="alertdialog"
+          ref={conflictRegion}
+          aria-describedby={`${timelineId}-conflict`}
+          aria-label={t("agent.checkpointConflictTitle")}
+        >
+          <div className="nex-agent-checkpoint-conflict-title">
+            {t("agent.checkpointConflictTitle")}
+          </div>
+          <p
+            id={`${timelineId}-conflict`}
+            className="nex-agent-checkpoint-conflict-body"
+          >
+            {t("agent.checkpointConflictBody")}
+          </p>
+          <div className="nex-agent-checkpoint-conflict-actions">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={revertingKey !== null}
+              onClick={() => void executeRevert(conflict.target, true)}
+            >
+              {t("agent.checkpointForceRevert")}
+            </Button>
+            <Button
+              variant="quiet"
+              size="sm"
+              disabled={revertingKey !== null}
+              data-revert-cancel=""
+              onClick={() => setConflict(null)}
+            >
+              {t("agent.checkpointCancelRevert")}
+            </Button>
+          </div>
+        </div>
+      )}
 
       {hasDetails && (
         <>
@@ -859,46 +973,6 @@ function AgentRunSteps({
                     n: (run.checkpoints ?? []).length,
                   })}
                 </div>
-                {revertError && (
-                  <div
-                    className="nex-agent-checkpoint-error"
-                    role="alert"
-                  >
-                    {revertError}
-                  </div>
-                )}
-                {conflict && (
-                  <div
-                    className="nex-agent-checkpoint-conflict"
-                    role="alertdialog"
-                    aria-label={t("agent.checkpointConflictTitle")}
-                  >
-                    <div className="nex-agent-checkpoint-conflict-title">
-                      {t("agent.checkpointConflictTitle")}
-                    </div>
-                    <p className="nex-agent-checkpoint-conflict-body">
-                      {t("agent.checkpointConflictBody")}
-                    </p>
-                    <div className="nex-agent-checkpoint-conflict-actions">
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={revertingKey !== null}
-                        onClick={() => void executeRevert(conflict.target, true)}
-                      >
-                        {t("agent.checkpointForceRevert")}
-                      </Button>
-                      <Button
-                        variant="quiet"
-                        size="sm"
-                        disabled={revertingKey !== null}
-                        onClick={() => setConflict(null)}
-                      >
-                        {t("agent.checkpointCancelRevert")}
-                      </Button>
-                    </div>
-                  </div>
-                )}
                 <div className="nex-agent-checkpoint-turns">
                   {checkpointTurns.map(({ turnIndex, items }) => {
                     const hasUnreverted = items.some(

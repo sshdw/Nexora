@@ -541,43 +541,45 @@ export const StepSection = memo(function StepSection({
               );
             })()
           )}
-          {step.observation_truncated && !expanded && (
+          {step.observation_error && !expanded && !step.observation_loading && (
+            <div className="nex-agent-run-error" role="alert">
+              {t("agent.fullLoadError")}
+            </div>
+          )}
+          {/* Keep one control focused as its action changes after the read. */}
+          {(step.observation_truncated ||
+            step.observation_loading ||
+            step.observation_error ||
+            expanded) && (
             <Button
               variant="quiet"
               size="sm"
-              onClick={handleExpand}
-              disabled={step.observation_loading}
+              aria-disabled={step.observation_loading || undefined}
+              onClick={() => {
+                if (step.observation_loading) return;
+                if (expanded) handleCollapse();
+                else handleExpand();
+              }}
             >
-              {step.observation_loading
-                ? t("agent.loadingFull")
-                : t("agent.showFull", {
-                    bytes: step.observation_len ?? 0,
-                    unit:
-                      locale === "ru"
-                        ? ruPlural(step.observation_len ?? 0, [
-                            "байт",
-                            "байта",
-                            "байтов",
-                          ])
-                        : (step.observation_len ?? 0) === 1
-                          ? "byte"
-                          : "bytes",
-                  })}
-            </Button>
-          )}
-          {step.observation_error && !expanded && !step.observation_loading && (
-            <div className="nex-agent-approval-actions">
-              <span className="nex-agent-run-error" role="alert">
-                {t("agent.fullLoadError")}
-              </span>
-              <Button variant="quiet" size="sm" onClick={handleExpand}>
-                {t("common.retry")}
-              </Button>
-            </div>
-          )}
-          {expanded && (
-            <Button variant="quiet" size="sm" onClick={handleCollapse}>
-              {t("agent.showLess")}
+              {expanded
+                ? t("agent.showLess")
+                : step.observation_loading
+                  ? t("agent.loadingFull")
+                  : step.observation_error
+                    ? t("common.retry")
+                    : t("agent.showFull", {
+                        bytes: step.observation_len ?? 0,
+                        unit:
+                          locale === "ru"
+                            ? ruPlural(step.observation_len ?? 0, [
+                                "байт",
+                                "байта",
+                                "байтов",
+                              ])
+                            : (step.observation_len ?? 0) === 1
+                              ? "byte"
+                              : "bytes",
+                      })}
             </Button>
           )}
         </div>
