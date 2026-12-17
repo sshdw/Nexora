@@ -1446,15 +1446,14 @@ mod tests {
             assert_eq!(resolved.supports_attachments, attachments, "{conn}/{model}");
             assert_eq!(resolved.supports_tools, tools, "{conn}/{model}");
             let expected_efforts: &[&str] = match (conn, model) {
-                ("deepseek", "deepseek-v4-pro")
-                | ("qwen", "qwq-plus")
+                ("qwen", "qwq-plus")
                 | ("zai", "glm-4.5")
                 | ("minimax", "MiniMax-M1")
                 | ("moonshot", "kimi-thinking-preview")
                 | ("groq", "openai/gpt-oss-120b")
-                | ("xai", "grok-4.7")
                 | ("mistral", "magistral-medium-latest") => &["low", "medium", "high"],
-                ("xai", "grok-3-mini") => &["low", "high"],
+                ("xai", "grok-4.7") => &["low", "medium", "high", "xhigh"],
+                ("deepseek", "deepseek-v4-pro") | ("xai", "grok-3-mini") => &["low", "high"],
                 _ => &[],
             };
             assert_eq!(

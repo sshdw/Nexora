@@ -50,7 +50,7 @@ pub(crate) mod anthropic {
             model: "claude-haiku-4-5-20251001",
             context_window: 200_000,
             max_output_tokens: 64_000,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &[],
             supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
@@ -109,6 +109,33 @@ pub(crate) mod gemini {
     /// (see the `gemini_lite_subset_of_supported` test).
     pub(crate) const GEMINI_LITE_MODELS: &[&str] =
         &["gemini-2.5-flash-lite", "gemini-flash-lite-latest"];
+
+    /// Exact direct-route baselines for explicitly configured Gemini IDs.
+    /// Not part of the automatically selectable registry. Keep these out of
+    /// the legacy model-only rate and context lookups: a
+    /// custom route using the same slug does not inherit Google's limits or
+    /// tariff. The input and output limits below retain the existing native
+    /// Gemini 3 safety budgets. Minimal is not an encodable explicit effort.
+    pub(crate) const EXPLICIT_MODEL_SPECS: &[BaselineModelSpec] = &[
+        BaselineModelSpec {
+            model: "gemini-3.5-flash-lite",
+            context_window: 1_048_576,
+            max_output_tokens: 65_536,
+            supported_efforts: &["low", "medium", "high"],
+            supports_thinking: true,
+            supports_attachments: true,
+            supports_tools: true,
+        },
+        BaselineModelSpec {
+            model: "gemini-3.8-flash",
+            context_window: 1_048_576,
+            max_output_tokens: 65_536,
+            supported_efforts: &["low", "medium", "high"],
+            supports_thinking: true,
+            supports_attachments: true,
+            supports_tools: true,
+        },
+    ];
 
     /// Baseline capability specifications for native Gemini models.
     pub(crate) const GEMINI_SPECS: &[BaselineModelSpec] = &[
@@ -358,7 +385,7 @@ pub(crate) mod openai {
             model: "nvidia/nemotron-3-ultra-550b-a55b",
             context_window: 131_072,
             max_output_tokens: 16_384,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &["medium", "high"],
             supports_thinking: true,
             supports_attachments: false,
             supports_tools: true,
@@ -376,7 +403,7 @@ pub(crate) mod openai {
             model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
             context_window: 131_072,
             max_output_tokens: 16_384,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &[],
             supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
@@ -420,7 +447,7 @@ pub(crate) mod openai {
             model: "deepseek-v4-pro",
             context_window: 128_000,
             max_output_tokens: 64_000,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &["low", "high"],
             supports_thinking: true,
             supports_attachments: false,
             supports_tools: true,
@@ -663,7 +690,7 @@ pub(crate) mod openai {
             model: "grok-4.7",
             context_window: 256_000,
             max_output_tokens: 65_536,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &["low", "medium", "high", "xhigh"],
             supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
@@ -876,6 +903,7 @@ pub(crate) mod openai {
                 .find(|spec| spec.model == model_id),
             super::gemini::PROVIDER_NAME => super::gemini::GEMINI_SPECS
                 .iter()
+                .chain(super::gemini::EXPLICIT_MODEL_SPECS)
                 .find(|spec| spec.model == model_id),
             other => find_preset_model_spec(other, model_id),
         }
@@ -990,6 +1018,47 @@ pub(crate) mod local {
 #[cfg(test)]
 mod tests {
     use super::{gemini, openai};
+
+    #[test]
+    fn explicit_gemini_specs_do_not_change_default_selection_or_foreign_routes() {
+        for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"] {
+            let spec = openai::find_builtin_model_spec("gemini", model).unwrap();
+            assert!(spec.supports_thinking && spec.supports_tools && spec.supports_attachments);
+            assert_eq!(spec.supported_efforts, &["low", "medium", "high"]);
+            assert_eq!(
+                (spec.context_window, spec.max_output_tokens),
+                (1_048_576, 65_536)
+            );
+            assert!(!gemini::SUPPORTED_MODELS.contains(&model));
+            assert!(openai::find_builtin_model_spec("openai", model).is_none());
+            assert!(openai::find_builtin_model_spec("openai_compat", model).is_none());
+            assert!(openai::preset_model_context_limit(model).is_none());
+            assert!(!gemini::MODEL_RATES.iter().any(|(id, _, _)| *id == model));
+        }
+    }
+
+    #[test]
+    fn effort_controls_are_specific_to_the_hosted_protocol() {
+        for (host, model, efforts) in [
+            ("xai", "grok-4.7", &["low", "medium", "high", "xhigh"][..]),
+            ("anthropic", "claude-haiku-4-5-20251001", &[][..]),
+            (
+                "nvidia",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+                &["medium", "high"],
+            ),
+            (
+                "nvidia",
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+                &[],
+            ),
+            ("deepseek", "deepseek-v4-pro", &["low", "high"]),
+        ] {
+            let spec = openai::find_builtin_model_spec(host, model).unwrap();
+            assert!(spec.supports_thinking);
+            assert_eq!(spec.supported_efforts, efforts, "{host}/{model}");
+        }
+    }
 
     #[test]
     fn catalog_delta_preserves_saved_identity_and_dynamic_policies() {
