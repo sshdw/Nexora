@@ -68,7 +68,16 @@ import {
        re-renders from the prop when the write lands.
    ============================================================ */
 
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { useComposerPopoverLayout } from "../lib/composerPopover";
 import { formatBytes } from "../lib/format";
@@ -383,7 +392,12 @@ export default function Composer({
     hasLiveDraft && Boolean(onClarifyNow) && !liveTextOnlyBlocked;
   const showStop = live && !canLiveSteer;
   const primaryAction = showStop ? "stop" : canLiveSteer ? "steer" : "send";
+  const primaryDisabled = live ? canLiveSteer && liveActionBusy : !canSend;
   const pressedAction = useRef<{ action: typeof primaryAction; run: number | null } | null>(null);
+  const spacePressed = useRef(false);
+  useLayoutEffect(() => {
+    spacePressed.current = false;
+  }, [primaryAction, liveRunId, primaryDisabled]);
   const canAttach = !busy && !attachmentsBusy && !live;
 
   // Cancel any pending handoff animation frame on unmount.
@@ -2015,7 +2029,7 @@ export default function Composer({
                     ? "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-pressed"
                     : "bg-secondary text-muted-foreground disabled:bg-secondary disabled:text-muted-foreground disabled:opacity-100")
                 }
-                disabled={live ? canLiveSteer && liveActionBusy : !canSend}
+                disabled={primaryDisabled}
                 aria-busy={
                   (!live && busy) || (canLiveSteer && liveActionBusy) || undefined
                 }
@@ -2035,6 +2049,25 @@ export default function Composer({
                         ? "armed"
                         : "idle"
                 }
+                onKeyDown={(event) => {
+                  if (event.key !== " " && event.key !== "Enter") return;
+                  if (event.repeat) {
+                    event.preventDefault();
+                  } else if (event.key === " ") {
+                    spacePressed.current = true;
+                  }
+                }}
+                onKeyUp={(event) => {
+                  if (event.key !== " ") return;
+                  // Space activates on keyup. Cancel the native click here
+                  // if this seat changed underneath the gesture. Do not
+                  // reject detail=0 clicks: assistive activation uses them.
+                  if (!spacePressed.current) event.preventDefault();
+                  spacePressed.current = false;
+                }}
+                onBlur={() => {
+                  spacePressed.current = false;
+                }}
                 onPointerDown={() => {
                   pressedAction.current = { action: primaryAction, run: liveRunId };
                 }}

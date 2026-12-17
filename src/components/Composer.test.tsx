@@ -706,6 +706,65 @@ describe("composer — the one action (D2 / R5-07)", () => {
     expect(props.onSubmit).toHaveBeenCalledOnce();
   });
 
+  it("cancels held Space when live Steer becomes Send, without eating fresh or AT activation", () => {
+    const { props, rerender } = renderComposer({
+      draft: "keep",
+      canSend: true,
+      liveRunId: 7,
+      onClarifyNow: vi.fn(),
+    });
+    const steer = screen.getByRole("button", { name: "Send clarification" });
+    steer.focus();
+    expect(fireEvent.keyDown(steer, { key: " " })).toBe(true);
+    rerender(
+      <LocaleProvider>
+        <Composer {...props} liveRunId={null} />
+      </LocaleProvider>
+    );
+    const send = screen.getByRole("button", { name: "Send message" });
+    expect(send).toBe(steer);
+    const repeatAllowed = fireEvent.keyDown(send, { key: " ", repeat: true });
+    // The real browser only emits the detail=0 click if keyup isn't cancelled.
+    if (fireEvent.keyUp(send, { key: " " })) fireEvent.click(send);
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(repeatAllowed).toBe(false);
+    expect(props.onClarifyNow).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Message")).toHaveValue("keep");
+
+    expect(fireEvent.keyDown(send, { key: " " })).toBe(true);
+    expect(fireEvent.keyUp(send, { key: " " })).toBe(true);
+    fireEvent.click(send);
+    expect(fireEvent.keyDown(send, { key: "Enter" })).toBe(true);
+    fireEvent.click(send);
+    expect(fireEvent.keyDown(send, { key: "Enter", repeat: true })).toBe(false);
+    fireEvent.keyUp(send, { key: "Enter" });
+    fireEvent.click(send); // AT/synthesized activation without a key gesture.
+    expect(props.onSubmit).toHaveBeenCalledTimes(3);
+  });
+
+  it("cancels Space after a run identity change or focus loss, even with the same action", () => {
+    const { props, rerender } = renderComposer({ liveRunId: 7 });
+    const stop = screen.getByRole("button", { name: "Stop agent run" });
+    stop.focus();
+    fireEvent.keyDown(stop, { key: " " });
+    rerender(
+      <LocaleProvider>
+        <Composer {...props} liveRunId={8} />
+      </LocaleProvider>
+    );
+    expect(screen.getByRole("button", { name: "Stop agent run" })).toBe(stop);
+    expect(fireEvent.keyUp(stop, { key: " " })).toBe(false);
+    fireEvent.keyDown(stop, { key: " " });
+    screen.getByRole("button", { name: "Add" }).focus();
+    stop.focus();
+    expect(fireEvent.keyUp(stop, { key: " " })).toBe(false);
+    expect(props.onStop).not.toHaveBeenCalled();
+    fireEvent.keyDown(stop, { key: " " });
+    expect(fireEvent.keyUp(stop, { key: " " })).toBe(true);
+    fireEvent.click(stop);
+    expect(props.onStop).toHaveBeenCalledOnce();
+  });
+
   it("swaps the arrow for the square, and dispatches stop instead of send", () => {
     const onStop = vi.fn();
     const { rerender, props } = renderComposer({
