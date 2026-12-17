@@ -272,6 +272,9 @@ export interface ProvidersStore {
     modelId: string,
     scope?: SettingScope
   ) => Promise<ConnectionModelCapabilities | null>;
+  /** Session-only result of the model-list operation; never generation entitlement. */
+  catalogChecks?: Readonly<Record<string, ConnectionTestResult | "pending" | undefined>>;
+  checkCatalog?: (name: string) => Promise<void>;
   /** Refresh zero-token `/models` metadata from the provider API. */
   refreshModelMetadata: (connectionId: string) => Promise<void>;
   /** Configured or default loopback endpoint URLs for local runtimes. */
@@ -396,6 +399,48 @@ export function useProviders(): ProvidersStore {
   const [capabilities, setCapabilities] = useState<
     ConnectionModelCapabilities[]
   >([]);
+  const [catalogChecks, setCatalogChecks] = useState<Record<string, ConnectionTestResult | "pending" | undefined>>({});
+  const catalogRevisions = useRef(new Map<string, number>());
+  const catalogFlights = useRef(new Map<string, number>());
+  const invalidateCatalog = useCallback((id: string) => {
+    const revision = (catalogRevisions.current.get(id) ?? 0) + 1;
+    catalogRevisions.current.set(id, revision);
+    catalogFlights.current.delete(id);
+    setCatalogChecks((prev) => ({ ...prev, [id]: undefined }));
+    setCapabilities((rows) => rows.filter((row) => row.connection_id !== id));
+    return revision;
+  }, []);
+  const checkCatalog = useCallback(async (id: string) => {
+    if (catalogFlights.current.has(id)) return;
+    const revision = (catalogRevisions.current.get(id) ?? 0) + 1;
+    catalogRevisions.current.set(id, revision);
+    catalogFlights.current.set(id, revision);
+    const current = () => catalogFlights.current.get(id) === revision;
+    setCatalogChecks((prev) => ({ ...prev, [id]: "pending" }));
+    try {
+      const receipt = await testProviderConnection(id, null);
+      if (!current()) return;
+      // Native discovery owns cache reconciliation; re-read only this lane.
+      const rows = await listModelCapabilities().catch(() => null);
+      if (!current()) return;
+      if (rows || receipt.category === "auth_failed" || receipt.category === "forbidden") {
+        setCapabilities((prev) => [
+          ...prev.filter((row) => row.connection_id !== id),
+          ...(rows ?? []).filter((row) => row.connection_id === id),
+        ]);
+      }
+      // Also supersede offline list reads started during this flight.
+      catalogRevisions.current.set(id, revision + 1);
+      setCatalogChecks((prev) => ({ ...prev, [id]: receipt }));
+    } catch {
+      if (current()) setCatalogChecks((prev) => ({ ...prev, [id]: {
+        ok: false, latency_ms: 0, discovered_count: 0, category: "http_error",
+        hint: tr(getLocale(), "common.backendUnreachable"),
+      } }));
+    } finally {
+      if (current()) catalogFlights.current.delete(id);
+    }
+  }, []);
   const [compatConfig, setCompatConfig] = useState<CompatConfig | null>(null);
   const [compatConfigForm, setCompatConfigForm] = useState<CompatFormScope | null>(null);
   const [compatConfigLoadError, setCompatConfigLoadError] = useState<{
@@ -554,6 +599,7 @@ export function useProviders(): ProvidersStore {
 
   const reloadProviderState = useCallback(async (mode: "startup" | "manual" | "readiness"): Promise<void> => {
     if (setupWrites.current !== 0) return;
+    const revisions = new Map(catalogRevisions.current);
     const readinessOnly = mode === "readiness";
     const startup = mode === "startup" || (mode === "manual" && startupHydrationPending.current);
     const request = ++reloadSequence.current;
@@ -757,17 +803,20 @@ export function useProviders(): ProvidersStore {
         ) {
           setSelectedEffort(validEffort);
         }
-        if (startup) {
-          setCapabilities((current) => {
-            // An explicit pick or metadata action may already have populated
-            // some entries while startup was pending. Keep those newer values.
-            const byKey = new Map(nextCaps.map((c) => [capabilityKey(c.connection_id, c.model_id), c]));
-            for (const c of current) byKey.set(capabilityKey(c.connection_id, c.model_id), c);
-            return [...byKey.values()];
-          });
-        } else {
-          setCapabilities(nextCaps);
-        }
+        setCapabilities((current) => {
+          // A catalog operation or key write that happened after this snapshot
+          // owns its whole lane, including removals (not just returned rows).
+          const unchanged = (id: string) => revisions.get(id) === catalogRevisions.current.get(id)
+            && !catalogFlights.current.has(id);
+          const byKey = new Map(nextCaps.filter((row) => unchanged(row.connection_id))
+            .map((row) => [capabilityKey(row.connection_id, row.model_id), row]));
+          for (const row of current) {
+            if (startup || !unchanged(row.connection_id)) {
+              byKey.set(capabilityKey(row.connection_id, row.model_id), row);
+            }
+          }
+          return [...byKey.values()];
+        });
         // Only a coherent publication satisfies startup hydration. Retry
         // after a failed or superseded read without clearing an action error.
         startupHydrationPending.current = false;
@@ -916,10 +965,11 @@ export function useProviders(): ProvidersStore {
       ) {
         return;
       }
+      const revision = catalogRevisions.current.get(connectionId);
       const single = await getModelCapabilities(connectionId, model).catch(
         () => null
       );
-      if (single) {
+      if (single && revision === catalogRevisions.current.get(connectionId)) {
         setCapabilities((prev) => {
           const filtered = prev.filter(
             (c) =>
@@ -1007,6 +1057,7 @@ export function useProviders(): ProvidersStore {
       overrideSpec: ModelCapabilityOverride | null,
       scope?: SettingScope
     ): Promise<ConnectionModelCapabilities | null> => {
+      const revision = catalogRevisions.current.get(connectionId);
       setError(null);
       try {
         const updated =
@@ -1018,6 +1069,7 @@ export function useProviders(): ProvidersStore {
                 overrideSpec,
                 scope
               );
+        if (revision !== catalogRevisions.current.get(connectionId)) return null;
         setCapabilities((prev) => {
           const key = capabilityKey(updated.connection_id, updated.model_id);
           const filtered = prev.filter(
@@ -1046,9 +1098,15 @@ export function useProviders(): ProvidersStore {
 
   const refreshModelMetadata = useCallback(
     async (connectionId: string): Promise<void> => {
+      if (supported.some((p) => p.name === connectionId && p.fixed_catalog_route)) {
+        await checkCatalog(connectionId);
+        return;
+      }
+      const revision = catalogRevisions.current.get(connectionId);
       setError(null);
       try {
         const updated = await refreshProviderModelMetadata(connectionId);
+        if (revision !== catalogRevisions.current.get(connectionId)) return;
         setCapabilities((prev) => {
           const base = isLocalProvider(connectionId)
             ? prev.filter((c) => c.connection_id !== connectionId)
@@ -1067,7 +1125,7 @@ export function useProviders(): ProvidersStore {
         if (isLocalProvider(connectionId)) await refreshLocalSetup();
       }
     },
-    [refreshLocalSetup]
+    [supported, checkCatalog, refreshLocalSetup]
   );
 
   const saveLocalEndpoint = useCallback(
@@ -1122,7 +1180,10 @@ export function useProviders(): ProvidersStore {
             await createProvider(def.name, def.display_name).catch(() => null);
           }
           const refreshedCaps = await listModelCapabilities().catch(() => null);
-          if (refreshedCaps) setCapabilities(refreshedCaps);
+          if (refreshedCaps) setCapabilities((prev) => [
+            ...prev.filter((row) => row.connection_id !== provider),
+            ...refreshedCaps.filter((row) => row.connection_id === provider),
+          ]);
         }
         return result;
       } finally {
@@ -1136,6 +1197,7 @@ export function useProviders(): ProvidersStore {
     async (config: CompatConfig): Promise<boolean> => {
       if (compatWritePending.current) return false;
       compatWritePending.current = true;
+      invalidateCatalog(OPENAI_COMPAT_PROVIDER);
       beginSetupWrite(true);
       const selectionRequest = providerSelectionSequence.current;
       const form = activeCompatForm.current;
@@ -1195,7 +1257,7 @@ export function useProviders(): ProvidersStore {
         setCompatSaving(false);
       }
     },
-    [selectedProvider, beginSetupWrite, finishSetupWrite, persistSelectedModel]
+    [selectedProvider, invalidateCatalog, beginSetupWrite, finishSetupWrite, persistSelectedModel]
   );
   const connect = useCallback(
     async (
@@ -1203,6 +1265,7 @@ export function useProviders(): ProvidersStore {
       displayName: string,
       credential: string
     ): Promise<boolean> => {
+      const revision = invalidateCatalog(name);
       beginSetupWrite(name === OPENAI_COMPAT_PROVIDER);
       setWorking(true);
       setError(null);
@@ -1218,6 +1281,10 @@ export function useProviders(): ProvidersStore {
         } else {
           await addProviderCredential(name, credential);
         }
+        if (revision === catalogRevisions.current.get(name) &&
+            supported.some((p) => p.name === name && p.fixed_catalog_route)) {
+          void checkCatalog(name);
+        }
         return true;
       } catch (e) {
         setError(toCommandError(e));
@@ -1227,7 +1294,7 @@ export function useProviders(): ProvidersStore {
         setWorking(false);
       }
     },
-    [configuredProviders, credentialedNames, beginSetupWrite, finishSetupWrite]
+    [supported, checkCatalog, invalidateCatalog, configuredProviders, credentialedNames, beginSetupWrite, finishSetupWrite]
   );
 
   const clearDisconnectedSelection = useCallback(async (name: string, request: number) => {
@@ -1242,6 +1309,7 @@ export function useProviders(): ProvidersStore {
 
   const disconnect = useCallback(
     async (name: string): Promise<void> => {
+      invalidateCatalog(name);
       beginSetupWrite(name === OPENAI_COMPAT_PROVIDER);
       setWorking(true);
       setError(null);
@@ -1263,7 +1331,7 @@ export function useProviders(): ProvidersStore {
         setWorking(false);
       }
     },
-    [configuredProviders, beginSetupWrite, finishSetupWrite, clearDisconnectedSelection]
+    [invalidateCatalog, configuredProviders, beginSetupWrite, finishSetupWrite, clearDisconnectedSelection]
   );
 
   const beginOAuthAction = useCallback((kind: OAuthReconciliation["kind"]): OAuthModelCheck => {
@@ -1413,6 +1481,8 @@ export function useProviders(): ProvidersStore {
       selectedEffort,
       capabilities,
       selectedCapabilities,
+      catalogChecks,
+      checkCatalog,
       localEndpoints,
       compatConfig,
       compatConfigForm,
@@ -1454,6 +1524,8 @@ export function useProviders(): ProvidersStore {
       selectedEffort,
       capabilities,
       selectedCapabilities,
+      catalogChecks,
+      checkCatalog,
       localEndpoints,
       compatConfig,
       compatConfigForm,

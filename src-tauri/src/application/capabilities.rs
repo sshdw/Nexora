@@ -4,6 +4,8 @@
 //! `User Manual Override (app_settings)` > `Provider API Metadata (zero-token /models)`
 //! > `Built-in Verified Catalog` > `Unknown`.
 
+pub(crate) mod discovery;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -17,7 +19,6 @@ use crate::infrastructure::providers::catalog::gemini::GEMINI_LITE_MODELS;
 use crate::infrastructure::providers::metadata::{
     fetch_connection_metadata, probe_connection_metadata, ApiModelMetadata, MetadataProbeError,
 };
-use crate::infrastructure::providers::openai::CompatConfig;
 use crate::infrastructure::providers::supported_providers;
 
 use super::compat::CompatEndpointService;
@@ -116,6 +117,9 @@ impl ModelCapabilityOverride {
 pub(crate) enum ConnectionTestCategory {
     Ok,
     AuthFailed,
+    Forbidden,
+    RateLimited,
+    ListingUnavailable,
     Timeout,
     DnsOrProxy,
     TlsError,
@@ -842,6 +846,27 @@ fn refresh_connection_metadata_with_execution(
             })
             .collect());
     }
+    if discovery::fixed(connection_id) {
+        let rows = read_fixed_catalog(execution, connection_id).map_err(|error| match error {
+            MetadataProbeError::AuthFailed | MetadataProbeError::HttpStatus(403) => {
+                ExecutorError::Authentication
+            }
+            MetadataProbeError::RateLimited(retry_after_secs) => {
+                ExecutorError::RateLimited { retry_after_secs }
+            }
+            MetadataProbeError::Superseded => ExecutorError::Cancelled,
+            MetadataProbeError::UnexpectedResponse => ExecutorError::UnexpectedResponse,
+            MetadataProbeError::InvalidConfig => ExecutorError::InvalidRequest,
+            _ => ExecutorError::Network,
+        })?;
+        let overrides = read_effective_overrides(db);
+        return Ok(rows
+            .iter()
+            .map(|row| {
+                resolve_capabilities_with_overrides(connection_id, &row.model_id, &overrides)
+            })
+            .collect());
+    }
     // Validate compat configuration before any credential lookup or HTTP call.
     let target = compat_metadata_target(db, connection_id)?;
     let credential = execution
@@ -861,6 +886,21 @@ fn refresh_connection_metadata_with_execution(
         .collect())
 }
 
+fn read_fixed_catalog(
+    execution: &RequestExecutionService<'_>,
+    id: &str,
+) -> Result<Vec<ApiModelMetadata>, MetadataProbeError> {
+    discovery::run(id, |token| {
+        let credential = execution.resolve_credential(id).map_err(|err| match err {
+            super::execution::RequestError::MissingCredentials { .. } => {
+                MetadataProbeError::AuthFailed
+            }
+            _ => MetadataProbeError::InvalidConfig,
+        })?;
+        probe_connection_metadata(token, id, Some(&credential), None, &[])
+    })
+}
+
 /// Map a secret-free [`MetadataProbeError`] into `(category, hint)`.
 /// Never echoes API keys, URLs with userinfo, or raw HTTP bodies.
 #[must_use]
@@ -870,7 +910,7 @@ pub(crate) fn classify_probe_error(
     match err {
         MetadataProbeError::AuthFailed => (
             ConnectionTestCategory::AuthFailed,
-            "Authentication failed (HTTP 401/403 or missing API key). Verify your credential in Settings.",
+            "Authentication failed (HTTP 401 or missing API key). Verify your credential in Settings.",
         ),
         MetadataProbeError::Timeout => (
             ConnectionTestCategory::Timeout,
@@ -888,12 +928,14 @@ pub(crate) fn classify_probe_error(
             ConnectionTestCategory::NotRunning,
             "Connection refused. Ensure the local or remote provider server is running and listening.",
         ),
-        MetadataProbeError::HttpStatus(429) => (
-            ConnectionTestCategory::HttpError,
+        MetadataProbeError::Superseded => (ConnectionTestCategory::HttpError, "A connection change or another discovery is in progress."),
+        MetadataProbeError::HttpStatus(403) => (ConnectionTestCategory::Forbidden, "Provider denied access to this model list (HTTP 403). Check the account scope."),
+        MetadataProbeError::HttpStatus(429) | MetadataProbeError::RateLimited(_) => (
+            ConnectionTestCategory::RateLimited,
             "Provider returned HTTP 429 (rate limited). Wait briefly and retry.",
         ),
         MetadataProbeError::HttpStatus(404) => (
-            ConnectionTestCategory::HttpError,
+            ConnectionTestCategory::ListingUnavailable,
             "Provider /models endpoint returned HTTP 404. Verify the base URL path.",
         ),
         MetadataProbeError::HttpStatus(500..=599) => (
@@ -930,37 +972,18 @@ fn resolve_test_compat_target(
     if connection_id != "openai_compat" {
         return Ok(MetadataTarget::default());
     }
-    if let Some(raw_url) = compat_url_override.map(str::trim).filter(|u| !u.is_empty()) {
-        let mut cfg = CompatEndpointService::new(db)
-            .read_config()
-            .unwrap_or_else(|_| CompatConfig {
-                base_url: String::new(),
-                model: "probe".to_string(),
-                organization: None,
-                headers: Vec::new(),
-                supports_tools: true,
-            });
-        cfg.base_url = raw_url.to_string();
-        if cfg.model.trim().is_empty() {
-            cfg.model = "probe".to_string();
+    let target =
+        compat_metadata_target(db, connection_id).map_err(|_| MetadataProbeError::InvalidConfig)?;
+    // A draft destination is never authority to forward the saved headers or key.
+    if let Some(requested) = compat_url_override
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    {
+        if target.compat_url.as_deref() != Some(requested) {
+            return Err(MetadataProbeError::InvalidConfig);
         }
-        cfg.validate()
-            .map_err(|_| MetadataProbeError::InvalidConfig)?;
-        let mut headers = cfg.headers.clone();
-        if let Some(organization) = cfg
-            .organization
-            .as_deref()
-            .map(str::trim)
-            .filter(|org| !org.is_empty())
-        {
-            headers.push(("OpenAI-Organization".to_string(), organization.to_string()));
-        }
-        return Ok(MetadataTarget {
-            compat_url: Some(cfg.normalized_endpoint()),
-            compat_headers: headers,
-        });
     }
-    compat_metadata_target(db, connection_id).map_err(|_| MetadataProbeError::InvalidConfig)
+    Ok(target)
 }
 
 /// Probe connectivity and `/models` discovery for `connection_id` with a 10s
@@ -1013,6 +1036,9 @@ fn test_connection_with_execution(
         );
     }
 
+    if discovery::fixed(connection_id) {
+        return catalog_test_result(started, read_fixed_catalog(execution, connection_id));
+    }
     let target = match resolve_test_compat_target(db, connection_id, compat_url) {
         Ok(target) => target,
         Err(err) => {
@@ -1049,21 +1075,35 @@ fn test_connection_with_execution(
         }
     };
 
-    match probe_connection_metadata(
+    let result = probe_connection_metadata(
+        &nexora_core::provider::CancellationToken::new(),
         connection_id,
         credential.as_deref(),
         target.compat_url.as_deref(),
         &target.compat_headers,
-    ) {
+    );
+    let result = result.map(|page| page.rows);
+    if let Ok(rows) = &result {
+        cache_api_metadata(connection_id, rows);
+    }
+    catalog_test_result(started, result)
+}
+
+fn catalog_test_result(
+    started: Instant,
+    result: Result<Vec<ApiModelMetadata>, MetadataProbeError>,
+) -> ConnectionTestResult {
+    match result {
         Ok(discovered) => {
             let count = discovered.len();
-            cache_api_metadata(connection_id, &discovered);
             ConnectionTestResult {
                 ok: true,
                 latency_ms: elapsed_ms(started),
                 discovered_count: count,
                 category: ConnectionTestCategory::Ok,
-                hint: format!("Connected ({count} models discovered)."),
+                hint: format!(
+                    "Model list reachable ({count} entries). Model access was not tested."
+                ),
             }
         }
         Err(err) => {
@@ -1959,6 +1999,18 @@ mod tests {
     }
 
     #[test]
+    fn public_list_is_not_verified_access() {
+        let receipt = catalog_test_result(Instant::now(), Ok(Vec::new()));
+        assert!(receipt.ok);
+        assert_eq!(receipt.discovered_count, 0);
+        assert!(receipt.hint.contains("Model access was not tested"));
+        assert_eq!(
+            classify_probe_error(MetadataProbeError::HttpStatus(403)).0,
+            ConnectionTestCategory::Forbidden
+        );
+    }
+
+    #[test]
     fn test_connection_loopback_probe_and_secret_free_hints() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -1998,7 +2050,8 @@ mod tests {
                 let (mut stream, _) = listener.accept().expect("accept");
                 let mut buf = [0u8; 1024];
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                let _ = stream.read(&mut buf);
+                let n = stream.read(&mut buf).expect("read synthetic request");
+                assert!(buf[..n].starts_with(b"GET /v1/models HTTP/1.1"));
                 let (status_line, body) = if idx == 0 {
                     (
                         "HTTP/1.1 200 OK",
@@ -2019,6 +2072,22 @@ mod tests {
                 let _ = stream.flush();
             }
         });
+
+        CompatEndpointService::new(&db)
+            .write_config(&CompatConfig {
+                base_url: format!("http://{addr}/v1"),
+                model: "fixture".to_string(),
+                ..CompatConfig::default()
+            })
+            .expect("saved synthetic route");
+        let other = test_connection_with_execution(
+            &db,
+            &execution,
+            "openai_compat",
+            Some("https://other.invalid/v1"),
+        );
+        assert!(!other.ok);
+        assert_eq!(creds.lookup_count(), 0);
 
         let ok_res = test_connection_with_execution(
             &db,

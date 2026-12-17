@@ -62,6 +62,7 @@ pub(crate) fn add_provider_credential(
     provider: String,
     credential: String,
 ) -> Result<(), CommandError> {
+    let _discovery = crate::application::capabilities::discovery::begin_mutation(&provider);
     CredentialStore::add(&provider, &credential).map_err(Into::into)
 }
 
@@ -72,12 +73,14 @@ pub(crate) fn update_provider_credential(
     provider: String,
     credential: String,
 ) -> Result<(), CommandError> {
+    let _discovery = crate::application::capabilities::discovery::begin_mutation(&provider);
     CredentialStore::update(&provider, &credential).map_err(Into::into)
 }
 
 /// Remove the stored credential for `provider` (no-op when none exists).
 #[tauri::command]
 pub(crate) fn remove_provider_credential(provider: String) -> Result<(), CommandError> {
+    let _discovery = crate::application::capabilities::discovery::begin_mutation(&provider);
     CredentialStore::remove(&provider).map_err(Into::into)
 }
 

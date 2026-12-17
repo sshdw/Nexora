@@ -42,6 +42,7 @@ pub(crate) struct SupportedProvider {
     pub display_name: String,
     /// Model identifiers supported by this provider, in display order.
     pub models: Vec<String>,
+    pub fixed_catalog_route: bool,
 }
 
 /// Return every provider supported by this build, with its supported models.
@@ -55,6 +56,7 @@ pub(crate) fn supported_providers() -> Vec<SupportedProvider> {
         .into_iter()
         .map(|(name, display_name, models)| SupportedProvider {
             name: name.to_string(),
+            fixed_catalog_route: metadata::fixed_catalog_route(name),
             display_name: display_name.to_string(),
             models: models.iter().copied().map(ToString::to_string).collect(),
         })

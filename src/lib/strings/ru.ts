@@ -770,6 +770,13 @@ export const ru: Record<StringKey, string> = {
   "settings.credentialsHint":
     "API-ключи хранятся в защищённом хранилище вашей ОС, никогда — в базе данных, и больше не показываются после сохранения.",
   "settings.connected": "Подключён",
+  "settings.catalogSavedChecking": "Проверяем список моделей…",
+  "settings.catalogForbidden": "Аккаунту недоступен список моделей (403). Проверьте права доступа.",
+  "settings.catalogAuthFailed": "Ключ отсутствует или отклонён. Обновите сохранённый ключ.",
+  "settings.catalogLimited": "Слишком много запросов (429). Повторите позже. Предыдущие результаты могли устареть.",
+  "settings.catalogMissing": "Этот адрес не предоставляет список моделей (404). ID модели можно ввести вручную.",
+  "settings.catalogFailed": "Не удалось обновить список моделей. Предыдущие результаты могли устареть.",
+  "settings.catalogReachable": "Список моделей доступен: {count} записей ({ms} мс). Доступ к моделям не проверялся.",
   "settings.credentialSaved": "Ключ сохранён",
   "settings.notConnected": "Не подключён",
   "settings.apiKeyPh": "API-ключ",

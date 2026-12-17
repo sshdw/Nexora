@@ -67,6 +67,26 @@ function makeStore(overrides: Partial<ProvidersStore> = {}): ProvidersStore {
 }
 
 describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => {
+  it("shows a retained key as saved, and a public catalog receipt as reachability only", () => {
+    const store = makeStore();
+    store.providers[0] = {
+      ...store.providers[0], credentialed: true, configured: true, available: true,
+    };
+    const props = { draftKeys: {}, onDraftChange: vi.fn(), onConnect: vi.fn(), onDisconnect: vi.fn() };
+    const section = (model: ProvidersStore) => (
+      <LocaleProvider><CredentialsSection {...props} store={model} /></LocaleProvider>
+    );
+    const view = render(section(store));
+    expect(screen.getByText("Credential saved")).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.queryByText(/Model list reachable/)).toBeNull();
+    view.rerender(section({ ...store, catalogChecks: { openai: {
+      ok: true, discovered_count: 3, latency_ms: 9, category: "ok", hint: "fixture",
+    } } }));
+    expect(screen.getByText("Model list reachable: 3 entries (9 ms). Model access not tested.")).toBeTruthy();
+    expect(screen.getByText("Credential saved")).toBeTruthy();
+  });
+
   it("gates ChatGPT OAuth sign-in behind explicit experimental/ToS acknowledgment and gives the subscription no API-key input", () => {
     const store = makeStore();
     render(

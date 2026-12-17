@@ -54,6 +54,8 @@ impl ApiModelMetadata {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MetadataProbeError {
     AuthFailed,
+    Superseded,
+    RateLimited(Option<u64>),
     Timeout,
     DnsOrProxy,
     TlsError,
@@ -66,12 +68,19 @@ pub(crate) enum MetadataProbeError {
 impl From<TransportProbeError> for MetadataProbeError {
     fn from(err: TransportProbeError) -> Self {
         match err {
+            TransportProbeError::ResponseTooLarge => Self::UnexpectedResponse,
             TransportProbeError::Timeout => Self::Timeout,
             TransportProbeError::TlsError => Self::TlsError,
             TransportProbeError::NotRunning => Self::NotRunning,
             TransportProbeError::DnsOrProxy | TransportProbeError::Cancelled => Self::DnsOrProxy,
         }
     }
+}
+
+/// Only compiled-in, active routes may schedule discovery after a key write.
+pub(crate) fn fixed_catalog_route(id: &str) -> bool {
+    matches!(id, "openai" | "anthropic" | "gemini")
+        || find_preset(id).is_some_and(|preset| !preset.deprecated)
 }
 
 /// Derive an OpenAI-style `/models` URL from a `/chat/completions` or base URL.
@@ -173,16 +182,45 @@ fn handle_get_outcome(
     }
 }
 
+pub(crate) struct CatalogPage {
+    pub rows: Vec<ApiModelMetadata>,
+    /// A single first page may retire cached rows only with protocol evidence.
+    pub complete: bool,
+}
+
+#[derive(Deserialize)]
+struct Pagination {
+    has_more: Option<bool>,
+    #[serde(rename = "nextPageToken")]
+    next_page_token: Option<String>,
+}
+
 fn handle_probe_outcome(
+    connection_id: &str,
     outcome: PostOutcome,
     parser: fn(&[u8]) -> Result<Vec<ApiModelMetadata>, ExecutorError>,
-) -> Result<Vec<ApiModelMetadata>, MetadataProbeError> {
+) -> Result<CatalogPage, MetadataProbeError> {
     match outcome {
         PostOutcome::Success(bytes) => {
-            parser(&bytes).map_err(|_| MetadataProbeError::UnexpectedResponse)
+            let mut rows = parser(&bytes).map_err(|_| MetadataProbeError::UnexpectedResponse)?;
+            if rows.len() > 4096 {
+                return Err(MetadataProbeError::UnexpectedResponse);
+            }
+            let mut seen = std::collections::HashSet::new();
+            rows.retain(|row| seen.insert(row.model_id.clone()));
+            let page: Pagination = serde_json::from_slice(&bytes)
+                .map_err(|_| MetadataProbeError::UnexpectedResponse)?;
+            let complete = match connection_id {
+                "anthropic" => page.has_more == Some(false),
+                "gemini" => page.next_page_token.is_none(),
+                // Gateway schemas vary. Do not infer completeness from an empty array.
+                _ => false,
+            };
+            Ok(CatalogPage { rows, complete })
         }
         PostOutcome::Failure(snapshot) => match snapshot.status {
-            401 | 403 => Err(MetadataProbeError::AuthFailed),
+            401 => Err(MetadataProbeError::AuthFailed),
+            429 => Err(MetadataProbeError::RateLimited(snapshot.retry_after_secs)),
             status => Err(MetadataProbeError::HttpStatus(status)),
         },
     }
@@ -192,18 +230,18 @@ fn handle_probe_outcome(
 /// request timeout, classifying every transport/HTTP failure into a secret-free
 /// [`MetadataProbeError`].
 pub(crate) fn probe_connection_metadata(
+    token: &CancellationToken,
     connection_id: &str,
     credential: Option<&str>,
     compat_chat_url: Option<&str>,
     compat_headers: &[(String, String)],
-) -> Result<Vec<ApiModelMetadata>, MetadataProbeError> {
+) -> Result<CatalogPage, MetadataProbeError> {
     let client = HttpClient::new();
-    let token = CancellationToken::new();
     match connection_id {
         "anthropic" => {
             let cred = credential.ok_or(MetadataProbeError::AuthFailed)?;
             let outcome = client.get_json_probe(
-                &token,
+                token,
                 "https://api.anthropic.com/v1/models",
                 Some(Credential::Header {
                     name: "x-api-key",
@@ -213,12 +251,12 @@ pub(crate) fn probe_connection_metadata(
                 &[],
                 METADATA_TIMEOUT,
             )?;
-            handle_probe_outcome(outcome, parse_anthropic_models_metadata)
+            handle_probe_outcome(connection_id, outcome, parse_anthropic_models_metadata)
         }
         "gemini" => {
             let cred = credential.ok_or(MetadataProbeError::AuthFailed)?;
             let outcome = client.get_json_probe(
-                &token,
+                token,
                 "https://generativelanguage.googleapis.com/v1beta/models",
                 Some(Credential::Header {
                     name: "x-goog-api-key",
@@ -228,7 +266,7 @@ pub(crate) fn probe_connection_metadata(
                 &[],
                 METADATA_TIMEOUT,
             )?;
-            handle_probe_outcome(outcome, parse_gemini_models_metadata)
+            handle_probe_outcome(connection_id, outcome, parse_gemini_models_metadata)
         }
         _ => {
             let (endpoint, preset_headers): (String, &[(&str, &str)]) = match connection_id {
@@ -247,7 +285,7 @@ pub(crate) fn probe_connection_metadata(
                 return Err(MetadataProbeError::AuthFailed);
             }
             let outcome = client.get_json_probe(
-                &token,
+                token,
                 &endpoint,
                 bearer,
                 preset_headers,
@@ -255,6 +293,7 @@ pub(crate) fn probe_connection_metadata(
                 METADATA_TIMEOUT,
             )?;
             handle_probe_outcome(
+                connection_id,
                 outcome,
                 if connection_id == "nvidia" {
                     parse_nvidia_models_metadata
@@ -268,7 +307,6 @@ pub(crate) fn probe_connection_metadata(
 
 #[derive(Deserialize)]
 struct OpenAiModelsRoot {
-    #[serde(default)]
     data: Vec<OpenAiModelEntry>,
 }
 
@@ -586,7 +624,6 @@ pub(crate) fn parse_anthropic_models_metadata(
 ) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
     #[derive(Deserialize)]
     struct Root {
-        #[serde(default)]
         data: Vec<Entry>,
     }
     #[derive(Deserialize)]
@@ -672,7 +709,6 @@ pub(crate) fn parse_gemini_models_metadata(
 ) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
     #[derive(Deserialize)]
     struct Root {
-        #[serde(default)]
         models: Vec<Entry>,
     }
     #[derive(Deserialize)]
@@ -717,6 +753,35 @@ pub(crate) fn parse_gemini_models_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_page_requires_envelope_and_explicit_protocol_evidence() {
+        let page = |id, bytes: &[u8]| {
+            handle_probe_outcome(
+                id,
+                PostOutcome::Success(bytes.to_vec()),
+                parse_openai_models_metadata,
+            )
+        };
+        assert!(page("openai", b"{}").is_err());
+        let partial = page(
+            "anthropic",
+            br#"{"data":[{"id":"same"},{"id":"same"}],"has_more":true}"#,
+        )
+        .unwrap();
+        assert!(!partial.complete);
+        assert_eq!(partial.rows.len(), 1);
+        assert!(
+            page("anthropic", br#"{"data":[],"has_more":false}"#)
+                .unwrap()
+                .complete
+        );
+        assert!(
+            !page("openrouter", br#"{"data":[],"has_more":false}"#)
+                .unwrap()
+                .complete
+        );
+    }
 
     #[test]
     fn parses_openai_openrouter_models_metadata_zero_token() {

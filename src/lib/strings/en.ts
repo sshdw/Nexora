@@ -818,6 +818,13 @@ export const en = {
   "settings.credentialsHint":
     "API keys are stored in your operating system's secure keyring, never in the database, and are never shown again after saving.",
   "settings.connected": "Connected",
+  "settings.catalogSavedChecking": "Checking the model list…",
+  "settings.catalogForbidden": "The account cannot list models (403). Check its permissions.",
+  "settings.catalogAuthFailed": "The credential is missing or was rejected. Update the saved key.",
+  "settings.catalogLimited": "Rate limited (429). Wait before retrying. Any previous results may be out of date.",
+  "settings.catalogMissing": "This route does not provide a model list (404). You can still enter a model ID manually.",
+  "settings.catalogFailed": "Could not refresh the model list. Any previous results may be out of date.",
+  "settings.catalogReachable": "Model list reachable: {count} entries ({ms} ms). Model access not tested.",
   "settings.credentialSaved": "Credential saved",
   "settings.notConnected": "Not connected",
   "settings.apiKeyPh": "API key",

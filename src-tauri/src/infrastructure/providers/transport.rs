@@ -160,6 +160,7 @@ pub(crate) enum PostOutcome {
 /// Secret-free transport failure category for connection diagnostic probes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TransportProbeError {
+    ResponseTooLarge,
     Timeout,
     TlsError,
     NotRunning,
@@ -341,7 +342,7 @@ impl HttpClient {
         &self,
         connect_timeout: Duration,
         request_timeout: Duration,
-    ) -> reqwest::Client {
+    ) -> Result<reqwest::Client, TransportProbeError> {
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(connect_timeout)
@@ -349,7 +350,7 @@ impl HttpClient {
         if let Some((ref domain, ref addrs)) = self.pinned_host {
             builder = builder.resolve_to_addrs(domain, addrs);
         }
-        builder.build().unwrap_or_else(|_| self.inner.clone())
+        builder.build().map_err(|_| TransportProbeError::TlsError)
     }
 
     /// Fix the set of hosts to which a subscription bearer can be sent.
@@ -591,7 +592,7 @@ impl HttpClient {
         if token.is_cancelled() {
             return Err(TransportProbeError::Cancelled);
         }
-        let client = self.build_probe_client(connect_timeout, request_timeout);
+        let client = self.build_probe_client(connect_timeout, request_timeout)?;
         let url_owned = url.to_string();
         let owned_cred = credential.map(OwnedCredential::from);
         let extra = extra_headers.to_vec();
@@ -650,7 +651,7 @@ impl HttpClient {
         if token.is_cancelled() {
             return Err(TransportProbeError::Cancelled);
         }
-        let client = self.build_probe_client(connect_timeout, request_timeout);
+        let client = self.build_probe_client(connect_timeout, request_timeout)?;
         let url_owned = url.to_string();
         let owned_cred = credential.map(OwnedCredential::from);
         let extra = extra_headers.to_vec();
@@ -1053,22 +1054,38 @@ async fn get_once_probe(
         extra_headers_owned,
         Some(timeout),
     );
-    let response = match builder.send().await {
-        Ok(response) => response,
-        Err(err) => return Err(classify_reqwest_probe_error(&err)),
-    };
-    let status = response.status().as_u16();
-    if response.status().is_success() {
-        return match response.bytes().await {
-            Ok(bytes) => Ok(PostOutcome::Success(bytes.to_vec())),
-            Err(err) => Err(classify_reqwest_probe_error(&err)),
-        };
-    }
+    let mut response = builder
+        .send()
+        .await
+        .map_err(|err| classify_reqwest_probe_error(&err))?;
+    let status = response.status();
     let header_retry_after = parse_retry_after_header(response.headers());
-    let body = match response.bytes().await {
-        Ok(bytes) => bounded_body(bytes.as_ref()),
-        Err(_) => Vec::new(),
+    let limit = if status.is_success() {
+        8 * 1024 * 1024
+    } else {
+        MAX_ERROR_BODY_BYTES
     };
+    let mut body = Vec::new();
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Err(err) if status.is_success() => return Err(classify_reqwest_probe_error(&err)),
+            Ok(None) | Err(_) => break, // Preserve the observed HTTP status even for a truncated error body.
+        };
+        let space = limit - body.len();
+        if chunk.len() > space {
+            if status.is_success() {
+                return Err(TransportProbeError::ResponseTooLarge);
+            }
+            body.extend_from_slice(&chunk[..space]);
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if status.is_success() {
+        return Ok(PostOutcome::Success(body));
+    }
+    let status = status.as_u16();
     Ok(PostOutcome::Failure(ErrorSnapshot {
         status,
         retry_after_secs: header_retry_after.or_else(|| extract_retry_after(&body)),

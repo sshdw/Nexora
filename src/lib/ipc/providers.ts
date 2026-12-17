@@ -23,6 +23,7 @@ export interface SupportedProvider {
   name: string;
   display_name: string;
   models: string[];
+  fixed_catalog_route?: boolean;
 }
 
 /** List all configured providers (metadata only) via `list_providers`. */
@@ -289,6 +290,9 @@ export function refreshProviderModelMetadata(
 /** Secret-free diagnostic category returned by `test_provider_connection`. */
 export type ConnectionTestCategory =
   | "ok"
+  | "forbidden"
+  | "rate_limited"
+  | "listing_unavailable"
   | "auth_failed"
   | "timeout"
   | "dns_or_proxy"

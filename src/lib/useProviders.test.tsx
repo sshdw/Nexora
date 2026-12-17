@@ -28,6 +28,7 @@ import {
 const { mockInvoke, failNext, state } = vi.hoisted(() => {
   const failNext = { command: "" };
   const state = {
+    nextCatalogRead: null as Promise<unknown> | null,
     supported: [
       {
         name: "openai",
@@ -247,6 +248,11 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
           );
         }
         case "test_provider_connection": {
+          if (state.nextCatalogRead) {
+            const receipt = state.nextCatalogRead;
+            state.nextCatalogRead = null;
+            return receipt;
+          }
           if (state.localConnectionFails) {
             return {
               ok: false,
@@ -859,6 +865,24 @@ describe("useProviders — select", () => {
 });
 
 describe("useProviders — connect / disconnect (credential lifecycle)", () => {
+  it("schedules one fixed-route list read after save, never on mount, and ignores it after disconnect", async () => {
+    Object.assign(state.supported[0], { fixed_catalog_route: true });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const probes = () => mockInvoke.mock.calls.filter(([cmd]) => cmd === "test_provider_connection");
+    expect(probes()).toHaveLength(0);
+    let resolve!: (receipt: unknown) => void;
+    state.nextCatalogRead = new Promise((done) => { resolve = done; });
+    await act(async () => { expect(await result.current.connect("openai", "OpenAI", "fixture")).toBe(true); });
+    expect(result.current.catalogChecks?.openai).toBe("pending");
+    await act(async () => { await result.current.checkCatalog?.("openai"); });
+    expect(probes()).toHaveLength(1);
+    await act(async () => { await result.current.disconnect("openai"); });
+    await act(async () => { resolve({ ok: true, discovered_count: 1, category: "ok", hint: "", latency_ms: 2 }); });
+    expect(result.current.catalogChecks?.openai).toBeUndefined();
+    expect(probes()).toHaveLength(1);
+  });
+
   it("registers an unconfigured provider then adds its first credential", async () => {
     const { result } = renderHook(() => useProviders());
     await waitFor(() => expect(result.current.loading).toBe(false));
