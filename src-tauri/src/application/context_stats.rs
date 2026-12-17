@@ -167,10 +167,10 @@ pub(crate) struct ConversationContextStats {
     pub model: Option<String>,
     /// Documented context window for the resolved provider/model (legacy non-null fallback).
     pub context_limit: u64,
-    /// Authoritative context window from `(connection_id, model_id)` capabilities;
-    /// `None` when unknown (never fabricated).
+    /// Context window from `(connection_id, model_id)` capabilities, including a
+    /// labeled conservative hint; `None` when no value is available.
     pub context_window: Option<u64>,
-    /// Provenance of `context_window` (`manual_override | api_metadata | built_in_catalog | unknown`).
+    /// Source of `context_window`, including whether a numeric value is only a fallback hint.
     pub context_window_provenance: CapabilityProvenance,
     /// Per-category token breakdown (`System/Skills`, `Messages`, `Attachments/@Context`, `Tool Output`).
     pub category_breakdown: ContextCategoryBreakdown,
@@ -314,7 +314,7 @@ pub(crate) fn conversation_context_stats_for_selection(
     let latest_compaction = steps_repo.latest_compaction(conversation_id)?;
     let compaction_count = steps_repo.compaction_count(conversation_id)?;
 
-    // Resolve authoritative context window from `(connection_id, model_id)` capabilities.
+    // Resolve the context window and its source from the selected route.
     let effective_conn = selected_connection_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1129,6 +1129,37 @@ mod tests {
         assert_eq!(
             context_limit_for(None, Some("unknown-model")),
             DEFAULT_CONTEXT_LIMIT
+        );
+    }
+
+    #[test]
+    fn unspecced_listed_window_keeps_budget_without_catalog_provenance() {
+        let _guard = capabilities::TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = in_memory_database();
+        let id = seed_conversation(&db, "Listed model fixture");
+        let fallback = conversation_context_stats_for_selection(
+            &db,
+            id,
+            Some("openrouter"),
+            Some("cohere/north-mini-code:free"),
+        )
+        .expect("listed model stats");
+        assert_eq!(fallback.context_window, Some(DEFAULT_CONTEXT_LIMIT));
+        assert_eq!(fallback.context_limit, DEFAULT_CONTEXT_LIMIT);
+        assert_eq!(
+            fallback.context_window_provenance,
+            CapabilityProvenance::FallbackHint
+        );
+
+        let exact =
+            conversation_context_stats_for_selection(&db, id, Some("openai"), Some("gpt-4o"))
+                .expect("exact baseline stats");
+        assert_eq!(exact.context_window, Some(OPENAI_CONTEXT_LIMIT));
+        assert_eq!(
+            exact.context_window_provenance,
+            CapabilityProvenance::BuiltInCatalog
         );
     }
 

@@ -559,6 +559,62 @@ mod tests {
     }
 
     #[test]
+    fn local_discovery_does_not_turn_thinking_support_into_graded_effort() {
+        use crate::application::capabilities::{resolve_model_capabilities, CapabilityProvenance};
+        let _guard = LOCAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = in_memory_db();
+        let model = "local-fixture-thinking";
+        let (base_url, handle) = spawn_mock_http_server(3, |_method, path, _raw| {
+            let body = match path {
+                "/api/tags" => {
+                    r#"{"models":[{"name":"local-fixture-thinking","digest":"stage16-thinking-fixture"}]}"#
+                }
+                "/api/show" => {
+                    r#"{"capabilities":["completion"],"thinking":{"values":[false,true]}}"#
+                }
+                "/api/v1/models" => {
+                    r#"{"models":[{"type":"llm","key":"local-fixture-thinking","capabilities":{"reasoning":true,"vision":false}}]}"#
+                }
+                _ => unreachable!("unexpected request path {path}"),
+            };
+            (200, "application/json", body.to_owned())
+        });
+        let discovered: Vec<_> = [OLLAMA_NAME, LMSTUDIO_NAME]
+            .into_iter()
+            .map(|conn| {
+                let metadata = discover_and_cache_local_models(conn, &base_url, None)
+                    .expect("loopback discovery");
+                (conn, metadata, resolve_model_capabilities(&db, conn, model))
+            })
+            .collect();
+        handle.join().expect("fixture server");
+        for (conn, raw, resolved) in discovered {
+            assert_eq!(raw[0].supports_thinking, Some(true), "{conn}");
+            assert_eq!(raw[0].supported_efforts, None, "{conn}");
+            assert_eq!(raw[0].supports_attachments, None, "{conn}");
+            assert!(resolved.supports_thinking, "{conn}");
+            assert!(resolved.supported_efforts.is_empty(), "{conn}");
+            assert_eq!(
+                resolved.field_sources.supports_thinking,
+                CapabilityProvenance::ApiMetadata,
+                "{conn}"
+            );
+            assert_eq!(
+                resolved.field_sources.supported_efforts,
+                CapabilityProvenance::Unknown,
+                "{conn}"
+            );
+            assert_eq!(
+                resolved.field_sources.supports_attachments,
+                CapabilityProvenance::Unknown,
+                "{conn}"
+            );
+        }
+    }
+
+    #[test]
     fn ollama_discovery_enriches_num_ctx_capabilities_and_caches_by_digest() {
         let _guard = LOCAL_TEST_LOCK
             .lock()
@@ -674,7 +730,7 @@ mod tests {
         assert_eq!(models[0].context_window, Some(8192));
         assert_eq!(models[0].supports_tools, Some(true));
         assert_eq!(models[0].supports_thinking, Some(false));
-        assert_eq!(models[0].supports_attachments, Some(false));
+        assert_eq!(models[0].supports_attachments, None);
 
         assert_eq!(models[1].model_id, "unloaded-reasoner");
         assert_eq!(models[1].context_window, Some(65536));

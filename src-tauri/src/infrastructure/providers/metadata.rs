@@ -364,14 +364,19 @@ struct OpenAiModelCapabilities {
 impl OpenAiModelCapabilities {
     fn input_supports_attachments(&self) -> Option<bool> {
         let inp = self.input.as_ref()?;
-        let flags = [inp.image, inp.pdf, inp.audio];
-        if flags.contains(&Some(true)) {
-            Some(true)
-        } else if flags.iter().any(Option::is_some) {
-            Some(false)
-        } else {
-            None
-        }
+        attachment_support_from_modalities([inp.image, inp.pdf, inp.audio])
+    }
+}
+
+/// A positive mode is sufficient. A broad denial requires every modeled
+/// attachment mode to be explicitly unsupported, not merely unreported.
+fn attachment_support_from_modalities<const N: usize>(flags: [Option<bool>; N]) -> Option<bool> {
+    if flags.contains(&Some(true)) {
+        Some(true)
+    } else if flags.iter().all(|flag| *flag == Some(false)) {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -426,7 +431,7 @@ fn map_openai_entry(entry: OpenAiModelEntry, nvidia_fields: bool) -> ApiModelMet
         .and_then(|c| {
             c.attachments
                 .or(c.attachment)
-                .or(c.vision)
+                .or(c.vision.filter(|vision| *vision))
                 .or_else(|| c.input_supports_attachments())
         })
         .or_else(|| {
@@ -625,17 +630,18 @@ pub(crate) fn parse_anthropic_models_metadata(
                     .as_ref()
                     .and_then(CapabilityFlag::as_bool)
                     .or_else(|| c.attachments.as_ref().and_then(CapabilityFlag::as_bool))
-                    .or_else(|| c.vision.as_ref().and_then(CapabilityFlag::as_bool));
+                    .or_else(|| {
+                        c.vision
+                            .as_ref()
+                            .and_then(CapabilityFlag::as_bool)
+                            .filter(|vision| *vision)
+                    });
                 if explicit.is_some() {
                     return explicit;
                 }
                 let img = c.image_input.as_ref().and_then(CapabilityFlag::as_bool);
                 let pdf = c.pdf_input.as_ref().and_then(CapabilityFlag::as_bool);
-                match (img, pdf) {
-                    (Some(true), _) | (_, Some(true)) => Some(true),
-                    (Some(false), _) | (_, Some(false)) => Some(false),
-                    (None, None) => None,
-                }
+                attachment_support_from_modalities([img, pdf])
             });
             let supported_efforts = entry
                 .supported_efforts
@@ -742,7 +748,7 @@ mod tests {
         assert_eq!(items[1].context_window, Some(16_384));
         assert_eq!(items[1].supports_thinking, Some(false));
         assert_eq!(items[1].supports_tools, Some(false));
-        assert_eq!(items[1].supports_attachments, Some(false));
+        assert_eq!(items[1].supports_attachments, None);
         assert_eq!(items[1].supported_efforts.as_deref(), None);
     }
 
@@ -794,7 +800,7 @@ mod tests {
         assert_eq!(items[1].context_window, Some(131_072));
         assert_eq!(items[1].max_output_tokens, Some(16_384));
         assert_eq!(items[1].supports_tools, Some(true));
-        assert_eq!(items[1].supports_attachments, Some(false));
+        assert_eq!(items[1].supports_attachments, None);
 
         // OpenCode Zen limit.context / limit.output / capabilities
         assert_eq!(items[2].model_id, "opencode/zen-pro");
@@ -944,6 +950,39 @@ mod tests {
         assert_eq!(rows[0].supported_efforts, None);
         assert_eq!(rows[0].supports_attachments, None);
         assert_eq!(rows[0].supports_tools, None);
+    }
+
+    #[test]
+    fn attachment_evidence_distinguishes_partial_denials_from_aggregate_false() {
+        let chat = br#"{"data":[
+            {"id":"partial","capabilities":{"input":{"image":false}}},
+            {"id":"aggregate","capabilities":{"attachments":false,"input":{"audio":true}}},
+            {"id":"complete","capabilities":{"input":{"image":false,"pdf":false,"audio":false}}},
+            {"id":"mixed","capabilities":{"vision":false,"input":{"pdf":true}}},
+            {"id":"vision-only","capabilities":{"vision":false}},
+            {"id":"modalities","architecture":{"input_modalities":[]}}
+        ]}"#;
+        let messages = br#"{"data":[
+            {"id":"partial","capabilities":{"pdf_input":false}},
+            {"id":"aggregate","capabilities":{"supports_attachments":false,"image_input":true}},
+            {"id":"complete","capabilities":{"image_input":false,"pdf_input":false}},
+            {"id":"mixed","capabilities":{"vision":false,"image_input":false,"pdf_input":true}},
+            {"id":"vision-only","capabilities":{"vision":false}}
+        ]}"#;
+        let expected = [None, Some(false), Some(false), Some(true), None];
+        let actual = |rows: Vec<ApiModelMetadata>| -> Vec<_> {
+            rows.into_iter()
+                .map(|row| row.supports_attachments)
+                .collect()
+        };
+        assert_eq!(
+            actual(parse_openai_models_metadata(chat).unwrap()),
+            [expected.as_slice(), &[Some(false)]].concat()
+        );
+        assert_eq!(
+            actual(parse_anthropic_models_metadata(messages).unwrap()),
+            expected
+        );
     }
 
     #[test]

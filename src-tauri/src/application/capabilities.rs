@@ -446,7 +446,7 @@ fn built_in_catalog_entry(
         supports_tools,
         field_sources: CapabilityFieldSources {
             context_window: if context_window.is_some() {
-                CapabilityProvenance::BuiltInCatalog
+                CapabilityProvenance::FallbackHint
             } else {
                 CapabilityProvenance::Unknown
             },
@@ -1179,6 +1179,35 @@ mod tests {
             assert_eq!(resolve_route(&entries, false), Some(&entries[0]));
             assert_eq!(resolve_route(&entries, true), None);
         }
+    }
+
+    #[test]
+    fn parsed_attachment_denial_overrides_baseline_only_when_explicit() {
+        use crate::infrastructure::providers::metadata::parse_openai_models_metadata;
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = in_memory_db();
+        for (bytes, supported, source) in [
+            (
+                br#"{"data":[{"id":"gpt-4o","capabilities":{"input":{"image":false}}}]}"#
+                    .as_slice(),
+                true,
+                CapabilityProvenance::BuiltInCatalog,
+            ),
+            (
+                br#"{"data":[{"id":"gpt-4o","capabilities":{"attachments":false}}]}"#.as_slice(),
+                false,
+                CapabilityProvenance::ApiMetadata,
+            ),
+        ] {
+            let metadata = parse_openai_models_metadata(bytes).expect("parse fixture metadata");
+            cache_api_metadata("openai", &metadata);
+            let caps = resolve_model_capabilities(&db, "openai", "gpt-4o");
+            assert_eq!(caps.supports_attachments, supported);
+            assert_eq!(caps.field_sources.supports_attachments, source);
+        }
+        cache_api_metadata("openai", &[]);
     }
 
     #[test]
