@@ -16,10 +16,7 @@ import RightOverviewPanel, {
   type InspectorTab,
   type RightOverviewPanelProps,
 } from "./RightOverviewPanel";
-import {
-  parseFileTarget,
-  parseFolderPreviewPaths,
-} from "./inspector/FilesTab";
+import { parseFileTarget } from "./inspector/FilesTab";
 import {
   extractSubagentChangedFiles,
   resolveSubagentPrompt,
@@ -200,18 +197,15 @@ function setupDefaultMocks() {
           ];
         case "git_stash_list":
           return [];
+        case "list_workspace_file_tree":
+          return {
+            files: ["src/App.tsx", "src/index.css", "src/components/RightOverviewPanel.tsx"],
+            truncated: false,
+          };
         case "preview_prompt_context": {
           const selector = args?.selector as
             | { kind: "folder" | "file"; path: string }
             | undefined;
-          if (selector?.kind === "folder") {
-            return {
-              reference: { selector, revision: "rev-folder" },
-              label: ".",
-              text: "\n--- src/App.tsx ---\nexport default function App() {}\n\n--- src/index.css ---\n:root {}\n",
-              omitted: false,
-            };
-          }
           return {
             reference: { selector, revision: "rev-file" },
             label: selector?.path ?? "",
@@ -329,6 +323,7 @@ function renderPanel(overrides: Partial<RightOverviewPanelProps> = {}) {
     width: INSPECTOR_WIDTH_DEFAULT,
     onWidthChange: vi.fn(),
     conversationId: 1,
+    workspaceRoot: "/ws/one",
     runs: [makeRunWithSubagents()],
     selectedSubagent: null,
     onSelectSubagent: vi.fn(),
@@ -522,6 +517,7 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
           {...view.props}
           activeTab="files"
           conversationId={null}
+          workspaceRoot={null}
           runs={[]}
         />
       </LocaleProvider>
@@ -533,11 +529,12 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
   it("renders Files tab with tree listing and deep-links to line anchors from onOpenFile", async () => {
     renderPanel({
       activeTab: "files",
-      targetFile: { path: "src/App.tsx#L2-L3", token: 1 },
+      targetFile: { path: "src/App.tsx#L2-L3", token: 1, workspaceRoot: "/ws/one" },
     });
 
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("preview_prompt_context", {
+        workspaceRoot: "/ws/one",
         conversationId: 1,
         selector: { kind: "file", path: "src/App.tsx" },
       })
@@ -552,6 +549,7 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "index.css" }));
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("preview_prompt_context", {
+        workspaceRoot: "/ws/one",
         conversationId: 1,
         selector: { kind: "file", path: "src/index.css" },
       })
@@ -678,7 +676,7 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     ).toHaveAttribute("hidden");
   });
 
-  it("parses file anchors, folder headers, subagent prompts, and changed files cleanly", () => {
+  it("parses file anchors, subagent prompts, and changed files cleanly", () => {
     expect(parseFileTarget("./src/App.tsx#L42-L50")).toEqual({
       path: "src/App.tsx",
       lineStart: 42,
@@ -689,10 +687,6 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
       lineStart: 12,
       lineEnd: 12,
     });
-    expect(
-      parseFolderPreviewPaths("\n--- src/a.ts ---\nhi\n--- src/b.ts ---\nbye")
-    ).toEqual(["src/a.ts", "src/b.ts"]);
-
     const run = makeRunWithSubagents();
     const sub = run.subagents![0]!;
     expect(resolveSubagentPrompt(run, sub)).toBe(
@@ -949,13 +943,71 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     expect(loadStepsB).not.toHaveBeenCalled();
   });
 
+  it("clears old Files state on workspace switch and ignores late list and preview results", async () => {
+    let finishOldList!: (value: { files: string[]; truncated: boolean }) => void;
+    let finishOldPreview!: (value: { text: string }) => void;
+    const oldList = new Promise<{ files: string[]; truncated: boolean }>((resolve) => {
+      finishOldList = resolve;
+    });
+    const oldPreview = new Promise<{ text: string }>((resolve) => {
+      finishOldPreview = resolve;
+    });
+    let firstListing = true;
+    mockInvoke.mockImplementation(async (command, args) => {
+      if (command === "list_workspace_file_tree") {
+        if (args.workspaceRoot === "/ws/two") {
+          return { files: ["new.txt"], truncated: true };
+        }
+        if (firstListing) {
+          firstListing = false;
+          return { files: ["old.txt"], truncated: false };
+        }
+        return oldList;
+      }
+      if (command === "preview_prompt_context") return oldPreview;
+      return null;
+    });
+
+    const view = renderPanel({
+      activeTab: "files",
+      targetFile: { path: "old.txt#L2", token: 2, workspaceRoot: "/ws/one" },
+    });
+    expect(await screen.findByRole("button", { name: "old.txt" })).toBeInTheDocument();
+    expect(screen.getByText("L2")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter or open workspace file" }), {
+      target: { value: "old" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    view.rerender(
+      <LocaleProvider>
+        <RightOverviewPanel {...view.props} workspaceRoot="/ws/two" />
+      </LocaleProvider>
+    );
+    expect(await screen.findByRole("button", { name: "new.txt" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Filter or open workspace file" })).toHaveValue("");
+    expect(screen.queryByText("L2")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "old.txt" })).not.toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("Only part of the workspace");
+    expect(mockInvoke.mock.calls.filter(([command]) => command === "preview_prompt_context")).toHaveLength(1);
+    expect(mockInvoke).toHaveBeenCalledWith("list_workspace_file_tree", { workspaceRoot: "/ws/two" });
+
+    await act(async () => {
+      finishOldList({ files: ["late.txt"], truncated: false });
+      finishOldPreview({ text: "old file content" });
+    });
+    expect(screen.queryByRole("button", { name: "late.txt" })).not.toBeInTheDocument();
+    expect(screen.queryByText("old file content")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "new.txt" })).toBeInTheDocument();
+  });
+
   it("shows calm PanelEmptyState in FilesTab when clicking a file on null conversation and auto-loads once active", async () => {
     const view = renderPanel({
       activeTab: "files",
       conversationId: null,
     });
 
-    // Wait for git-discovered file row to render.
+    // Wait for the workspace file row to render.
     const fileBtn = await screen.findByRole("button", {
       name: "RightOverviewPanel.tsx",
     });
@@ -981,6 +1033,7 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
 
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("preview_prompt_context", {
+        workspaceRoot: "/ws/one",
         conversationId: 5,
         selector: { kind: "file", path: "src/components/RightOverviewPanel.tsx" },
       })

@@ -20,7 +20,8 @@ import {
 
 import App, { buildConnectionGroups, mergeConnectionModels } from "./App";
 import { rememberSession } from "./lib/lastSession";
-import type { ConnectionModelCapabilities, ContextSelector, PromptSkill } from "./lib/tauri";
+import { SETUP_READY_SHOWN_KEY } from "./lib/useSetupChecklist";
+import type { CompatStatus, ConnectionModelCapabilities, ContextSelector, PromptSkill } from "./lib/tauri";
 import type { ProviderStatus } from "./lib/useProviders";
 
 const { mockInvoke, mockListen, state } = vi.hoisted(() => {
@@ -55,6 +56,8 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
     capabilities: [] as ConnectionModelCapabilities[],
     promptSkills: [] as PromptSkill[],
     pendingTurn: null as Promise<void> | null,
+    pendingCompatStatus: null as Promise<CompatStatus> | null,
+    workspaceConfigured: false,
     pendingRevert: null as Promise<void> | null,
     undoFixture: false,
     splitSubagentsFixture: false,
@@ -131,6 +134,8 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
           return JSON.parse(JSON.stringify(state.supported));
         case "list_providers":
           return JSON.parse(JSON.stringify(state.configured));
+        case "compat_status":
+          return state.pendingCompatStatus;
         case "has_provider_credential":
           return state.credentialed.has(String(args?.provider ?? ""));
         case "get_setting":
@@ -313,7 +318,11 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
         case "get_workspace_root":
           return "D:\\projects\\nx";
         case "roots_list":
-          return { active: "D:\\projects\\nx", roots: ["D:\\projects\\nx"] };
+          return {
+            active: "D:\\projects\\nx",
+            configured: state.workspaceConfigured,
+            roots: ["D:\\projects\\nx"],
+          };
         case "get_active_agent_run":
         case "get_compat_config":
           return null;
@@ -351,6 +360,8 @@ beforeEach(() => {
   mockInvoke.mockClear();
   mockListen.mockClear();
   state.pendingTurn = null;
+  state.pendingCompatStatus = null;
+  state.workspaceConfigured = false;
   state.pendingRevert = null;
   state.promptSkills = [];
   state.undoFixture = false;
@@ -365,7 +376,7 @@ beforeEach(() => {
   window.localStorage.removeItem("nexora.setup.workspaceChosen");
   window.localStorage.removeItem("nexora.setup.terminalOpened");
   window.localStorage.removeItem("nexora.setup.skillsViewed");
-  window.localStorage.removeItem("nexora.setup.readyShown");
+  window.localStorage.removeItem(SETUP_READY_SHOWN_KEY);
   rememberSession(1);
   state.settings = new Map<string, string | null>([
     ["provider.selected", "openai"],
@@ -1363,6 +1374,42 @@ describe("App — Stage5 PR5A shell integration", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
+  });
+
+  it("keeps a returning workspace checklist hidden until its only provider finishes readiness", async () => {
+    const previousWidth = window.innerWidth;
+    const previousCredentials = state.credentialed;
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      window.localStorage.setItem(SETUP_READY_SHOWN_KEY, "1");
+      state.workspaceConfigured = true;
+      state.credentialed = new Set(["openai_compat"]);
+      state.settings.set("provider.selected", "openai_compat");
+      state.settings.set("provider.model", "llama-3.3-70b");
+      let finishStatus!: (status: CompatStatus) => void;
+      state.pendingCompatStatus = new Promise((resolve) => { finishStatus = resolve; });
+      const checklistName = /Setup your workspace|Workspace ready/i;
+
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Agent mode and model" }))
+          .toHaveTextContent("llama-3.3-70b");
+        expect(mockInvoke).toHaveBeenCalledWith("git_info", { limit: 1 });
+        expect(mockInvoke).toHaveBeenCalledWith("compat_status");
+      });
+      expect(screen.queryByRole("button", { name: checklistName })).toBeNull();
+      expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe("1");
+
+      await act(async () => finishStatus({
+        has_base_url: true, base_url_valid: true, has_model: true, has_organization: false,
+        header_count: 0, has_credential: true, ready: true,
+      }));
+      expect(screen.queryByRole("button", { name: checklistName })).toBeNull();
+      expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe("1");
+    } finally {
+      state.credentialed = previousCredentials;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: previousWidth });
+    }
   });
 
   it("renders Setup your workspace checklist above Settings, persists dismissal separately from onboarding, and reopens via palette", async () => {

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
+use nexora_os_exec::user_denied_workspace_path;
 use serde::{Deserialize, Serialize};
 
 use super::io::{
@@ -32,6 +33,16 @@ pub(crate) enum ContextSelector {
 }
 
 impl ContextSelector {
+    fn denied_path(&self) -> bool {
+        let path = match self {
+            Self::File { path } | Self::Folder { path } | Self::Symbol { path, .. } => {
+                Some(path.as_str())
+            }
+            Self::Diff { path } => path.as_deref(),
+        };
+        path.is_some_and(|path| user_denied_workspace_path(Path::new(path)))
+    }
+
     pub(super) const fn kind(&self) -> &'static str {
         match self {
             Self::File { .. } => "file",
@@ -105,12 +116,18 @@ impl<'a> Workspace<'a> {
     }
 
     pub(super) fn read(&self, relative: &Path) -> io::Result<String> {
+        if user_denied_workspace_path(relative) {
+            return Err(refused());
+        }
         let parent = relative.parent().ok_or_else(refused)?;
         let name = relative.file_name().ok_or_else(refused)?;
         self.read_entry(&open_relative(&self.dir, parent)?, name, relative)
     }
 
     fn read_entry(&self, parent: &Dir, name: &OsStr, relative: &Path) -> io::Result<String> {
+        if user_denied_workspace_path(relative) {
+            return Err(refused());
+        }
         let file = open_file_at(parent, name)?;
         #[cfg(windows)]
         let (file, actual) = {
@@ -161,6 +178,9 @@ impl<'a> Workspace<'a> {
         } else {
             relative_path(name)?
         };
+        if user_denied_workspace_path(&path) {
+            return Err(ContextError::ReadUnavailable);
+        }
         let dir = open_relative(&self.dir, &path).map_err(|_| ContextError::ReadUnavailable)?;
         let path = self
             .allowed_directory(&dir, path)
@@ -204,12 +224,16 @@ impl Folder<'_> {
             }
             self.examined += 1;
             let Ok(entry) = child else { continue };
+            let name = entry.file_name();
+            let path = relative.join(&name);
+            if user_denied_workspace_path(&path) {
+                continue;
+            }
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            let path = relative.join(entry.file_name());
             if (kind.is_file() || kind.is_dir()) && self.workspace.allowed(&path, kind.is_dir()) {
-                children.push((path, entry.file_name(), kind.is_dir()));
+                children.push((path, name, kind.is_dir()));
             }
         }
         children.sort_unstable();
@@ -298,6 +322,9 @@ pub(super) fn resolve(
     conversation_id: i64,
     selector: ContextSelector,
 ) -> Result<ContextView, ContextError> {
+    if selector.denied_path() {
+        return Err(ContextError::ReadUnavailable);
+    }
     let workspace = Workspace::open(base)?;
     let result: Result<_, ContextError> = (|| match &selector {
         ContextSelector::File { path } => {
@@ -354,4 +381,33 @@ pub(super) fn resolve(
         text,
         omitted,
     })
+}
+
+#[cfg(test)]
+mod protected_path_tests {
+    use super::*;
+
+    #[test]
+    fn protected_selectors_are_excluded_without_filesystem_access() {
+        let denied = "project/FOR HUMAN DO NOT OPEN TIS/fixture.txt".to_string();
+        for selector in [
+            ContextSelector::File {
+                path: denied.clone(),
+            },
+            ContextSelector::Folder {
+                path: denied.clone(),
+            },
+            ContextSelector::Symbol {
+                path: denied.clone(),
+                symbol: "symbol".to_string(),
+            },
+            ContextSelector::Diff { path: Some(denied) },
+        ] {
+            assert!(selector.denied_path());
+        }
+        assert!(!ContextSelector::File {
+            path: "project/fixture.txt".to_owned()
+        }
+        .denied_path());
+    }
 }

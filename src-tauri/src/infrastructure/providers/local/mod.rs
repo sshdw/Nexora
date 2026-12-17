@@ -19,6 +19,7 @@ pub mod generic;
 pub mod llamacpp;
 pub mod lmstudio;
 pub mod ollama;
+pub(crate) mod setup_evidence;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -142,6 +143,29 @@ pub(crate) fn validate_local_endpoint(
     raw: &str,
 ) -> Result<ValidatedLocalEndpoint, LocalEndpointError> {
     let trimmed = raw.trim();
+    let is_loopback = classify_local_url(trimmed)?;
+    let mut pinned_host: Option<(String, Vec<SocketAddr>)> = None;
+    if !is_loopback {
+        // Non-loopback endpoints require HTTPS + SSRF/DNS host verification.
+        let safe_url =
+            validate_mcp_url(trimmed).map_err(|_| LocalEndpointError::BlockedOrUnresolvableHost)?;
+        let resolved = verify_resolved_host(&safe_url)
+            .map_err(|_| LocalEndpointError::BlockedOrUnresolvableHost)?;
+        if let Some(url::Host::Domain(domain)) = safe_url.host() {
+            pinned_host = Some((domain.to_string(), resolved));
+        }
+    }
+
+    let base_url = trimmed.trim_end_matches('/').to_string();
+    Ok(ValidatedLocalEndpoint {
+        base_url,
+        is_loopback,
+        pinned_host,
+    })
+}
+
+// Pure syntax/classification; do not resolve hosts from a setup status read.
+fn classify_local_url(trimmed: &str) -> Result<bool, LocalEndpointError> {
     if trimmed.is_empty() || trimmed.len() > MAX_LOCAL_ENDPOINT_LEN {
         return Err(LocalEndpointError::EmptyOrTooLong);
     }
@@ -169,30 +193,13 @@ pub(crate) fn validate_local_endpoint(
         _ => return Err(LocalEndpointError::UnsupportedScheme),
     }
 
-    let mut pinned_host: Option<(String, Vec<SocketAddr>)> = None;
-    if !is_loopback {
-        // Non-loopback endpoints require HTTPS + SSRF/DNS host verification.
-        let safe_url =
-            validate_mcp_url(trimmed).map_err(|_| LocalEndpointError::BlockedOrUnresolvableHost)?;
-        let resolved = verify_resolved_host(&safe_url)
-            .map_err(|_| LocalEndpointError::BlockedOrUnresolvableHost)?;
-        if let Some(url::Host::Domain(domain)) = safe_url.host() {
-            pinned_host = Some((domain.to_string(), resolved));
-        }
-    }
-
-    let base_url = trimmed.trim_end_matches('/').to_string();
-    Ok(ValidatedLocalEndpoint {
-        base_url,
-        is_loopback,
-        pinned_host,
-    })
+    Ok(is_loopback)
 }
 
 /// Return true only when `raw` is a valid explicit loopback endpoint.
 #[must_use]
 pub(crate) fn is_validated_loopback_endpoint(raw: &str) -> bool {
-    validate_local_endpoint(raw).is_ok_and(|ep| ep.is_loopback)
+    classify_local_url(raw.trim()).unwrap_or(false)
 }
 
 /// Strip `/v1/chat/completions`, `/chat/completions`, or `/v1` suffix to obtain

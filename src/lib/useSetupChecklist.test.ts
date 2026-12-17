@@ -1,15 +1,33 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   SETUP_COLLAPSED_KEY,
   SETUP_READY_SHOWN_KEY,
-  SETUP_WORKSPACE_CHOSEN_KEY,
   useSetupChecklist,
   type UseSetupChecklistOptions,
 } from "./useSetupChecklist";
 
+import type { ProviderStatus } from "./useProviders";
+
 const gitInfoMock = vi.fn();
+const GIT_INFO = {
+  branch: "main", files: [], files_overflow: 0, commits: [], conflicts: [],
+  merge_in_progress: false,
+};
+
+function provider(name: string, overrides: Partial<ProviderStatus> = {}): ProviderStatus {
+  return {
+    supported: { name, display_name: name, models: ["example-model"] },
+    configured: true,
+    credentialed: true,
+    available: true,
+    ...overrides,
+  };
+}
+
+const API_PROVIDER = provider("openai");
+
 
 vi.mock("./tauri", () => ({
   gitInfo: (...args: unknown[]) => gitInfoMock(...args),
@@ -36,7 +54,6 @@ describe("useSetupChecklist", () => {
   });
 
   it("preserves readyShown and suppresses flash during Session 2 startup load", async () => {
-    window.localStorage.setItem(SETUP_WORKSPACE_CHOSEN_KEY, "1");
     window.localStorage.setItem(SETUP_READY_SHOWN_KEY, "1");
 
     const gitDeferred = deferred<unknown>();
@@ -47,7 +64,9 @@ describe("useSetupChecklist", () => {
       UseSetupChecklistOptions
     >((props) => useSetupChecklist(props), {
       initialProps: {
-        anyProviderAvailable: false,
+        providers: [],
+        compatReady: false,
+        workspaceConfigured: true,
         workspaceRoot: null,
         providersLoading: true,
         workspaceLoading: true,
@@ -61,20 +80,22 @@ describe("useSetupChecklist", () => {
     expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe("1");
     expect(gitInfoMock).not.toHaveBeenCalled();
 
-    // Providers and workspace finish loading; gitInfo(1) starts but is still pending.
+    // Providers and workspace finish loading; workspace Git check starts but is still pending.
     rerender({
-      anyProviderAvailable: true,
+      providers: [API_PROVIDER],
+      compatReady: false,
+      workspaceConfigured: true,
       workspaceRoot: "/repo",
       providersLoading: false,
       workspaceLoading: false,
     });
-    expect(gitInfoMock).toHaveBeenCalledTimes(1);
+    expect(gitInfoMock).toHaveBeenCalledExactlyOnceWith(1);
     expect(result.current.visible).toBe(false);
     expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe("1");
 
-    // Initial gitInfo(1) settles: all 3 required steps are done; entry stays hidden.
+    // Initial workspace Git check settles: all 3 required steps are done; entry stays hidden.
     await act(async () => {
-      gitDeferred.resolve({ branch: "main" });
+      gitDeferred.resolve(GIT_INFO);
       await gitDeferred.promise;
     });
 
@@ -84,7 +105,6 @@ describe("useSetupChecklist", () => {
   });
 
   it("clears readyShown and re-shows checklist on Session 2 if a required step regressed", async () => {
-    window.localStorage.setItem(SETUP_WORKSPACE_CHOSEN_KEY, "1");
     window.localStorage.setItem(SETUP_READY_SHOWN_KEY, "1");
 
     const gitDeferred = deferred<unknown>();
@@ -95,7 +115,9 @@ describe("useSetupChecklist", () => {
       UseSetupChecklistOptions
     >((props) => useSetupChecklist(props), {
       initialProps: {
-        anyProviderAvailable: false,
+        providers: [],
+        compatReady: false,
+        workspaceConfigured: true,
         workspaceRoot: null,
         providersLoading: true,
         workspaceLoading: true,
@@ -108,7 +130,9 @@ describe("useSetupChecklist", () => {
 
     // Providers settle with NO provider available; workspace settles.
     rerender({
-      anyProviderAvailable: false,
+      providers: [],
+      compatReady: false,
+      workspaceConfigured: true,
       workspaceRoot: "/repo",
       providersLoading: false,
       workspaceLoading: false,
@@ -117,7 +141,7 @@ describe("useSetupChecklist", () => {
 
     // Git probe settles -> all signals settled, but provider is missing.
     await act(async () => {
-      gitDeferred.resolve({ branch: "main" });
+      gitDeferred.resolve(GIT_INFO);
       await gitDeferred.promise;
     });
 
@@ -126,21 +150,77 @@ describe("useSetupChecklist", () => {
     expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBeNull();
   });
 
-  it("keeps entry visible during Session 1 when all required steps finish and records readyShown", async () => {
-    window.localStorage.setItem(SETUP_WORKSPACE_CHOSEN_KEY, "1");
-    gitInfoMock.mockResolvedValueOnce({ branch: "main" });
+  it("keeps a prior ready checklist hidden across an unknown registry and same-root retry", async () => {
+    window.localStorage.setItem(SETUP_READY_SHOWN_KEY, "1");
+    const recoveredGit = deferred<unknown>();
+    gitInfoMock.mockResolvedValueOnce(GIT_INFO).mockReturnValueOnce(recoveredGit.promise);
+    const registered: UseSetupChecklistOptions = {
+      providers: [API_PROVIDER],
+      compatReady: false,
+      workspaceConfigured: true,
+      workspaceRoot: "/repo",
+    };
+    const { result, rerender } = renderHook(useSetupChecklist, { initialProps: registered });
+    await waitFor(() => expect(result.current.allRequiredDone).toBe(true));
+    expect(result.current.visible).toBe(false);
 
-    const { result, rerender } = renderHook(
-      (props: UseSetupChecklistOptions) => useSetupChecklist(props),
-      {
-        initialProps: {
-          anyProviderAvailable: false,
-          workspaceRoot: "/repo",
-          providersLoading: false,
-          workspaceLoading: false,
-        },
-      }
-    );
+    // roots_list rejected, so there is no authoritative root or fallback.
+    rerender({ ...registered, workspaceConfigured: false, workspaceRoot: null });
+    expect(result.current.workspaceDone).toBe(false);
+    expect(result.current.visible).toBe(false);
+    expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe("1");
+
+    rerender(registered);
+    expect(result.current.visible).toBe(false);
+    await act(async () => recoveredGit.resolve(GIT_INFO));
+    expect(result.current.allRequiredDone).toBe(true);
+    expect(result.current.visible).toBe(false);
+    expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe("1");
+
+    // A known fallback is different: the workspace is definitely unconfigured.
+    rerender({ ...registered, workspaceConfigured: false });
+    expect(result.current.visible).toBe(true);
+    expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBeNull();
+  });
+
+  it.each([false, true])(
+    "settles a genuinely negative Compatible check without blocking another ready provider (%s)",
+    async (hasOtherReadyProvider) => {
+      window.localStorage.setItem(SETUP_READY_SHOWN_KEY, "1");
+      gitInfoMock.mockResolvedValue(GIT_INFO);
+      const options: UseSetupChecklistOptions = {
+        providers: [provider("openai_compat"), ...(hasOtherReadyProvider ? [API_PROVIDER] : [])],
+        compatReady: null,
+        workspaceConfigured: true,
+        workspaceRoot: "/repo",
+      };
+      const { result, rerender } = renderHook(useSetupChecklist, { initialProps: options });
+
+      await waitFor(() => expect(result.current.gitDone).toBe(true));
+      expect(result.current.allRequiredDone).toBe(hasOtherReadyProvider);
+      expect(result.current.visible).toBe(false);
+      expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe("1");
+
+      rerender({ ...options, compatReady: false });
+      expect(result.current.visible).toBe(!hasOtherReadyProvider);
+      expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe(
+        hasOtherReadyProvider ? "1" : null
+      );
+    }
+  );
+
+  it("keeps entry visible during Session 1 when all required steps finish and records readyShown", async () => {
+    gitInfoMock.mockResolvedValueOnce(GIT_INFO);
+
+    const initialProps: UseSetupChecklistOptions = {
+      providers: [],
+      compatReady: false,
+      workspaceConfigured: true,
+      workspaceRoot: "/repo",
+      providersLoading: false,
+      workspaceLoading: false,
+    };
+    const { result, rerender } = renderHook(useSetupChecklist, { initialProps });
 
     await act(async () => {
       await Promise.resolve();
@@ -153,7 +233,9 @@ describe("useSetupChecklist", () => {
     expect(result.current.visible).toBe(true);
 
     rerender({
-      anyProviderAvailable: true,
+      providers: [API_PROVIDER],
+      compatReady: false,
+      workspaceConfigured: true,
       workspaceRoot: "/repo",
       providersLoading: false,
       workspaceLoading: false,
@@ -165,14 +247,99 @@ describe("useSetupChecklist", () => {
     expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBe("1");
   });
 
+  it("counts only an explicitly configured workspace, never a stale local flag or fallback", async () => {
+    window.localStorage.setItem("nexora.setup.workspaceChosen", "1");
+    gitInfoMock.mockResolvedValue(GIT_INFO);
+    const options: UseSetupChecklistOptions = {
+      providers: [API_PROVIDER],
+      compatReady: false,
+      workspaceRoot: "/fallback",
+      workspaceConfigured: false,
+    };
+    const { result, rerender } = renderHook(useSetupChecklist, { initialProps: options });
+    await waitFor(() => expect(result.current.gitDone).toBe(true));
+    expect(result.current.workspaceDone).toBe(false);
+    expect(result.current.allRequiredDone).toBe(false);
+
+    window.localStorage.removeItem("nexora.setup.workspaceChosen");
+    rerender({ ...options, workspaceRoot: "/registered", workspaceConfigured: true });
+    await waitFor(() => expect(result.current.workspaceDone).toBe(true));
+    await waitFor(() => expect(result.current.allRequiredDone).toBe(true));
+    rerender(options);
+    expect(result.current.workspaceDone).toBe(false);
+    expect(result.current.allRequiredDone).toBe(false);
+  });
+
+  it("matches supported provider readiness using credential presence, OAuth, and keyless endpoints", () => {
+    const options: UseSetupChecklistOptions = {
+      providers: [provider("openai", { credentialed: false })],
+      compatReady: false,
+      workspaceRoot: null,
+      workspaceConfigured: false,
+    };
+    const { result, rerender } = renderHook(useSetupChecklist, { initialProps: options });
+    expect(result.current.providerDone).toBe(false);
+    rerender({ ...options, providers: [provider("openai_compat")] });
+    expect(result.current.providerDone).toBe(false);
+    rerender({ ...options, providers: [provider("openai_compat")], compatReady: true });
+    expect(result.current.providerDone).toBe(true);
+    rerender({ ...options, providers: [provider("chatgpt_subscription", { available: false })] });
+    expect(result.current.providerDone).toBe(false);
+    rerender({ ...options, providers: [provider("chatgpt_subscription")] });
+    expect(result.current.providerDone).toBe(true);
+    rerender({
+      ...options,
+      providers: [provider("ollama", { credentialed: false })],
+      readyLocalProviders: ["ollama"],
+    });
+    expect(result.current.providerDone).toBe(true);
+    rerender({
+      ...options,
+      providers: [provider("ollama", { credentialed: false })],
+      readyLocalProviders: [],
+    });
+    expect(result.current.providerDone).toBe(false);
+    rerender({ ...options, providers: [provider("openai", { configured: false })] });
+    expect(result.current.providerDone).toBe(false);
+  });
+
+  it("drops the previous Git result during a switch and ignores a stale response", async () => {
+    const oldProbe = deferred<unknown>();
+    const currentProbe = deferred<unknown>();
+    gitInfoMock
+      .mockResolvedValueOnce(GIT_INFO)
+      .mockReturnValueOnce(oldProbe.promise)
+      .mockReturnValueOnce(currentProbe.promise);
+    const options: UseSetupChecklistOptions = {
+      providers: [API_PROVIDER],
+      compatReady: false,
+      workspaceRoot: "/first",
+      workspaceConfigured: true,
+    };
+    const { result, rerender } = renderHook(useSetupChecklist, { initialProps: options });
+    await waitFor(() => expect(result.current.gitDone).toBe(true));
+    rerender({ ...options, workspaceRoot: "/second" });
+    expect(result.current.gitDone).toBe(false);
+    rerender({ ...options, workspaceRoot: "/third" });
+    await act(async () => {
+      oldProbe.resolve(GIT_INFO);
+      currentProbe.reject(new Error("not a Git repository"));
+    });
+    expect(result.current.gitDone).toBe(false);
+    expect(result.current.allRequiredDone).toBe(false);
+    expect(window.localStorage.getItem(SETUP_READY_SHOWN_KEY)).toBeNull();
+  });
+
   it("defaults to expanded when incomplete and respects explicit user collapse", async () => {
-    gitInfoMock.mockResolvedValue({ branch: "main" });
+    gitInfoMock.mockResolvedValue(GIT_INFO);
 
     const { result, unmount } = renderHook(
       (props: UseSetupChecklistOptions) => useSetupChecklist(props),
       {
         initialProps: {
-          anyProviderAvailable: false,
+          providers: [],
+          compatReady: false,
+          workspaceConfigured: true,
           workspaceRoot: "/repo",
           providersLoading: false,
           workspaceLoading: false,
@@ -201,7 +368,9 @@ describe("useSetupChecklist", () => {
       (props: UseSetupChecklistOptions) => useSetupChecklist(props),
       {
         initialProps: {
-          anyProviderAvailable: false,
+          providers: [],
+          compatReady: false,
+          workspaceConfigured: true,
           workspaceRoot: "/repo",
           providersLoading: false,
           workspaceLoading: false,

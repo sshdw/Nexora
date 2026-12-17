@@ -20,7 +20,7 @@
 //! belong exclusively to the OS keyring and are never stored in `SQLite`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,7 +34,8 @@ use crate::application::flags;
 use crate::application::import::McpServerList;
 use crate::application::project_dir::{self, ProjectDirError, RawProjectConfigEntry};
 use crate::application::routing::{self, RoutingProfile};
-use crate::application::workspace::{parse_recent, parse_registry, validate_workspace_root};
+pub(crate) use crate::application::workspace::configured_workspace_root;
+use crate::application::workspace::{parse_recent, parse_registry};
 use crate::infrastructure::database::{Database, DatabaseError};
 use crate::infrastructure::providers::supported_providers;
 use crate::infrastructure::repository::settings::{SettingValue, SettingsRepository};
@@ -47,7 +48,7 @@ use nexora_core::config::{
     MIN_WEB_MAX_CHARS, MIN_WEB_MAX_RESULTS, MODEL_CAPABILITY_OVERRIDES_KEY, SELECTED_EFFORT_KEY,
     SELECTED_MODEL_KEY, SELECTED_PROVIDER_KEY, SPEND_LIMIT_KEY, SUBAGENT_MAX_CONCURRENCY_KEY,
     WEB_ENABLED_KEY, WEB_MAX_CHARS_KEY, WEB_MAX_RESULTS_KEY, WEB_SEARCH_BACKEND_KEY,
-    WEB_SEARXNG_URL_KEY, WORKSPACE_RECENT_KEY, WORKSPACE_ROOTS_KEY, WORKSPACE_ROOT_KEY,
+    WEB_SEARXNG_URL_KEY, WORKSPACE_RECENT_KEY, WORKSPACE_ROOTS_KEY,
 };
 
 /// Application-layer service coordinating persistent application settings.
@@ -96,6 +97,8 @@ impl<'a> SettingsService<'a> {
     ///
     /// Returns a [`DatabaseError`] if the existence check or the write fails.
     pub(crate) fn write(&self, key: &str, value: Option<&str>) -> Result<()> {
+        let _setup_mutation =
+            crate::infrastructure::providers::local::setup_evidence::begin_endpoint_setting_mutation(key);
         bump_policy_clock(self.db);
         if self.repo.exists(key)? {
             self.repo.update(key, value)
@@ -112,6 +115,8 @@ impl<'a> SettingsService<'a> {
     ///
     /// Returns a [`DatabaseError`] if the delete fails.
     pub(crate) fn delete(&self, key: &str) -> Result<()> {
+        let _setup_mutation =
+            crate::infrastructure::providers::local::setup_evidence::begin_endpoint_setting_mutation(key);
         bump_policy_clock(self.db);
         self.repo.delete(key)
     }
@@ -405,15 +410,6 @@ fn is_valid_root_list(value: &str, cap: Option<usize>) -> bool {
         }
         Err(_) => false,
     }
-}
-
-/// Resolve the explicitly configured project workspace root from `app_settings`
-/// (`agent.workspace_root`), returning `None` when unset or invalid. Never
-/// fabricates the app-data fallback directory.
-#[must_use]
-pub(crate) fn configured_workspace_root(db: &Database) -> Option<PathBuf> {
-    let raw = SettingsService::new(db).read(WORKSPACE_ROOT_KEY).ok()??;
-    validate_workspace_root(&raw).ok()
 }
 
 /// Built-in default string value for `key`, or `None` when the setting is
@@ -1532,6 +1528,10 @@ pub(crate) fn save_scoped_setting(
 
 #[cfg(test)]
 mod stage4_tests {
+    use std::path::PathBuf;
+
+    use nexora_core::config::WORKSPACE_ROOT_KEY;
+
     use super::*;
     use crate::infrastructure::database::{in_memory_database, Database};
 

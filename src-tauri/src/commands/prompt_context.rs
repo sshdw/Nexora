@@ -42,11 +42,17 @@ fn with_context<T>(
 async fn background<T: Send + 'static>(
     app: AppHandle,
     conversation_id: i64,
+    workspace_identity: Option<String>,
     work: impl FnOnce(PromptContext<'_>) -> Result<T, ContextError> + Send + 'static,
 ) -> Result<T, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         let db = app.state::<Database>();
-        let workspace = super::agent::workspace_root(&app, db.inner())?;
+        let workspace = if let Some(expected) = workspace_identity {
+            super::workspace::workspace_for_read(&app, db.inner(), &expected)
+                .ok_or(ContextError::Stale)?
+        } else {
+            super::agent::workspace_root(&app, db.inner())?
+        };
         with_context(&app, db.inner(), conversation_id, &workspace, work)
     })
     .await
@@ -59,7 +65,7 @@ pub(crate) async fn list_prompt_skills(
     conversation_id: i64,
     draft: Option<String>,
 ) -> Result<Vec<SkillSummary>, CommandError> {
-    background(app, conversation_id, move |context| {
+    background(app, conversation_id, None, move |context| {
         context.skills(draft.as_deref())
     })
     .await
@@ -71,7 +77,7 @@ pub(crate) async fn view_prompt_skill(
     conversation_id: i64,
     reference: SkillRef,
 ) -> Result<SkillView, CommandError> {
-    background(app, conversation_id, move |context| {
+    background(app, conversation_id, None, move |context| {
         context.view_skill(&reference)
     })
     .await
@@ -89,7 +95,7 @@ pub(crate) async fn update_prompt_skill(
         let russian = locale.as_deref() == Some("ru");
         let preview_ref = reference.clone();
         let native = app.clone();
-        let confirmed = background(app.clone(), conversation_id, move |context| {
+        let confirmed = background(app.clone(), conversation_id, None, move |context| {
             let preview = context.view_skill(&preview_ref)?;
             let (allow, cancel) = if russian {
                 ("Разрешить", "Отмена")
@@ -115,7 +121,7 @@ pub(crate) async fn update_prompt_skill(
             ));
         }
     }
-    background(app, conversation_id, move |context| {
+    background(app, conversation_id, None, move |context| {
         context.skill_preference(&reference, action)
     })
     .await
@@ -126,8 +132,9 @@ pub(crate) async fn preview_prompt_context(
     app: AppHandle,
     conversation_id: i64,
     selector: ContextSelector,
+    workspace_root: Option<String>,
 ) -> Result<ContextView, CommandError> {
-    background(app, conversation_id, move |context| {
+    background(app, conversation_id, workspace_root, move |context| {
         context.preview(selector)
     })
     .await

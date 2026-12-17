@@ -716,6 +716,7 @@ export const en = {
   "settings.langRu": "Русский",
   "settings.providerHint":
     "Choose which provider and model new requests use. Providers must be connected with a credential before they can serve requests.",
+  "settings.providerScopeLoadFailed": "Could not load provider settings for this workspace.",
   "settings.providerStaleHint":
     "Model options come from the backend's supported list; the static August 2026 catalog doc may be stale.",
   "settings.providerLabel": "Provider",
@@ -970,6 +971,8 @@ export const en = {
   "settings.compatOrganization": "Organization ID (optional)",
   "settings.compatOrganizationPh": "Optional org header",
   "settings.compatSupportsTools": "Endpoint supports tool / function calls",
+  "settings.compatLoadInvalid": "Stored endpoint configuration is invalid. Nothing was changed.",
+  "settings.compatLoadFailed": "Could not load the saved endpoint configuration.",
   "settings.compatSave": "Save endpoint",
   "settings.compatSaving": "Saving…",
   "settings.compatReady": "Endpoint configured and API key present.",
@@ -2143,6 +2146,9 @@ export const en = {
   "inspector.filesFilterAria": "Filter or open workspace file",
   "inspector.filesOpenPath": "Open",
   "inspector.filesRefresh": "Refresh",
+  "inspector.filesListUnavailable": "Could not list workspace files",
+  "inspector.filesListTruncated":
+    "Only part of the workspace could be listed. You can still open a file by path.",
   "inspector.filesListAria": "Workspace files",
   "inspector.filesEmptyTitle": "No files discovered",
   "inspector.filesEmpty": "No workspace files discovered yet.",

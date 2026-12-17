@@ -19,12 +19,13 @@ use nexora_core::provider::{ExecutorError, SharedExecutor};
 use crate::infrastructure::database::Database;
 use crate::infrastructure::providers::catalog::local::{
     find_local_provider, is_local_provider, LLAMACPP_NAME, LMSTUDIO_NAME, LOCAL_OPENAI_COMPAT_NAME,
-    OLLAMA_NAME,
+    LOCAL_PROVIDERS, OLLAMA_NAME,
 };
+use crate::infrastructure::providers::local::setup_evidence;
 use crate::infrastructure::providers::local::{
-    build_local_executor, clamp_local_inference_timeout, generic, llamacpp, lmstudio, ollama,
-    validate_local_endpoint, DiscoveredLocalModel, LocalDiscoveryError, LocalEndpointError,
-    ValidatedLocalEndpoint,
+    build_local_executor, clamp_local_inference_timeout, generic, is_validated_loopback_endpoint,
+    llamacpp, lmstudio, ollama, validate_local_endpoint, DiscoveredLocalModel, LocalDiscoveryError,
+    LocalEndpointError, ValidatedLocalEndpoint,
 };
 use crate::infrastructure::providers::metadata::ApiModelMetadata;
 use crate::infrastructure::providers::transport::TransportProbeError;
@@ -33,6 +34,7 @@ use super::capabilities::{
     cache_api_metadata, manual_tools_overrides_for_connection, ConnectionTestCategory,
     ConnectionTestResult,
 };
+use super::providers::ProviderService;
 use super::settings::SettingsService;
 
 /// Return the `app_settings` key storing an optional custom base URL for a
@@ -59,6 +61,10 @@ pub(crate) fn effective_local_endpoint(
     db: &Database,
     provider: &str,
 ) -> Result<ValidatedLocalEndpoint, LocalEndpointError> {
+    validate_local_endpoint(&effective_local_base_url(db, provider)?)
+}
+
+fn effective_local_base_url(db: &Database, provider: &str) -> Result<String, LocalEndpointError> {
     let descriptor = find_local_provider(provider).ok_or(LocalEndpointError::InvalidSyntax)?;
     let configured = SettingsService::new(db)
         .read(&local_base_url_key(provider))
@@ -67,10 +73,9 @@ pub(crate) fn effective_local_endpoint(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let Some(raw) = configured.as_deref().or(descriptor.default_base_url) else {
-        return Err(LocalEndpointError::EmptyOrTooLong);
-    };
-    validate_local_endpoint(raw)
+    configured
+        .or_else(|| descriptor.default_base_url.map(str::to_owned))
+        .ok_or(LocalEndpointError::EmptyOrTooLong)
 }
 
 /// True when the user configured a custom base URL, timeout, or manual
@@ -148,6 +153,52 @@ struct LocalInventoryState {
 fn inventory_state() -> &'static Mutex<LocalInventoryState> {
     static STATE: OnceLock<Mutex<LocalInventoryState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(LocalInventoryState::default()))
+}
+
+/// Invalidate setup proof only when probing the actual saved endpoint.
+pub(crate) fn begin_setup_probe(
+    db: &Database,
+    provider: &str,
+    url_override: Option<&str>,
+) -> Option<setup_evidence::Probe> {
+    let generation = setup_evidence::current_generation(provider)?;
+    let saved = effective_local_base_url(db, provider).ok()?;
+    if url_override
+        .map(str::trim)
+        .filter(|endpoint| !endpoint.is_empty())
+        .is_some_and(|endpoint| !setup_evidence::same_endpoint(endpoint, &saved))
+    {
+        return None;
+    }
+    setup_evidence::begin_probe(provider, generation)
+}
+
+fn local_setup_ready(
+    provider: &str,
+    endpoint: &str,
+    has_credential: impl FnOnce() -> bool,
+) -> bool {
+    is_validated_loopback_endpoint(endpoint)
+        || setup_evidence::verified_with_key(provider, endpoint, has_credential)
+}
+
+/// Setup projection only; never contacts a server or resolves DNS. External
+/// endpoints require a matching native validation receipt and trusted key
+/// presence. No credential material is exposed to the UI or logged.
+pub(crate) fn ready_local_providers(db: &Database) -> Vec<String> {
+    let providers = ProviderService::new(db);
+    LOCAL_PROVIDERS
+        .iter()
+        .filter_map(|descriptor| {
+            let name = descriptor.name;
+            providers.read_by_name(name).ok()??;
+            let endpoint = effective_local_base_url(db, name).ok()?;
+            local_setup_ready(name, &endpoint, || {
+                ProviderService::has_credentials(name).unwrap_or(false)
+            })
+            .then(|| name.to_string())
+        })
+        .collect()
 }
 
 /// Return the last-good in-memory discovered models for `connection_id`.
@@ -241,11 +292,16 @@ pub(crate) fn refresh_local_connection(
     db: &Database,
     connection_id: &str,
     credential: Option<&str>,
+    setup_probe: Option<setup_evidence::Probe>,
 ) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
     let endpoint =
         effective_local_endpoint(db, connection_id).map_err(|_| ExecutorError::InvalidRequest)?;
-    discover_and_cache_local_models(connection_id, &endpoint.base_url, credential)
-        .map_err(map_discovery_error_to_executor)
+    let models = discover_and_cache_local_models(connection_id, &endpoint.base_url, credential)
+        .map_err(map_discovery_error_to_executor)?;
+    if let Some(probe) = setup_probe {
+        setup_evidence::record_success(&probe, &endpoint.base_url, &endpoint.base_url);
+    }
+    Ok(models)
 }
 
 fn map_discovery_error_to_executor(err: LocalDiscoveryError) -> ExecutorError {
@@ -323,6 +379,7 @@ pub(crate) fn test_local_connection(
     connection_id: &str,
     url_override: Option<&str>,
     credential: Option<&str>,
+    setup_probe: Option<setup_evidence::Probe>,
 ) -> ConnectionTestResult {
     let started = Instant::now();
     let elapsed_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -349,6 +406,11 @@ pub(crate) fn test_local_connection(
 
     match discover_and_cache_local_models(connection_id, &raw_url, credential) {
         Ok(models) => {
+            if let (Some(probe), Ok(saved)) =
+                (setup_probe, effective_local_base_url(db, connection_id))
+            {
+                setup_evidence::record_success(&probe, &raw_url, &saved);
+            }
             let count = models.len();
             ConnectionTestResult {
                 ok: true,
@@ -373,6 +435,45 @@ pub(crate) fn test_local_connection(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn setup_readiness_requires_exact_remote_validation_and_key_presence() {
+        const LOCAL: &str = LLAMACPP_NAME;
+        let _guard = LOCAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved = "https://configured.example/v1";
+        let changed = "https://different.example/v1";
+        let db = database::in_memory_database();
+        SettingsService::new(&db)
+            .write(&local_base_url_key(LOCAL), Some(saved))
+            .unwrap();
+
+        assert!(local_setup_ready(LOCAL, "http://127.0.0.1:11434", || {
+            panic!("loopback must not query credential storage")
+        }));
+        assert!(!local_setup_ready(LOCAL, saved, || {
+            panic!("unverified endpoint must not query credential storage")
+        }));
+        let generation = setup_evidence::current_generation(LOCAL).expect("stable test proof");
+        let probe = setup_evidence::begin_probe(LOCAL, generation).expect("start test proof");
+        setup_evidence::record_success(&probe, saved, saved);
+        assert!(!local_setup_ready(LOCAL, changed, || {
+            panic!("changed endpoint must not query credential storage")
+        }));
+        assert!(!local_setup_ready(LOCAL, saved, || false));
+        assert!(local_setup_ready(LOCAL, saved, || true));
+        assert!(begin_setup_probe(&db, LOCAL, Some(changed)).is_none());
+        assert!(local_setup_ready(LOCAL, saved, || true));
+        let _failed = begin_setup_probe(&db, LOCAL, Some(saved)).expect("saved endpoint test");
+        assert!(!local_setup_ready(LOCAL, saved, || true));
+        let probe = begin_setup_probe(&db, LOCAL, None).expect("recheck saved endpoint");
+        setup_evidence::record_success(&probe, saved, saved);
+        assert!(!local_setup_ready(LOCAL, saved, || {
+            let _changed = setup_evidence::begin_mutation(LOCAL);
+            true
+        }));
+    }
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;

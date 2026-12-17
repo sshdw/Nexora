@@ -62,6 +62,8 @@ impl<'a> ProviderService<'a> {
     ///
     /// Returns [`ProviderError::Database`] if the insert fails.
     pub(crate) fn create(&self, name: &str, display_name: &str) -> Result<i64> {
+        let _setup_mutation =
+            crate::infrastructure::providers::local::setup_evidence::begin_mutation(name);
         Ok(self.repo.create(name, display_name)?)
     }
 
@@ -109,6 +111,10 @@ impl<'a> ProviderService<'a> {
     ///
     /// Returns [`ProviderError::Database`] if the delete fails.
     pub(crate) fn remove(&self, id: i64) -> Result<()> {
+        let existing = self.repo.read(id)?;
+        let _setup_mutation = existing.as_ref().and_then(|provider| {
+            crate::infrastructure::providers::local::setup_evidence::begin_mutation(&provider.name)
+        });
         Ok(self.repo.delete(id)?)
     }
 

@@ -124,6 +124,7 @@ function sampleBranches(): GitBranch[] {
 function store(overrides: Partial<WorkspaceStore> = {}): WorkspaceStore {
   return {
     root: "C:\\src\\app",
+    configured: true,
     recent: ["C:\\src\\app", "C:\\src\\other"],
     roots: [],
     loading: false,

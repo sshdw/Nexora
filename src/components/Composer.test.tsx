@@ -137,6 +137,7 @@ function workspaceStub(
 ): WorkspaceStore {
   return {
     root: null,
+    configured: false,
     recent: [],
     roots: [],
     loading: false,

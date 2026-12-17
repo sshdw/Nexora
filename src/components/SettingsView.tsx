@@ -14,6 +14,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,6 +53,8 @@ import {
   isCustomModelId,
   isLocalProvider,
   mergeConnectionModels,
+  OPENAI_COMPAT_PROVIDER,
+  type CompatFormScope,
   type ProvidersStore,
 } from "../lib/useProviders";
 import { SPEND_LIMIT_KEY, type SpendLimitStore } from "../lib/useSpendLimit";
@@ -356,6 +359,11 @@ export interface SettingsViewProps {
   onLocaleChange: (locale: Locale) => void;
   /** Current agent workspace root (1.3.0, read-only here; change via sidebar). */
   workspaceRoot: string | null;
+  /** True for an explicit workspace, not the built-in fallback. */
+  workspaceConfigured?: boolean;
+  /** A failed registry read must not masquerade as an unconfigured workspace. */
+  workspaceScopeKnown?: boolean;
+  onRetryWorkspaceScope?: () => Promise<void>;
   workspaceLoading: boolean;
   /** Per-run spend guard store lifted in App (single source). */
   spendLimit: SpendLimitStore;
@@ -382,6 +390,9 @@ export default function SettingsView({
   locale,
   onLocaleChange,
   workspaceRoot,
+  workspaceConfigured = workspaceRoot !== null,
+  workspaceScopeKnown = true,
+  onRetryWorkspaceScope,
   workspaceLoading,
   spendLimit,
   autonomy,
@@ -435,25 +446,108 @@ export default function SettingsView({
   const [flagsSaving, setFlagsSaving] = useState<string | null>(null);
   const [flagsError, setFlagsError] = useState<string | null>(null);
   const [saveScope, setSaveScope] = useState<SettingScope>("personal");
-  const [resolvedSettings, setResolvedSettings] =
-    useState<ResolvedSettingsPayload | null>(null);
+  const resolvedScope = useMemo(
+    () => ({ workspaceRoot, workspaceConfigured, workspaceScopeKnown, workspaceLoading }),
+    [workspaceRoot, workspaceConfigured, workspaceScopeKnown, workspaceLoading],
+  );
+  const resolvedScopeRef = useRef<typeof resolvedScope | null>(null);
+  const resolvedRequest = useRef(0);
+  const [resolvedSnapshot, setResolvedSnapshot] = useState<{
+    scope: typeof resolvedScope;
+    payload: ResolvedSettingsPayload;
+  } | null>(null);
+  const resolvedSettings = resolvedSnapshot?.scope === resolvedScope
+    ? resolvedSnapshot.payload
+    : null;
+  const [resolvedReadProblem, setResolvedReadProblem] = useState<{
+    scope: typeof resolvedScope;
+    reason: "read" | "rootMismatch";
+    retrying: boolean;
+  } | null>(null);
+  const [retryAfterRegistry, setRetryAfterRegistry] = useState<number | null>(null);
+  const currentReadProblem = resolvedReadProblem?.scope === resolvedScope ? resolvedReadProblem : null;
   const [scopedSaveError, setScopedSaveError] = useState<string | null>(null);
 
+  useLayoutEffect(() => {
+    resolvedScopeRef.current = resolvedScope;
+    return () => { resolvedScopeRef.current = null; };
+  }, [resolvedScope]);
+
+  const ownsResolvedRequest = useCallback((request: number) =>
+    resolvedScopeRef.current === resolvedScope && request === resolvedRequest.current,
+    [resolvedScope],
+  );
+
+  const publishResolvedSettings = useCallback((payload: ResolvedSettingsPayload, request: number) => {
+    if (!ownsResolvedRequest(request)) return false;
+    if (payload.workspace_root !== (resolvedScope.workspaceConfigured ? resolvedScope.workspaceRoot : null)) {
+      // A contradictory root is not a failed refresh of the same snapshot.
+      setResolvedSnapshot(null);
+      setResolvedReadProblem({ scope: resolvedScope, reason: "rootMismatch", retrying: false });
+      return false;
+    }
+    setResolvedSnapshot({ scope: resolvedScope, payload });
+    setResolvedReadProblem(null);
+    return true;
+  }, [ownsResolvedRequest, resolvedScope]);
+
   const refreshResolvedSettings = useCallback(async () => {
+    if (resolvedScopeRef.current !== resolvedScope ||
+        resolvedScope.workspaceLoading || !resolvedScope.workspaceScopeKnown) return;
+    const request = ++resolvedRequest.current;
+    setResolvedReadProblem((previous) =>
+      previous?.scope === resolvedScope ? { ...previous, retrying: true } : previous
+    );
     try {
       const payload = await getResolvedSettings();
-      if (payload) setResolvedSettings(payload);
+      if (payload) {
+        publishResolvedSettings(payload, request);
+        return;
+      }
     } catch {
-      // Optional in standalone harnesses that do not mount layered settings IPC.
+      // A failed read is reported at the provider boundary without exposing its payload.
     }
-  }, []);
+    if (ownsResolvedRequest(request)) {
+      setResolvedReadProblem({ scope: resolvedScope, reason: "read", retrying: false });
+    }
+  }, [ownsResolvedRequest, publishResolvedSettings, resolvedScope]);
 
   useEffect(() => {
     void refreshResolvedSettings();
-  }, [refreshResolvedSettings, workspaceRoot]);
+  }, [refreshResolvedSettings]);
+
+  useEffect(() => {
+    // A changed workspace starts its own read above. If the registry came
+    // back unchanged, retry the settings read with the current owner.
+    if (retryAfterRegistry !== null && retryAfterRegistry === resolvedRequest.current) {
+      void refreshResolvedSettings();
+    }
+  }, [refreshResolvedSettings, retryAfterRegistry]);
+
+  const retryProviderScope = async () => {
+    if (resolvedScopeRef.current !== resolvedScope || currentReadProblem?.retrying) return;
+    if (onRetryWorkspaceScope && (!workspaceScopeKnown || currentReadProblem?.reason === "rootMismatch")) {
+      const before = resolvedRequest.current;
+      setResolvedReadProblem((previous) =>
+        previous?.scope === resolvedScope ? { ...previous, retrying: true } : previous
+      );
+      try {
+        await onRetryWorkspaceScope();
+        setRetryAfterRegistry(before);
+      } catch {
+        // Keep the fixed provider-scope notice; the registry action was read-only.
+      } finally {
+        setResolvedReadProblem((previous) =>
+          previous?.scope === resolvedScope ? { ...previous, retrying: false } : previous
+        );
+      }
+      return;
+    }
+    await refreshResolvedSettings();
+  };
 
   const hasProjectWorkspace =
-    Boolean(workspaceRoot?.trim()) &&
+    workspaceConfigured && Boolean(workspaceRoot?.trim()) &&
     (resolvedSettings === null || resolvedSettings.workspace_root !== null);
 
   useEffect(() => {
@@ -518,8 +612,8 @@ export default function SettingsView({
     return undefined;
   };
 
-  const activeProviderName =
-    projectOverrideValue("provider.selected") ?? store.selectedProvider;
+  const scopedProvider = projectOverrideValue("provider.selected");
+  const activeProviderName = scopedProvider ?? store.selectedProvider;
   const activeSelectedModel =
     projectOverrideValue("provider.model") ?? store.selectedModel;
 
@@ -528,37 +622,6 @@ export default function SettingsView({
   const selectedDefinition: SupportedProvider | null = selected
     ? selected.supported
     : null;
-  const selectedModels = selectedDefinition
-    ? mergeConnectionModels(
-        selectedDefinition.models,
-        selectedDefinition.name,
-        store.capabilities ?? [],
-        selectedDefinition.name === "openai_compat"
-          ? (store.compatConfig?.model ?? null)
-          : null
-      )
-    : [];
-
-  const isPlanProvider = selectedDefinition?.name === CHATGPT_PLAN_PROVIDER;
-
-  /** The model to display: the persisted selection, or the provider default. */
-  const effectiveModel =
-    activeSelectedModel && selectedModels.includes(activeSelectedModel)
-      ? activeSelectedModel
-      : (selectedModels[0] ?? null);
-
-  /** A persisted custom model ID (valid but outside the shortlist). */
-  const persistedCustom =
-    !isPlanProvider &&
-    activeSelectedModel &&
-    !selectedModels.includes(activeSelectedModel)
-      ? activeSelectedModel
-      : null;
-  /** Local custom draft; non-null means the Custom… option is active. */
-  const [customDraft, setCustomDraft] = useState<string | null>(null);
-  const customActive = customDraft !== null || persistedCustom !== null;
-  const customValue = customDraft ?? persistedCustom ?? "";
-
   // Search index: static group/key entries plus one entry per registered
   // provider (by name and display name) for the provider + credentials groups.
   // Titles render in the UI locale (keywords stay English matching aids).
@@ -617,6 +680,68 @@ export default function SettingsView({
   // matching group so matched keys are visible without navigating.
   const visibleSections: SettingsSectionId[] = matches ?? [section];
 
+  const hasScopedProvider = scopedProvider !== undefined && scopedProvider !== null;
+  const providerScopeReadFailed = !workspaceLoading && (!workspaceScopeKnown || currentReadProblem !== null);
+  // roots_list supplies the visible folder identity. Layered Settings
+  // confirms its provider scope, including an explicit null for fallback.
+  const effectiveCompatScopeCurrent = !workspaceLoading && workspaceScopeKnown &&
+    resolvedSettings !== null;
+  const providerProjectScopeCurrent = effectiveCompatScopeCurrent && workspaceConfigured;
+  const providerSource = hasScopedProvider ? resolvedEntries?.["provider.selected"]?.source : "personal";
+  const compatContextKey =
+    visibleSections.includes("provider") &&
+    selectedDefinition?.name === OPENAI_COMPAT_PROVIDER &&
+    effectiveCompatScopeCurrent
+      ? JSON.stringify([workspaceRoot, saveScope, providerSource])
+      : null;
+  const updatesGlobalCompatModel = saveScope === "personal" && !hasScopedProvider;
+  const compatFormScope = useMemo<CompatFormScope | null>(() =>
+    compatContextKey === null ? null : { updatesGlobalModel: updatesGlobalCompatModel },
+    [compatContextKey, updatesGlobalCompatModel],
+  );
+  const bindCompatSettingsForm = store.bindCompatSettingsForm;
+  useLayoutEffect(
+    () => bindCompatSettingsForm?.(compatFormScope),
+    [bindCompatSettingsForm, compatFormScope],
+  );
+  const ownCompatForm = !bindCompatSettingsForm ||
+    (compatFormScope !== null && store.compatConfigForm === compatFormScope);
+  const compatFormConfig = ownCompatForm ? store.compatConfig : null;
+  const compatConfigLoadProblem = store.compatConfigLoadError?.form === compatFormScope
+    ? store.compatConfigLoadError?.problem
+    : undefined;
+
+  const selectedModels = selectedDefinition
+    ? mergeConnectionModels(
+        selectedDefinition.models,
+        selectedDefinition.name,
+        store.capabilities ?? [],
+        selectedDefinition.name === "openai_compat"
+          ? (compatFormConfig?.model ?? null)
+          : null
+      )
+    : [];
+
+  const isPlanProvider = selectedDefinition?.name === CHATGPT_PLAN_PROVIDER;
+
+  /** The model to display: the persisted selection, or the provider default. */
+  const effectiveModel =
+    activeSelectedModel && selectedModels.includes(activeSelectedModel)
+      ? activeSelectedModel
+      : (selectedModels[0] ?? null);
+
+  /** A persisted custom model ID (valid but outside the shortlist). */
+  const persistedCustom =
+    !isPlanProvider &&
+    activeSelectedModel &&
+    !selectedModels.includes(activeSelectedModel)
+      ? activeSelectedModel
+      : null;
+  /** Local custom draft; non-null means the Custom… option is active. */
+  const [customDraft, setCustomDraft] = useState<string | null>(null);
+  const customActive = customDraft !== null || persistedCustom !== null;
+  const customValue = customDraft ?? persistedCustom ?? "";
+
   // shortcut:settings.search-jump / shortcut:settings.search-clear.
   const handleSearchKeyDown = (
     event: React.KeyboardEvent<HTMLInputElement>
@@ -650,24 +775,34 @@ export default function SettingsView({
     value: string | null,
     options?: { suppressError?: boolean }
   ): Promise<boolean> => {
+    if (resolvedScopeRef.current !== resolvedScope) return false;
     if (!hasProjectWorkspace) {
       if (!options?.suppressError) {
         setScopedSaveError(t("settings.scopeWorkspaceRequired"));
       }
       return false;
     }
+    if ((key === "provider.selected" || key === "provider.model") && !providerProjectScopeCurrent) {
+      if (!options?.suppressError) setScopedSaveError(t("settings.providerScopeLoadFailed"));
+      return false;
+    }
     setScopedSaveError(null);
+    const request = ++resolvedRequest.current;
     try {
       const updated = await saveScopedSetting("project", key, value);
-      if (updated) setResolvedSettings(updated);
+      if (resolvedScopeRef.current !== resolvedScope) return false;
+      if (updated && !publishResolvedSettings(updated, request)) void refreshResolvedSettings();
       return true;
     } catch (e) {
-      if (!options?.suppressError) {
+      if (resolvedScopeRef.current === resolvedScope && !options?.suppressError) {
         const msg =
           typeof e === "object" && e !== null && "message" in e
             ? String((e as { message: unknown }).message)
             : tr(getLocale(), "settings.scopeWorkspaceRequired");
         setScopedSaveError(msg);
+      }
+      if (resolvedScopeRef.current === resolvedScope && request === resolvedRequest.current) {
+        void refreshResolvedSettings();
       }
       return false;
     }
@@ -936,6 +1071,17 @@ export default function SettingsView({
           <ProviderSection
             key={id}
             store={store}
+            compatContextKey={compatContextKey}
+            compatFormConfig={compatFormConfig}
+            compatFormStatus={ownCompatForm ? store.compatStatus : null}
+            compatConfigLoadProblem={compatConfigLoadProblem}
+            onRetryCompatConfig={compatFormScope && store.retryCompatConfig
+              ? () => store.retryCompatConfig?.(compatFormScope)
+              : undefined}
+            compatScopePending={Boolean(bindCompatSettingsForm) && !effectiveCompatScopeCurrent}
+            providerScopeReadFailed={providerScopeReadFailed}
+            providerScopeRetrying={currentReadProblem?.retrying}
+            onRetryProviderScope={workspaceScopeKnown || onRetryWorkspaceScope ? retryProviderScope : undefined}
             selectedDefinition={selectedDefinition}
             selectedModels={selectedModels}
             effectiveModel={effectiveModel}
@@ -946,7 +1092,7 @@ export default function SettingsView({
             onCustomDraftChange={setCustomDraft}
             onCustomCommit={commitCustom}
             saveScope={saveScope}
-            hasProjectWorkspace={hasProjectWorkspace}
+            hasProjectWorkspace={providerProjectScopeCurrent}
             resolvedEntries={resolvedEntries}
             onCapabilitySaved={() => void refreshResolvedSettings()}
             onScopeBlockedError={setScopedSaveError}
