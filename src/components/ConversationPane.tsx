@@ -77,8 +77,6 @@ export type PaneSlot = Pick<
   | "onMessageSent"
   | "workspace"
   | "onOpenFile"
-  | "onInspectSubagent"
-  | "onRunsChange"
   | "onToggleContext"
   | "contextOpen"
   | "contextRefreshTick"

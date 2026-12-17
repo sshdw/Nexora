@@ -65,6 +65,38 @@ impl std::fmt::Display for ToolError {
 
 impl std::error::Error for ToolError {}
 
+/// Presentation-only relative path from the confined mutation executor.
+pub(in crate::application::agent) struct ResolvedMutationPath(String);
+
+impl ResolvedMutationPath {
+    pub(in crate::application::agent) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Optional display outputs: never consumed by tool execution or the model.
+#[derive(Default)]
+pub(in crate::application::agent) struct ToolPresentation<'a> {
+    pub on_stream: Option<&'a mut dyn FnMut(super::CommandStreamUpdate)>,
+    pub changed_file: Option<&'a mut Option<ResolvedMutationPath>>,
+}
+
+fn capture_changed_file(
+    changed_file: Option<&mut Option<ResolvedMutationPath>>,
+    canonical_workspace: &Path,
+    resolved: &Path,
+) {
+    if let Some(changed_file) = changed_file {
+        // Both paths are from the successful confined operation, not from
+        // another filesystem lookup or the model-provided argument string.
+        *changed_file = resolved
+            .strip_prefix(canonical_workspace)
+            .ok()
+            .and_then(crate::application::prompt_context::workspace_file_label)
+            .map(ResolvedMutationPath);
+    }
+}
+
 impl ToolRegistry {
     /// Dispatch a [`ToolCall`] to its implementation.
     ///
@@ -88,7 +120,15 @@ impl ToolRegistry {
         workspace_root: &Path,
         token: &CancellationToken,
     ) -> Result<String, ToolError> {
-        Self::execute_raw(call, workspace_root, token, None, None, &mut || {}, None)
+        Self::execute_raw(
+            call,
+            workspace_root,
+            token,
+            None,
+            None,
+            &mut || {},
+            ToolPresentation::default(),
+        )
     }
     pub(crate) fn execute_agent(
         call: &ToolCall,
@@ -113,21 +153,20 @@ impl ToolRegistry {
             token,
             gate,
             checkpoints,
-            None,
+            ToolPresentation::default(),
         )
     }
 
     /// Dispatches `call` under `gate`, optionally forwarding incremental
     /// redacted stdout/stderr updates from `execute_command`.
-    pub(crate) fn execute_agent_with_checkpoints_streaming(
+    pub(in crate::application::agent) fn execute_agent_with_checkpoints_streaming(
         call: &ToolCall,
         workspace_root: &Path,
         token: &CancellationToken,
         gate: Option<&crate::application::agent::approval::ApprovalGate>,
         checkpoints: Option<&mut CheckpointHook<'_>>,
-        on_stream: Option<&mut dyn FnMut(super::CommandStreamUpdate)>,
+        presentation: ToolPresentation<'_>,
     ) -> Result<String, ToolError> {
-        let mut on_stream = on_stream;
         if let Some(gate) = gate {
             return gate.execute_authorized(call, workspace_root, |target, started| {
                 Self::execute_raw(
@@ -137,7 +176,7 @@ impl ToolRegistry {
                     Some(target),
                     checkpoints,
                     started,
-                    on_stream.take(),
+                    presentation,
                 )
             });
         }
@@ -156,7 +195,7 @@ impl ToolRegistry {
             None,
             checkpoints,
             &mut || {},
-            on_stream,
+            presentation,
         )
     }
     /// Separate human terminal entry: never accepts file/agent tool calls.
@@ -193,7 +232,7 @@ impl ToolRegistry {
         bound: Option<&Path>,
         checkpoints: Option<&mut CheckpointHook<'_>>,
         started: &mut dyn FnMut(),
-        on_stream: Option<&mut dyn FnMut(super::CommandStreamUpdate)>,
+        presentation: ToolPresentation<'_>,
     ) -> Result<String, ToolError> {
         if token.is_cancelled() {
             return Err(ToolError::Cancelled);
@@ -209,15 +248,27 @@ impl ToolRegistry {
                 token,
                 bound,
                 started,
-                on_stream,
+                presentation.on_stream,
             ),
             "read_file" => Self::read_file(&args, workspace_root, bound, started),
-            "write_file" => {
-                Self::write_file(&args, workspace_root, token, bound, checkpoints, started)
-            }
-            "edit_file" => {
-                Self::edit_file(&args, workspace_root, token, bound, checkpoints, started)
-            }
+            "write_file" => Self::write_file(
+                &args,
+                workspace_root,
+                token,
+                bound,
+                checkpoints,
+                started,
+                presentation.changed_file,
+            ),
+            "edit_file" => Self::edit_file(
+                &args,
+                workspace_root,
+                token,
+                bound,
+                checkpoints,
+                started,
+                presentation.changed_file,
+            ),
             "search_files" => Self::search_files(&args, workspace_root, bound, started),
             "list_directory" => Self::list_directory(&args, workspace_root, bound, started),
             "ask_user_question" => Err(ToolError::Io(
@@ -334,6 +385,7 @@ impl ToolRegistry {
         bound: Option<&Path>,
         mut checkpoints: Option<&mut CheckpointHook<'_>>,
         started: &mut dyn FnMut(),
+        changed_file: Option<&mut Option<ResolvedMutationPath>>,
     ) -> Result<String, ToolError> {
         let path = args.get("path").and_then(Value::as_str).ok_or_else(|| {
             ToolError::InvalidArguments("missing required field 'path'".to_string())
@@ -447,6 +499,7 @@ impl ToolRegistry {
         {
             output.push_str(&diag);
         }
+        capture_changed_file(changed_file, &canon_ws, &resolved);
         Ok(truncate_output(output))
     }
 
@@ -505,6 +558,7 @@ impl ToolRegistry {
         bound: Option<&Path>,
         checkpoints: Option<&mut CheckpointHook<'_>>,
         started: &mut dyn FnMut(),
+        changed_file: Option<&mut Option<ResolvedMutationPath>>,
     ) -> Result<String, ToolError> {
         let (path, new_text, anchor) = Self::parse_edit_args(args)?;
 
@@ -594,6 +648,7 @@ impl ToolRegistry {
         {
             output.push_str(&diag);
         }
+        capture_changed_file(changed_file, &canon_ws, &resolved);
         Ok(truncate_output(output))
     }
 
@@ -943,7 +998,7 @@ mod tests {
                             open_tx.send(()).unwrap();
                             resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
                         },
-                        None,
+                        ToolPresentation::default(),
                     )
                 })
             });

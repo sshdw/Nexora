@@ -218,6 +218,7 @@
   --layout-content-max: 680px;
   --observation-max-height: 240px;
   --inspector-width-default: 400px;
+  --subagents-rail-width: 220px;
   --settings-modal-width: min(880px, calc(100vw - 48px));
   --settings-modal-height: min(640px, calc(100vh - 64px));
   --settings-nav-width: 200px;

@@ -103,7 +103,7 @@ function makeRunWithSubagents(): AgentRunView {
           title: "Implement Inspector",
           task: "Build the 6-tab RightOverviewPanel and wire deep-links.",
         }),
-        observation: "Spawned subagent sub-1 (Implement Inspector)",
+        observation: '{"subagent_id":"sub-1","status":"running"}',
         observation_len: 43,
         observation_truncated: false,
         observation_full: null,
@@ -122,7 +122,7 @@ function makeRunWithSubagents(): AgentRunView {
         model: "gemini-4-neon-high",
         effort: "high",
         access: "workspace_write",
-        worktree_isolated: true,
+        worktree_isolated: false,
         steps_taken: 3,
         max_turns: 12,
         started_at: 1_700_000_002,
@@ -145,7 +145,7 @@ function makeRunWithSubagents(): AgentRunView {
             kind: "tool_call",
             tool_name: "write_file",
             target: "src/components/RightOverviewPanel.tsx",
-            status: "ok",
+            status: "succeeded",
             observation: "Created RightOverviewPanel.tsx",
           },
         ],
@@ -548,19 +548,26 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
       ".nex-files-code-line.is-highlighted"
     );
     expect(highlighted).toHaveLength(2);
+
+    fireEvent.click(await screen.findByRole("button", { name: "index.css" }));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("preview_prompt_context", {
+        conversationId: 1,
+        selector: { kind: "file", path: "src/index.css" },
+      })
+    );
+    expect(screen.queryByText("L2–L3")).not.toBeInTheDocument();
   });
 
-  it("renders Subagents master list and detail view with delegated prompt, steps, changed files, and Stop action", () => {
+  it("renders the Subagents rail and reader together with delegated prompt, steps, changed files, and Stop action", () => {
     const onSelectSubagent = vi.fn();
     const onKillSubagent = vi.fn();
-    const onOpenFile = vi.fn();
 
     const master = renderPanel({
       activeTab: "subagents",
       selectedSubagent: null,
       onSelectSubagent,
       onKillSubagent,
-      onOpenFile,
     });
     expect(screen.getByText("Active (1)")).toBeInTheDocument();
     expect(screen.getByText("Completed (1)")).toBeInTheDocument();
@@ -578,7 +585,6 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
       selectedSubagent: { runId: 42, subagentId: "sub-1" },
       onSelectSubagent,
       onKillSubagent,
-      onOpenFile,
     });
     expect(
       screen.getByText(
@@ -588,20 +594,17 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     expect(screen.getByText("Steps (2)")).toBeInTheDocument();
     expect(screen.getByText("Changed files (1)")).toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "src/components/RightOverviewPanel.tsx",
-      })
-    );
-    expect(onOpenFile).toHaveBeenCalledWith(
-      "src/components/RightOverviewPanel.tsx"
-    );
+    expect(
+      screen.getByRole("heading", { name: "Changed files (1)" }).closest("section")
+    ).toHaveTextContent("src/components/RightOverviewPanel.tsx");
 
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(onKillSubagent).toHaveBeenCalledWith(42, "sub-1");
 
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(onSelectSubagent).toHaveBeenCalledWith(null);
+    expect(screen.getByRole("button", { name: /Implement Inspector/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Verify Tokens/ })).toBeInTheDocument();
+    expect(screen.getAllByRole("region", { name: "Tool output" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
   });
 
   it("renders Background Tasks tab with active/recent groups, elapsed time, and Stop action", async () => {
@@ -692,12 +695,154 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
 
     const run = makeRunWithSubagents();
     const sub = run.subagents![0]!;
-    expect(resolveSubagentPrompt(run, sub, 0)).toBe(
+    expect(resolveSubagentPrompt(run, sub)).toBe(
       "Build the 6-tab RightOverviewPanel and wire deep-links."
     );
     expect(extractSubagentChangedFiles(sub)).toEqual([
       "src/components/RightOverviewPanel.tsx",
     ]);
+  });
+
+  it("lists only successful file mutations and names an unrecognized tool without a target", () => {
+    const run = makeRunWithSubagents();
+    const child = run.subagents![0]!;
+    const steps = [
+      ...child.steps,
+      ...[
+        ["edit_file", "succeeded", "src/changed.ts"],
+        ["write_file", "denied", "src/denied.ts"],
+        ["edit_file", "failed", "src/failed.ts"],
+        ["write_file", "cancelled", "src/cancelled.ts"],
+        ["write_file", "succeeded", "/old/workspace/legacy.ts"],
+        ["custom_checker", "failed", null],
+      ].map(([tool_name, status, target], i) => ({
+        seq: i + child.steps.length + 1,
+        kind: "tool_call",
+        tool_name,
+        status,
+        target,
+        observation: null,
+      })),
+    ];
+    renderPanel({
+      activeTab: "subagents",
+      runs: [{ ...run, subagents: [{ ...child, steps }] }],
+      selectedSubagent: { runId: run.run_id, subagentId: child.subagent_id },
+    });
+
+    const unknownCall = screen.getByText("custom_checker").closest("li")!;
+    expect(within(unknownCall).getByText("Called")).toBeInTheDocument();
+    expect(within(unknownCall).getByText("failed")).toBeInTheDocument();
+    const files = within(
+      screen.getByRole("heading", { name: "Changed files (2)" }).closest("section")!
+    );
+    expect(files.getByText("src/changed.ts")).toBeInTheDocument();
+    expect(
+      files.queryByText(/(denied|failed|cancelled|legacy)\.ts/)
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { worktree_isolated: false, turn_generation: 1 },
+    { worktree_isolated: true, turn_generation: 1 },
+    { worktree_isolated: false, turn_generation: 2 },
+  ])("does not preview a recorded change without trusted original root provenance (%j)", (scope) => {
+    const run = makeRunWithSubagents();
+    const child = { ...run.subagents![0]!, ...scope };
+    const onOpenFile = vi.fn();
+    renderPanel({
+      activeTab: "subagents",
+      runs: [{ ...run, subagents: [child] }],
+      selectedSubagent: { runId: run.run_id, subagentId: child.subagent_id },
+      onOpenFile,
+    });
+
+    const files = screen.getByRole("heading", { name: "Changed files (1)" }).closest("section")!;
+    const path = "src/components/RightOverviewPanel.tsx";
+    fireEvent.click(within(files).getByText(path));
+    expect(within(files).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(files).queryByRole("link")).not.toBeInTheDocument();
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it("uses only the exact child and its actual task field, without fetching a capped observation", () => {
+    const run = makeRunWithSubagents();
+    const child = run.subagents![0]!;
+    const step = run.steps[0]!;
+    const exact = { ...step,
+      arguments: JSON.stringify({ task: "Actual task", prompt: "Ignored field" }),
+      observation: JSON.stringify({ subagents: [{ subagent_id: "sub-1" }] }),
+    };
+    expect(resolveSubagentPrompt({ ...run, steps: [exact] }, child)).toBe("Actual task");
+    expect(resolveSubagentPrompt({ ...run, steps: [{ ...exact, arguments: '{"prompt":"not a task"}' }] }, child)).toBeNull();
+    const clipped = { ...step,
+      arguments: JSON.stringify({ task: "Do not guess", title: child.title, wait: true }),
+      observation: '{"subagents":[{"result":"capped',
+      observation_truncated: true,
+      observation_full: '{"subagent_id":"sub-1"}',
+    };
+    const unrelated = { ...step, observation: '{"subagent_id":"sub-10"}' };
+    renderPanel({
+      activeTab: "subagents", runs: [{ ...run, steps: [unrelated, clipped] }],
+      selectedSubagent: { runId: run.run_id, subagentId: child.subagent_id },
+    });
+    expect(screen.getByText(/delegated prompt is unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText("Do not guess")).not.toBeInTheDocument();
+    expect(mockInvoke.mock.calls.some(([command]) => command === "get_agent_step_observation")).toBe(false);
+  });
+
+  it("renders prior-generation Markdown under the previous result heading after a stop", () => {
+    const onOpenFile = vi.fn();
+    const fixture = makeRunWithSubagents();
+    const child = {
+      ...fixture.subagents![1]!, status: "cancelled", turn_generation: 2, result_summary_generation: 1,
+      result_summary: "**Completed review** See `src/App.tsx`.", error_code: "cancelled" as const,
+    };
+    renderPanel({ activeTab: "subagents", runs: [{ ...fixture, status: "completed", subagents: [child] }],
+      selectedSubagent: { runId: 42, subagentId: child.subagent_id }, onOpenFile });
+    expect(screen.getByText("Last completed result")).toBeInTheDocument();
+    expect(screen.getByText("Worked for 10s")).toBeInTheDocument();
+    expect(screen.getByText("Completed review").tagName).toBe("STRONG");
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /src\/App\.tsx/ }));
+    expect(onOpenFile).toHaveBeenCalledWith("src/App.tsx");
+  });
+
+  it.each([true, false])(
+    "visibly distinguishes siblings and preserves rail focus only if still owned (%s)",
+    (keepFocus) => {
+    const run = makeRunWithSubagents();
+    const first = run.subagents![0]!;
+    const second = { ...run.subagents![1]!, title: first.title, status: "running", finished_at: null };
+    const view = renderPanel({ activeTab: "subagents", runs: [{ ...run, subagents: [first, second] }],
+      selectedSubagent: { runId: 42, subagentId: first.subagent_id } });
+    const firstButton = screen.getByRole("button", { name: /42:sub-1/ });
+    expect(screen.getByText("42:sub-1")).toBeVisible();
+    expect(screen.getByText("42:sub-2")).toBeVisible();
+    expect(firstButton.compareDocumentPosition(screen.getByRole("button", { name: "Stop" })))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    act(() => firstButton.focus());
+    expect(firstButton).toHaveFocus();
+    if (!keepFocus) {
+      const readerTitle = screen.getByRole("heading", { name: first.title });
+      fireEvent.pointerDown(readerTitle);
+      // jsdom doesn't perform the browser's default focus change.
+      act(() => firstButton.blur());
+      fireEvent.click(readerTitle);
+      expect(document.body).toHaveFocus();
+    }
+    view.rerender(
+      <LocaleProvider>
+        <RightOverviewPanel {...view.props} runs={[{
+          ...run, subagents: [{ ...first, status: "finished_unknown" }, second],
+        }]} />
+      </LocaleProvider>
+    );
+    const regrouped = screen.getByRole("button", { name: /Finished, outcome unavailable.*42:sub-1/ });
+    expect(regrouped).toBe(firstButton);
+    expect(keepFocus ? regrouped : document.body).toHaveFocus();
+    expect(screen.getByText("Finished, outcome unavailable")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
   });
 
   it("isolates ContextTab stats and in-flight compaction across conversation switches", async () => {

@@ -1248,7 +1248,7 @@ impl<'a> AgentRunner<'a> {
             }
             if let Some(sid) = self.subagent_id.as_deref() {
                 let seq = subagent_step_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                let redacted = super::injection::redact_secrets(&response.content).0;
+                let redacted = super::subagents::redact_display_text(&response.content, credential);
                 let (preview, _, _) =
                     step_preview_opt((!redacted.trim().is_empty()).then_some(redacted.as_str()));
                 dispatch::emit(
@@ -1261,6 +1261,8 @@ impl<'a> AgentRunner<'a> {
                         target: None,
                         status: Some("succeeded".to_string()),
                         observation: preview,
+                        verified_model_preview: true,
+                        verified_history_path: None,
                     },
                 );
             }
@@ -1396,6 +1398,11 @@ impl<'a> AgentRunner<'a> {
                 subagent_depth: self.subagent_depth,
                 subagent_id: self.subagent_id.as_deref(),
                 subagent_step_seq: self.subagent_id.as_ref().map(|_| subagent_step_seq),
+                subagent_display_credential: if self.subagent_id.is_some() {
+                    credential
+                } else {
+                    ""
+                },
             };
             let dispatch_outcome =
                 dispatch::dispatch_tool_calls(&ctx, &tool_calls, &mut messages, &mut record);

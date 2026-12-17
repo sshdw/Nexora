@@ -1912,6 +1912,28 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     expect(screen.getByText("src/auth.rs")).toBeInTheDocument();
     expect(screen.getByText("Read 42 lines")).toBeInTheDocument();
 
+    // A resumed child that cancelled keeps its earlier completed result,
+    // and the inline split fallback must not pass it off as the new result.
+    rerenderRun(
+      runView({
+        run_id: 7,
+        status: "running",
+        subagents: [
+          subagentList[0]!,
+          {
+            ...subagentList[1]!,
+            status: "cancelled",
+            turn_generation: 2,
+            result_summary_generation: 1,
+          },
+        ],
+      }),
+      { onKillSubagent }
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Refactor parser/ }));
+    expect(screen.getByText("Last completed result")).toBeInTheDocument();
+    expect(screen.getByText("Updated parser cleanly.")).toBeInTheDocument();
+
     // With onInspectSubagent wired (UI-PR 5 Right Overview Panel), clicking routes to inspector.
     rerenderRun(
       runView({
@@ -1927,6 +1949,10 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
       screen.getByRole("button", { name: "Inspect subagent Refactor parser" })
     );
     expect(onInspectSubagent).toHaveBeenCalledWith(7, "sub-2");
+    expect(screen.queryByText("Read 42 lines")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Stop subagent/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Inspect subagent Refactor parser" }).closest("article"))
+      .toHaveClass("is-compact");
   });
 
   it("renders ask_user_question as clean Q&A without raw JSON or allow_free_text", () => {

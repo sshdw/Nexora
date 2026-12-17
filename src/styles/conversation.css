@@ -2765,6 +2765,19 @@
   border: 1px solid var(--hairline-soft);
 }
 
+.nex-subagent-card.is-compact {
+  border: 0;
+  background: transparent;
+}
+
+.nex-subagent-card.is-compact .nex-subagent-toggle {
+  min-height: var(--control-h-std);
+}
+
+.nex-subagent-card.is-compact .nex-subagent-header {
+  padding-block: 0;
+}
+
 .nex-subagent-header {
   display: flex;
   align-items: center;

@@ -59,7 +59,7 @@ use crate::application::execution::{
 use crate::application::routing::{RoutingService, TaskKind};
 use crate::infrastructure::database::Database;
 use crate::infrastructure::repository::agent_runs::{
-    AgentRun, AgentRunRepository, AgentStep, NewConversationCompaction, RunSource,
+    AgentRun, AgentRunRepository, AgentStep, NewConversationCompaction, RunIncarnation, RunSource,
 };
 use crate::infrastructure::repository::conversations::ConversationRepository;
 use crate::infrastructure::repository::messages::MessageRepository;
@@ -396,6 +396,8 @@ impl Default for RunLaunchOptions {
 pub(crate) struct AgentRunSummary {
     #[serde(flatten)]
     pub run: AgentRun,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_snapshots: Option<String>,
     pub is_plan: bool,
     pub plan_content: Option<String>,
     pub plan_decision_status: Option<String>,
@@ -1077,10 +1079,10 @@ fn start_run_claimed(
     let mode_column = mode_to_column(mode);
     let prompt_no_shell = options.source.is_some_and(|source| source.run().no_shell)
         || options.prompt_context.is_some();
-    let run_id = if options.is_plan || prompt_no_shell || options.source.is_some() {
+    let origin = if options.is_plan || prompt_no_shell || options.source.is_some() {
         AgentRunRepository::new(db)
-            .create_run_with(
-                Some(request.conversation_id),
+            .create_owned_run_with(
+                request.conversation_id,
                 &request.model,
                 mode_column,
                 |tx, run_id| {
@@ -1128,11 +1130,16 @@ fn start_run_claimed(
             )
             .map_err(AgentRunError::Database)?
     } else {
-        RunRecorder::new(db)
-            .with_conversation(request.conversation_id)
-            .create_run_row(&request.model, mode_column)
-            .ok_or(AgentRunError::RunNotPersisted)?
+        AgentRunRepository::new(db)
+            .create_owned_run_with(
+                request.conversation_id,
+                &request.model,
+                mode_column,
+                |_, _| Ok(()),
+            )
+            .map_err(|_| AgentRunError::RunNotPersisted)?
     };
+    let run_id = origin.run_id();
     let preset = if prompt_no_shell {
         RunPreset::Document
     } else {
@@ -1156,7 +1163,7 @@ fn start_run_claimed(
         db.clone(),
         executor,
         workspace_root,
-        run_id,
+        origin,
         control,
         gate,
         preset,
@@ -1189,7 +1196,7 @@ fn spawn_run(
     db: Database,
     executor: Arc<dyn ProviderExecutor + Send + Sync>,
     workspace_root: PathBuf,
-    run_id: i64,
+    origin: RunIncarnation,
     control: RunControl,
     gate: ApprovalGate,
     preset: RunPreset,
@@ -1201,6 +1208,7 @@ fn spawn_run(
     current_attachments: Vec<crate::application::execution::AiAttachment>,
     prompt_context: Option<String>,
 ) -> Result<(), AgentRunError> {
+    let run_id = origin.run_id();
     let (tx, rx): (Sender<AgentRunEvent>, Receiver<AgentRunEvent>) = mpsc::channel();
     // Terminal-frame channel: the run thread sends the `RunFinished` payload
     // here (never directly to the host) so the forwarder emits it only AFTER
@@ -1308,6 +1316,7 @@ fn spawn_run(
                 let subagent_manager = super::subagents::SubagentManager::new(
                     super::subagents::SubagentManagerConfig {
                         parent_run_id: run_id,
+                        snapshot_origin: Some(origin),
                         db: Some(db.clone()),
                         executor: Arc::clone(&executor),
                         workspace_root: workspace_root.clone(),
@@ -1553,7 +1562,7 @@ pub(crate) fn clarify_run(
 /// List the runs of one conversation, newest first (`started_at` DESC).
 ///
 /// Unpaged. The rehydration command uses
-/// [`list_runs_for_conversation_paged`] (AC-102/ADD-08) so a long history
+/// [`list_runs_for_conversation_summary`] (AC-102/ADD-08) so a long history
 /// cannot fan the read out unbounded.
 ///
 /// # Errors
@@ -1574,6 +1583,7 @@ pub(crate) fn list_runs_for_conversation(
 /// # Errors
 ///
 /// Propagates [`crate::infrastructure::database::DatabaseError`].
+#[cfg(test)]
 pub(crate) fn list_runs_for_conversation_paged(
     db: &Database,
     conversation_id: i64,
@@ -1595,7 +1605,11 @@ pub(crate) fn list_runs_for_conversation_summary(
     limit: Option<i64>,
     before_run_id: Option<i64>,
 ) -> Result<Vec<AgentRunSummary>, crate::infrastructure::database::DatabaseError> {
-    let runs = list_runs_for_conversation_paged(db, conversation_id, limit, before_run_id)?;
+    let runs = AgentRunRepository::new(db).list_runs_with_subagent_snapshots(
+        conversation_id,
+        limit,
+        before_run_id,
+    )?;
     if runs.is_empty() {
         return Ok(Vec::new());
     }
@@ -1611,7 +1625,7 @@ pub(crate) fn list_runs_for_conversation_summary(
 
     Ok(runs
         .into_iter()
-        .map(|run| {
+        .map(|(run, subagent_snapshots)| {
             let plan = plans_by_run.get(&run.id);
             let continued_from_run_id = continuations_by_run.get(&run.id).copied();
             AgentRunSummary {
@@ -1621,6 +1635,7 @@ pub(crate) fn list_runs_for_conversation_summary(
                 plan_decision_reply: plan.and_then(|p| p.decision_reply.clone()),
                 plan_implemented_run_id: plan.and_then(|p| p.implemented_run_id),
                 continued_from_run_id,
+                subagent_snapshots,
                 run,
             }
         })
@@ -1641,6 +1656,8 @@ pub(crate) struct DurableRunEvent {
     pub payload: Option<String>,
     pub step: Option<AgentStepListItem>,
     pub terminal: Option<RunFinished>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_snapshots: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1676,6 +1693,7 @@ pub(crate) fn list_conversation_run_events(
                 schema_version: event.schema_version,
                 created_at: event.created_at,
                 payload: event.payload,
+                subagent_snapshots: event.subagent_snapshots,
                 step: event.step.as_ref().map(AgentStepListItem::from_row),
                 terminal: event.terminal.map(|run| {
                     let final_content = run

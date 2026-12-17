@@ -18,6 +18,7 @@ pub(crate) mod web;
 
 pub(crate) use command::CommandStreamUpdate;
 pub(crate) use executor::ToolError;
+pub(in crate::application::agent) use executor::{ResolvedMutationPath, ToolPresentation};
 pub(crate) use path_safety::is_within_workspace;
 pub(crate) use web::{LiveWebToolRuntime, WebToolRuntime};
 

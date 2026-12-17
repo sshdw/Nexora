@@ -219,6 +219,130 @@ beforeEach(() => {
 });
 
 describe("useAgentRun", () => {
+  const savedChild = {
+    subagent_id: "sub-1", title: "Review", status: "completed", model: "m",
+    effort: null, access: "read_only", worktree_isolated: false, steps_taken: 1, max_turns: 4,
+    started_at: 1000, finished_at: 1010, turn_generation: 1,
+    result_summary: "**Completed earlier**", result_summary_generation: 1,
+    error: null, patch_applied: false, patch_conflict: false,
+    steps: [{ seq: 1, kind: "model_turn", tool_name: null, target: null, status: "succeeded", observation: "Safe preview" }],
+  };
+
+  it("rehydrates scoped display history, refreshing a same-second cancelled follow-up", async () => {
+    const rows = [runRow({ status: "completed", subagent_snapshots: JSON.stringify([savedChild]) })];
+    routeInvoke({ 1: rows, 2: [runRow({ id: 8, conversation_id: 2, status: "completed", subagent_snapshots: "{malformed" })] }, {});
+    const { result, rerender } = renderHook(({ id }) => useAgentRun(id), { initialProps: { id: 1 } });
+    await waitFor(() => expect(result.current.runs[0]?.subagents).toEqual([savedChild]));
+    const stopped = { ...savedChild, status: "cancelled", turn_generation: 2, error_code: "cancelled" };
+    rows[0] = { ...rows[0], subagent_snapshots: JSON.stringify([stopped]) };
+    await act(async () => { await result.current.reload(); });
+    expect(result.current.runs[0]?.subagents).toEqual([stopped]);
+    rerender({ id: 2 });
+    await waitFor(() => expect(result.current.runs[0]?.run_id).toBe(8));
+    expect(result.current.runs[0]?.subagents).toBeUndefined();
+    rerender({ id: 1 });
+    await waitFor(() => expect(result.current.runs[0]?.subagents).toEqual([stopped]));
+  });
+
+  it("keeps resumed children over stale storage and repairs a missed finish after live Finished overtakes Durable", async () => {
+    const live = { ...savedChild, turn_generation: 2, status: "running", finished_at: null };
+    const newerChild = { ...live, subagent_id: "sub-2", turn_generation: 3 };
+    const stopped = { ...savedChild, turn_generation: 2, status: "cancelled", error_code: "cancelled" };
+    const omitted = { ...live, subagent_id: "sub-3" };
+    const stale = { ...stopped, subagent_id: "sub-2" };
+    const read = deferred<DurableRunEventPage>();
+    const requested = vi.fn();
+    let hold = false;
+    historyRouter(async (after) => {
+      if (!hold || after > 0) return eventPage([], { next_cursor: after });
+      requested();
+      return read.promise;
+    }, [runRow({ subagent_snapshots: JSON.stringify([savedChild]) })]);
+    const { result } = renderHook(() => useAgentRun(1));
+    await waitFor(() => expect(result.current.runs[0]?.subagents).toEqual([savedChild]));
+    act(() => {
+      for (const subagent of [live, newerChild, omitted]) emitAgentEvent({
+        type: "governance", run_id: 7, conversation_id: 1, event: { type: "subagent_updated", subagent },
+      });
+    });
+    await act(async () => { await result.current.reload(); });
+    expect(result.current.runs[0]?.subagents).toEqual([live, newerChild, omitted]);
+    hold = true;
+    act(() => emitAgentEvent({ type: "durable", run_id: 7, conversation_id: 1, event_id: 1 }));
+    await waitFor(() => expect(requested).toHaveBeenCalledTimes(1));
+    act(() => emitAgentEvent({ type: "finished", run_id: 7, event: {
+      conversation_id: 1, status: "completed", final_content: "New parent view", error: null,
+    } }));
+    await act(async () => read.resolve(eventPage([durable(1, {
+      kind: "run_finished", step_id: null, step: null,
+      terminal: { conversation_id: 1, status: "error", final_content: null, error: "Older parent view" },
+      subagent_snapshots: JSON.stringify([stopped, stale]),
+    })])));
+    await waitFor(() => expect(result.current.runs[0]?.subagents).toEqual([
+      stopped,
+      { ...newerChild, status: "finished_unknown" },
+      { ...omitted, status: "finished_unknown" },
+    ]));
+    expect(result.current.runs[0]).toMatchObject({ status: "completed", final_content: "New parent view", error: null });
+  });
+
+  it.each(["live Finished", "finalized database row"])(
+    "does not resurrect late Running children after a %s",
+    async (source) => {
+      const rows = [runRow({ status: "budget_exhausted" })];
+      routeInvoke({ 1: rows }, { 7: [] });
+      const { result } = renderHook(() => useAgentRun(1));
+      await waitFor(() => expect(result.current.runs[0]?.status).toBe("budget_exhausted"));
+      const send = (subagent: typeof savedChild | (Omit<typeof savedChild, "finished_at"> & { finished_at: null })) =>
+        act(() => emitAgentEvent({ type: "governance", run_id: 7, conversation_id: 1,
+          event: { type: "subagent_updated", subagent } }));
+      const active = { ...savedChild, status: "running", finished_at: null };
+      send(active);
+      expect(result.current.runs[0]?.subagents?.[0]).toMatchObject({ status: "running", turn_generation: 1 });
+
+      if (source === "live Finished") {
+        act(() => emitAgentEvent({ type: "finished", run_id: 7, event: {
+          conversation_id: 1, status: "budget_exhausted", final_content: null, error: null,
+        } }));
+      } else {
+        rows[0] = { ...rows[0], finished_at: 1030 };
+        await act(async () => { await result.current.reload(); });
+      }
+
+      send({ ...active, subagent_id: "sub-2" });
+      send({ ...active, turn_generation: 3 });
+      send({ ...savedChild, turn_generation: 2 });
+      expect(result.current.runs[0]?.subagents).toMatchObject([
+        { subagent_id: "sub-1", status: "finished_unknown", turn_generation: 3 },
+        { subagent_id: "sub-2", status: "finished_unknown", turn_generation: 1 },
+      ]);
+
+      const same = { ...savedChild, turn_generation: 3 };
+      const newer = { ...savedChild, subagent_id: "sub-2", turn_generation: 2 };
+      send(same);
+      send(newer);
+      expect(result.current.runs[0]?.subagents).toEqual([same, newer]);
+    },
+  );
+
+  it("does not carry an omitted durable error code into a resumed or successful live turn", async () => {
+    const failed = { ...savedChild, status: "failed", error_code: "failed" };
+    routeInvoke({ 1: [runRow({ subagent_snapshots: JSON.stringify([failed]) })] }, {});
+    const { result } = renderHook(() => useAgentRun(1));
+    await waitFor(() => expect(result.current.runs[0]?.subagents).toEqual([failed]));
+    const running = { ...savedChild, turn_generation: 2, status: "running",
+      result_summary: null, result_summary_generation: undefined, finished_at: null };
+    act(() => emitAgentEvent({ type: "governance", run_id: 7, conversation_id: 1,
+      event: { type: "subagent_updated", subagent: running } }));
+    await act(async () => { await result.current.reload(); });
+    expect(result.current.runs[0]?.subagents?.[0]).toMatchObject({ status: "running", turn_generation: 2 });
+    expect(result.current.runs[0]?.subagents?.[0]).not.toHaveProperty("error_code");
+    const finished = { ...savedChild, turn_generation: 2, result_summary_generation: 2 };
+    act(() => emitAgentEvent({ type: "governance", run_id: 7, conversation_id: 1,
+      event: { type: "subagent_updated", subagent: finished } }));
+    expect(result.current.runs[0]?.subagents).toEqual([finished]);
+  });
+
   it("restores only server-owned pending metadata after reload without executing history", async () => {
     routeInvoke({ 1: [runRow()] }, {});
     const pending = {

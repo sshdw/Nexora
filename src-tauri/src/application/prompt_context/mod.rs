@@ -14,6 +14,11 @@ use crate::infrastructure::repository::conversations::ConversationRepository;
 pub(crate) use skills::{SkillAction, SkillRef, SkillSummary, SkillView};
 pub(crate) use workspace::{ContextRef, ContextSelector, ContextView};
 
+/// Literal label for an already-verified workspace-relative path.
+pub(in crate::application) fn workspace_file_label(path: &Path) -> Option<String> {
+    io::path_label(path)
+}
+
 const MAX_PATH_BYTES: usize = 1024;
 const MAX_DRAFT_BYTES: usize = 128 * 1024;
 const MAX_PROMPT_BYTES: usize = 64 * 1024;

@@ -57,6 +57,7 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
     pendingTurn: null as Promise<void> | null,
     pendingRevert: null as Promise<void> | null,
     undoFixture: false,
+    splitSubagentsFixture: false,
     extraConversations: [] as Array<{
       id: number;
       title: string;
@@ -86,7 +87,8 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
               status: id === 3 ? "archived" : "active",
               created_at: 1_700_000_000,
               updated_at: 1_700_000_050,
-              workspace_root: null,
+              workspace_root:
+                state.splitSubagentsFixture && id === 2 ? "D:/fixture/rebound" : null,
             })),
             {
               id: 1,
@@ -168,8 +170,70 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
           return true;
         case "conversation_history":
           return [];
-        case "list_conversation_runs":
         case "list_agent_runs":
+          if (!state.splitSubagentsFixture) return [];
+          return [
+            {
+              id: 100 + Number(args?.conversationId),
+              conversation_id: args?.conversationId,
+              // An extra root from fixture data is not trusted run provenance.
+              workspace_root: "D:/fixture/original",
+              model: "gpt-5.2",
+              mode: "semi_autonomous",
+              status: "running",
+              interrupted: false,
+              started_at: 1_700_000_000,
+              finished_at: null,
+              total_steps: 0,
+              final_content: null,
+              error: null,
+              spent_micro_usd: null,
+              limit_micro_usd: null,
+            },
+          ];
+        case "inspect_run_live":
+          if (!state.splitSubagentsFixture) return null;
+          return {
+            run_id: 100 + Number(args?.conversationId),
+            status: "running",
+            parked_reason: "none",
+            pending_approval: null,
+            pending_question: null,
+            started_at: 1_700_000_000,
+            finished_at: null,
+            current_step_seq: null,
+            current_step_tool: null,
+            subagents: [
+              {
+                subagent_id: "sub-1",
+                title: args?.conversationId === 1 ? "Review sample" : "Check example",
+                status: "running",
+                model: "gpt-5.2",
+                effort: null,
+                access: "workspace_write",
+                worktree_isolated: false,
+                steps_taken: 0,
+                max_turns: 8,
+                started_at: 1_700_000_001,
+                finished_at: null,
+                result_summary: null,
+                error: null,
+                patch_applied: false,
+                patch_conflict: false,
+                steps: [{
+                  seq: 1,
+                  kind: "tool_call",
+                  tool_name: "write_file",
+                  target: "docs/notes#L42",
+                  status: "succeeded",
+                  observation: null,
+                }],
+              },
+            ],
+          };
+        case "list_agent_steps":
+          return [];
+        case "list_conversation_runs":
         case "get_durable_run_events":
         case "list_workspace_recent":
         case "list_attachments":
@@ -290,6 +354,7 @@ beforeEach(() => {
   state.pendingRevert = null;
   state.promptSkills = [];
   state.undoFixture = false;
+  state.splitSubagentsFixture = false;
   state.extraConversations = [];
   state.nextConversationId = 100;
   state.onSaveClipboardImage = null;
@@ -927,6 +992,63 @@ describe("App — Stage5 PR5A shell integration", () => {
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
       "Primary draft"
     );
+  });
+
+  it("routes only the primary split subagent to the Inspector and keeps secondary controls inline", async () => {
+    state.splitSubagentsFixture = true;
+    render(<App />);
+    await screen.findByRole(
+      "button",
+      { name: "Inspect subagent Review sample" },
+      { timeout: 5000 }
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Inactive session/ })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Split" }));
+
+    const secondary = within(
+      screen.getByRole("region", { name: "Split: Test conversation" })
+    );
+    const toggle = await secondary.findByRole("button", { name: /^Review sample/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("tab", { name: "Subagents" })).not.toBeInTheDocument();
+    fireEvent.click(
+      secondary.getByRole("button", { name: "Stop subagent Review sample" })
+    );
+    expect(mockInvoke).toHaveBeenCalledWith("kill_subagent", {
+      runId: 101,
+      subagentId: "sub-1",
+    });
+
+    const primary = within(screen.getByRole("region", { name: "Inactive session" }));
+    fireEvent.click(
+      await primary.findByRole("button", { name: "Inspect subagent Check example" })
+    );
+    const inspector = within(await screen.findByRole("tabpanel", { name: "Subagents" }));
+    expect(inspector.getByRole("heading", { name: "Check example" })).toBeInTheDocument();
+    expect(inspector.queryByRole("button", { name: /Review sample/ })).not.toBeInTheDocument();
+    fireEvent.click(inspector.getByRole("button", { name: "Stop" }));
+    expect(mockInvoke).toHaveBeenCalledWith("kill_subagent", {
+      runId: 102,
+      subagentId: "sub-1",
+    });
+
+    const changedFiles = within(
+      inspector.getByRole("heading", { name: "Changed files (1)" }).closest("section")!
+    );
+    expect(changedFiles.queryByRole("button")).not.toBeInTheDocument();
+    expect(changedFiles.queryByRole("link")).not.toBeInTheDocument();
+    mockInvoke.mockClear();
+    fireEvent.click(changedFiles.getByText("docs/notes#L42"));
+    expect(screen.getByRole("tabpanel", { name: "Subagents" })).toBeInTheDocument();
+    expect(screen.queryByRole("tabpanel", { name: "Files" })).not.toBeInTheDocument();
+    expect(
+      mockInvoke.mock.calls.some(([command]) => command === "preview_prompt_context")
+    ).toBe(false);
   });
 
   it("toggles unified left sidebar with Ctrl+B and persists nexora.sidebarExpanded at >= 1180px", async () => {

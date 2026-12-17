@@ -167,6 +167,7 @@ fn make_manager(
     let (tx, rx) = mpsc::channel();
     let mgr = SubagentManager::new(SubagentManagerConfig {
         parent_run_id: 42,
+        snapshot_origin: None,
         db: None,
         executor,
         workspace_root: ws.to_path_buf(),
@@ -185,6 +186,298 @@ fn make_manager(
         max_concurrency,
     });
     (mgr, rx)
+}
+
+fn persisted_manager(
+    ws: &Path,
+    executor: Arc<dyn ProviderExecutor + Send + Sync>,
+) -> (
+    Database,
+    Arc<SubagentManager>,
+    mpsc::Receiver<AgentRunEvent>,
+) {
+    use crate::infrastructure::repository::agent_runs::AgentRunRepository;
+
+    let db = in_memory_database();
+    db.lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO conversations(id,title) VALUES(7,'Fixture'),(8,'Other fixture');",
+        )
+        .unwrap();
+    let origin = AgentRunRepository::new(&db)
+        .create_owned_run_with(7, "m", "supervised", |_, _| Ok(()))
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let manager = SubagentManager::new(SubagentManagerConfig {
+        parent_run_id: origin.run_id(),
+        snapshot_origin: Some(origin),
+        db: Some(db.clone()),
+        executor,
+        workspace_root: ws.to_path_buf(),
+        provider: "openai".into(),
+        model: "gpt-5.4".into(),
+        effort: None,
+        credential: "opaque-fixture-token-for-redaction".into(),
+        parent_control: RunControl::new(),
+        parent_gate: ApprovalGate::new(AutonomyMode::Supervised),
+        parent_preset: RunPreset::Coding,
+        parent_is_plan: false,
+        permission_store: None,
+        project_instructions: None,
+        run_flags: RunFlags::default(),
+        event_sender: Some(tx),
+        max_concurrency: 3,
+    });
+    (db, manager, rx)
+}
+
+#[test]
+fn history_keeps_last_completed_summary_when_follow_up_is_stopped() {
+    let ws = temp_dir("durable-follow-up");
+    fs::write(ws.join("demo.txt"), "tool-only output").unwrap();
+    let turns = AtomicUsize::new(0);
+    let (entered, waiting) = mpsc::channel();
+    let (exec, _) = FnExecutor::new(
+        move |_, cancel| match turns.fetch_add(1, Ordering::Relaxed) {
+            0 => Ok(tool_reply(vec![make_call(
+                "read",
+                "read_file",
+                &serde_json::json!({"path":"demo.txt"}),
+            )])),
+            1 => Ok(text_reply(&format!(
+                "**Completed result** {}opaque-fixture-token-for-redaction",
+                "x".repeat(super::super::persistence::MAX_STEP_PREVIEW_CHARS - 25)
+            ))),
+            _ => {
+                let _ = entered.send(());
+                while !cancel.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(ExecutorError::Cancelled)
+            }
+        },
+    );
+    let (db, manager, rx) = persisted_manager(&ws, exec);
+    let args = serde_json::json!({
+        "title": format!("{}opaque-fixture-token-for-redaction", "x".repeat(74)),
+        "task": "Do not copy this task into the history",
+        "wait": true,
+    });
+    manager
+        .dispatch_tool("spawn_subagent", &args.to_string())
+        .unwrap();
+    manager
+        .dispatch_tool(
+            "send_subagent_message",
+            r#"{"subagent_id":"sub-1","message":"Follow up","wait":false}"#,
+        )
+        .unwrap();
+    waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let writer = db.lock().unwrap();
+    let (ack, stop_reply) = mpsc::channel();
+    let manager_for_stop = Arc::clone(&manager);
+    let thread = std::thread::spawn(move || {
+        let _ = ack.send(manager_for_stop.kill_subagent("sub-1"));
+    });
+    let acknowledged = stop_reply.recv_timeout(Duration::from_secs(2));
+    drop(writer);
+    thread.join().unwrap();
+    assert!(
+        acknowledged.unwrap(),
+        "Stop must not wait for the database writer"
+    );
+    manager.shutdown_and_join();
+
+    let frames: Vec<_> = rx
+        .try_iter()
+        .filter_map(|ev| match ev {
+            AgentRunEvent::SubagentUpdated { subagent } => {
+                Some((subagent.turn_generation, subagent.status))
+            }
+            _ => None,
+        })
+        .collect();
+    let completed = frames
+        .iter()
+        .position(|(turn, status)| *turn == 1 && status == "completed")
+        .unwrap();
+    let resumed = frames
+        .iter()
+        .position(|(turn, status)| *turn == 2 && status == "running")
+        .unwrap();
+    assert!(completed < resumed);
+
+    assert_cancelled_model_list(&manager);
+    assert_cancelled_follow_up_history(&db);
+    fs::remove_dir_all(&ws).unwrap();
+}
+
+fn assert_cancelled_model_list(manager: &Arc<SubagentManager>) {
+    let tool_list: serde_json::Value =
+        serde_json::from_str(&manager.dispatch_tool("list_subagents", "{}").unwrap()).unwrap();
+    let tool_child = tool_list["subagents"][0].as_object().unwrap();
+    let expected = [
+        "access",
+        "effort",
+        "error",
+        "finished_at",
+        "max_turns",
+        "model",
+        "patch_applied",
+        "patch_conflict",
+        "result_summary",
+        "started_at",
+        "status",
+        "steps_taken",
+        "subagent_id",
+        "title",
+        "worktree_isolated",
+    ];
+    let mut keys: Vec<_> = tool_child.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, expected);
+    assert_eq!(tool_child["status"], "cancelled");
+    assert!(
+        tool_child["result_summary"].is_null(),
+        "the model tool must not receive an older Inspector result"
+    );
+}
+
+fn assert_cancelled_follow_up_history(db: &Database) {
+    let list = |conversation| {
+        crate::application::agent::service::list_runs_for_conversation_summary(
+            db,
+            conversation,
+            Some(20),
+            None,
+        )
+        .unwrap()
+    };
+    let serialized = serde_json::to_value(list(7)).unwrap();
+    let json = serialized[0]["subagent_snapshots"].as_str().unwrap();
+    assert!(!json.contains("opaque"));
+    assert!(!json.contains("Do not copy this task"));
+    assert!(!json.contains("tool-only output"));
+    let parsed: serde_json::Value = serde_json::from_str(json).unwrap();
+    let child = &parsed[0];
+    assert_eq!(child["status"], "cancelled");
+    assert_eq!(child["error_code"], "cancelled");
+    assert!(child["error"].is_null());
+    assert_eq!(child["turn_generation"], 2);
+    assert_eq!(child["result_summary_generation"], 1);
+    assert!(child["result_summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("**Completed result**"));
+    let steps = child["steps"].as_array().unwrap();
+    assert!(steps
+        .iter()
+        .any(|step| step["tool_name"] == "read_file" && step["observation"].is_null()));
+    assert!(steps.iter().any(|step| step["kind"] == "model_turn"
+        && step["observation"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("**Completed result**"))));
+    assert!(list(8).is_empty());
+}
+
+#[test]
+fn application_shutdown_does_not_wait_for_the_display_writer() {
+    let ws = temp_dir("durable-shutdown");
+    let (exec, _) = FnExecutor::new(|_, cancel| {
+        while !cancel.is_cancelled() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(ExecutorError::Cancelled)
+    });
+    let (db, manager, _) = persisted_manager(&ws, exec);
+    manager
+        .dispatch_tool("spawn_subagent", r#"{"task":"Wait","wait":false}"#)
+        .unwrap();
+    let lock = db.lock().unwrap();
+    let (ack, done) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        manager.config.parent_control.shutdown();
+        manager.cancel_all(true);
+        manager.shutdown_and_join();
+        let _ = ack.send(());
+    });
+    let ready = done.recv_timeout(Duration::from_secs(2));
+    drop(lock);
+    thread.join().unwrap();
+    assert!(
+        ready.is_ok(),
+        "shutdown must not join a blocked display database writer"
+    );
+    fs::remove_dir_all(&ws).unwrap();
+}
+
+#[test]
+fn snapshot_byte_cap_evicts_oldest_safe_previews_before_step_names() {
+    let captured_at = Instant::now();
+    let snapshot = |id: &str, offset| SubagentSnapshot {
+        subagent_id: id.into(),
+        ordinal: usize::try_from(offset).unwrap(),
+        title: "Review".into(),
+        status: "completed".into(),
+        model: "m".into(),
+        effort: None,
+        access: "read_only".into(),
+        worktree_isolated: false,
+        steps_taken: 20,
+        max_turns: 30,
+        started_at: 10,
+        finished_at: Some(15),
+        turn_generation: 1,
+        result_summary: Some("**Result**".into()),
+        result_summary_generation: Some(1),
+        error: None,
+        error_code: None,
+        patch_applied: false,
+        patch_conflict: false,
+        steps: (0..20)
+            .map(|seq| SubagentStepRecord {
+                seq,
+                kind: "model_turn".into(),
+                tool_name: None,
+                target: None,
+                status: Some("ok".into()),
+                observation: Some("é".repeat(1000)),
+                captured_at: captured_at
+                    + Duration::from_secs(offset + u64::try_from(seq).unwrap()),
+            })
+            .collect(),
+    };
+    let json = history::encode(&mut vec![snapshot("newer", 20), snapshot("older", 0)]).unwrap();
+    assert!(json.len() <= history::SNAPSHOT_BYTES);
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(parsed[0]["steps"][0]["observation"].is_string());
+    assert!(parsed[1]["steps"][0]["observation"].is_null());
+    assert!(parsed[1]["steps"][19]["observation"].is_string());
+    assert_eq!(parsed[1]["steps"].as_array().unwrap().len(), 20);
+    assert_eq!(parsed[1]["result_summary"], "**Result**");
+}
+
+#[test]
+fn per_child_history_discards_old_previews_before_terminal_projection() {
+    let mut history = history::Steps::default();
+    for seq in 0..75 {
+        history.push(SubagentStepRecord {
+            seq,
+            kind: "model_turn".into(),
+            tool_name: None,
+            target: None,
+            status: None,
+            observation: Some("é".repeat(1000)),
+            captured_at: Instant::now(),
+        });
+    }
+    let retained = history.copy_records();
+    assert_eq!(retained.len(), 75, "the structural records fit");
+    assert!(retained[0].observation.is_none());
+    assert!(retained[74].observation.is_some());
+    assert!(serde_json::to_vec(&retained).unwrap().len() <= history::SNAPSHOT_BYTES);
 }
 
 #[test]
@@ -428,6 +721,7 @@ fn lifetime_child_access_ceiling_enforces_parent_downgrade_and_plan_mode() {
     let (exec_plan, _) = FnExecutor::new(|_req, _cancel| Ok(text_reply("plan child done")));
     let plan_mgr = SubagentManager::new(SubagentManagerConfig {
         parent_run_id: 43,
+        snapshot_origin: None,
         db: Some(db),
         executor: exec_plan,
         workspace_root: ws.clone(),
@@ -931,6 +1225,7 @@ fn coding_scoped_deny_rule_still_blocks_read_only_and_workspace_write_subagents(
     });
     let ro_mgr = SubagentManager::new(SubagentManagerConfig {
         parent_run_id: 50,
+        snapshot_origin: None,
         db: None,
         executor: ro_exec,
         workspace_root: ws.clone(),
@@ -1005,6 +1300,7 @@ fn coding_scoped_deny_rule_still_blocks_read_only_and_workspace_write_subagents(
     });
     let ww_mgr = SubagentManager::new(SubagentManagerConfig {
         parent_run_id: 51,
+        snapshot_origin: None,
         db: None,
         executor: ww_exec,
         workspace_root: ws.clone(),

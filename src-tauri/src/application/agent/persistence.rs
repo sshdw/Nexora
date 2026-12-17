@@ -272,18 +272,6 @@ impl<'a> RunRecorder<'a> {
         self
     }
 
-    /// Create the `agent_runs` row for a run about to start (Task 5.1).
-    ///
-    /// The IPC layer calls this synchronously *before* spawning the run
-    /// thread, so it can register the run and return its id immediately; the
-    /// spawned thread's recorder then adopts the row via
-    /// [`Self::with_run_id`]. Best-effort: returns `None` when the insert
-    /// fails.
-    #[must_use]
-    pub(crate) fn create_run_row(&self, model: &str, mode: &str) -> Option<i64> {
-        self.insert_run(model, mode)
-    }
-
     /// Insert the `agent_runs` row for one run (DATABASE.md §7.8).
     ///
     /// Best-effort: returns `None` (instead of panicking or failing the run)

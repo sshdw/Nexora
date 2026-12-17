@@ -238,6 +238,7 @@ const NON_COLOUR_VARS = new Set([
   "--layout-prose-max",
   "--observation-max-height",
   "--inspector-width-default",
+  "--subagents-rail-width",
   "--settings-modal-width",
   "--settings-modal-height",
   "--settings-nav-width",

@@ -17,8 +17,9 @@
 //! Per DATABASE.md §7.8–§7.9:
 //!
 //! - A run's terminal fields (`status`, `finished_at`, `total_steps`,
-//!   `final_content`, `error`) are the only mutable fields, set at run
+//!   `final_content`, `error`) are set at run
 //!   termination by [`AgentRunRepository::finalize_run`].
+//! - Inspector display snapshots are independent of execution state.
 //! - `agent_steps` is append-only and immutable after insertion; the
 //!   repository exposes no update method for it.
 //! - Deletion cascades are schema-enforced: deleting a run removes its steps,
@@ -67,6 +68,22 @@ pub struct AgentRun {
     pub spent_micro_usd: Option<u64>,
     /// Per-run spend limit, micro-USD (Task 4.3). `None` when no limit.
     pub limit_micro_usd: Option<u64>,
+}
+
+/// One incarnation of a conversation-owned run. The journal start identity
+/// is never reused, even if the run and conversation IDs are recycled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunIncarnation {
+    run_id: i64,
+    start_event_id: i64,
+}
+
+impl RunIncarnation {
+    /// The ordinary run identifier.
+    #[must_use]
+    pub const fn run_id(self) -> i64 {
+        self.run_id
+    }
 }
 
 /// Conversation-owned source of a derived run, read with its inherited policy.
@@ -196,6 +213,9 @@ pub struct DurableRunEvent {
     /// Only terminal records carry a terminal projection; starts never pretend
     /// the run's current state was its initial state.
     pub terminal: Option<AgentRun>,
+    /// Inspector-only display state read alongside the verified terminal row.
+    #[serde(skip)]
+    pub subagent_snapshots: Option<String>,
 }
 
 /// Persisted structured context compaction checkpoint (`conversation_compactions`, v20 / M16).
@@ -342,6 +362,7 @@ impl AgentRunRepository<'_> {
                             payload: row.get(7)?,
                             step: None,
                             terminal: None,
+                            subagent_snapshots: None,
                         })
                     },
                 )?
@@ -360,10 +381,13 @@ impl AgentRunRepository<'_> {
                     [id], row_to_agent_step)?);
             } else if matches!(event.kind.as_str(), "run_finished" | "run_interrupted") {
                 if let Some(run_id) = event.run_id {
-                    event.terminal = Some(tx.query_row(
+                    let (run, snapshots) = tx.query_row(
                         "SELECT id,conversation_id,model,mode,status,started_at,finished_at,total_steps,
-                         final_content,error,spent_micro_usd,limit_micro_usd,interrupted FROM agent_runs WHERE id=?1",
-                        [run_id], row_to_agent_run)?);
+                         final_content,error,spent_micro_usd,limit_micro_usd,interrupted,subagent_snapshots
+                         FROM agent_runs WHERE id=?1",
+                        [run_id], row_to_run_with_snapshots)?;
+                    event.terminal = Some(run);
+                    event.subagent_snapshots = snapshots;
                 }
             }
         }
@@ -591,6 +615,29 @@ impl AgentRunRepository<'_> {
             let run_id = Self::insert_run(tx, conversation_id, model, mode)?;
             persist(tx, run_id)?;
             Ok(run_id)
+        })
+    }
+
+    /// Create a conversation-owned run and capture its immutable start
+    /// identity in the same transaction as caller-owned state.
+    ///
+    /// # Errors
+    /// Returns an error and rolls back if any part of the transaction fails.
+    pub fn create_owned_run_with(
+        &self,
+        conversation_id: i64,
+        model: &str,
+        mode: &str,
+        persist: impl FnOnce(&rusqlite::Transaction<'_>, i64) -> Result<()>,
+    ) -> Result<RunIncarnation> {
+        self.transaction(|tx| {
+            let run_id = Self::insert_run(tx, Some(conversation_id), model, mode)?;
+            let start_event_id = tx.query_row(
+                "SELECT event_id FROM durable_run_events WHERE run_id = ?1 AND kind = 'run_started'",
+                [run_id], |r| r.get(0),
+            )?;
+            persist(tx, run_id)?;
+            Ok(RunIncarnation { run_id, start_event_id })
         })
     }
 
@@ -914,6 +961,34 @@ impl AgentRunRepository<'_> {
         limit: Option<i64>,
         before_run_id: Option<i64>,
     ) -> Result<Vec<AgentRun>> {
+        self.list_conversation_projection(conversation_id, limit, before_run_id, row_to_agent_run)
+    }
+
+    /// Conversation-scoped run history with its display-only subagent snapshots.
+    ///
+    /// # Errors
+    /// Returns a database error if listing fails.
+    pub fn list_runs_with_subagent_snapshots(
+        &self,
+        conversation_id: i64,
+        limit: Option<i64>,
+        before_run_id: Option<i64>,
+    ) -> Result<Vec<(AgentRun, Option<String>)>> {
+        self.list_conversation_projection(
+            conversation_id,
+            limit,
+            before_run_id,
+            row_to_run_with_snapshots,
+        )
+    }
+
+    fn list_conversation_projection<T>(
+        &self,
+        conversation_id: i64,
+        limit: Option<i64>,
+        before_run_id: Option<i64>,
+        project: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>> {
         // SQLite semantics: a negative LIMIT means "no limit", so `None`
         // degrades to the historical unbounded query; the cursor degenerates
         // to "every id" via i64::MAX, keeping one static SQL string.
@@ -922,15 +997,34 @@ impl AgentRunRepository<'_> {
         let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, conversation_id, model, mode, status, started_at, finished_at, \
-             total_steps, final_content, error, spent_micro_usd, limit_micro_usd, interrupted FROM agent_runs \
+             total_steps, final_content, error, spent_micro_usd, limit_micro_usd, interrupted, subagent_snapshots FROM agent_runs \
              WHERE conversation_id = ?1 AND id < ?2 ORDER BY started_at DESC, id DESC LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![conversation_id, cursor, limit], row_to_agent_run)?;
+        let rows = stmt.query_map(params![conversation_id, cursor, limit], project)?;
         let mut runs = Vec::new();
         for row in rows {
             runs.push(row?);
         }
         Ok(runs)
+    }
+
+    /// Replace bounded Inspector JSON for this exact run; a deleted run's
+    /// replacement is never updated. Does not write a lifecycle event.
+    ///
+    /// # Errors
+    /// Returns a database error on write failure or if the byte cap is exceeded.
+    pub fn store_subagent_snapshots(
+        &self,
+        origin: RunIncarnation,
+        snapshots: &str,
+    ) -> Result<bool> {
+        let changed = self.conn()?.execute(
+            "UPDATE agent_runs SET subagent_snapshots=?3 WHERE id=?1 AND EXISTS (
+              SELECT 1 FROM durable_run_events AS start WHERE start.event_id=?2 AND start.run_id=agent_runs.id
+              AND start.conversation_id=agent_runs.conversation_id AND start.kind='run_started')",
+            params![origin.run_id, origin.start_event_id, snapshots],
+        )?;
+        Ok(changed == 1)
     }
 
     /// Delete a run by `id` (DATABASE.md §7.8).
@@ -1185,6 +1279,12 @@ fn row_to_agent_run(row: &rusqlite::Row<'_>) -> std::result::Result<AgentRun, Sq
         limit_micro_usd: limit_i64.map(|v| u64::try_from(v).unwrap_or(0)),
     })
 }
+fn row_to_run_with_snapshots(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(AgentRun, Option<String>)> {
+    Ok((row_to_agent_run(row)?, row.get(13)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1192,6 +1292,44 @@ mod tests {
 
     fn repo(db: &Database) -> AgentRunRepository<'_> {
         AgentRunRepository::new(db)
+    }
+
+    #[test]
+    fn subagent_snapshot_write_stays_bound_to_original_run() {
+        let db = in_memory_database();
+        let repo = repo(&db);
+        let create = || {
+            db.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO conversations(id,title) VALUES(7,'Fixture')",
+                    [],
+                )
+                .unwrap();
+            repo.create_owned_run_with(7, "m", "supervised", |_, _| Ok(()))
+                .unwrap()
+        };
+        let original = create();
+        assert!(repo.store_subagent_snapshots(original, "[1]").unwrap());
+        db.lock()
+            .unwrap()
+            .execute("DELETE FROM conversations WHERE id=7", [])
+            .unwrap();
+        let current = create();
+        assert_eq!(original.run_id(), current.run_id());
+        assert_ne!(original, current);
+        assert!(!repo.store_subagent_snapshots(original, "[2]").unwrap());
+        assert!(repo
+            .list_runs_with_subagent_snapshots(7, None, None)
+            .unwrap()[0]
+            .1
+            .is_none());
+        assert!(repo.store_subagent_snapshots(current, "[3]").unwrap());
+        repo.finalize_run(current.run_id(), "completed", Some("ok"), None, None, None)
+            .unwrap();
+        let events = repo.list_conversation_run_events(7, 0, 10).unwrap().events;
+        assert!(events[0].subagent_snapshots.is_none());
+        assert_eq!(events[1].subagent_snapshots.as_deref(), Some("[3]"));
     }
 
     /// Append one step with anonymous provenance (all other optional columns
