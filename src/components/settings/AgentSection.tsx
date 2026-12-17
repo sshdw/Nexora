@@ -23,8 +23,9 @@ export interface AgentSectionProps {
   accessFeedback?: {
     saving: boolean;
     error: string | null;
-    saved: boolean;
     scope: string | object;
+    completionId?: number;
+    onCompletionShown: (id: number) => void;
   };
   effectiveAccessProfile?: AccessProfile;
   onAccessProfileChange?: (
@@ -98,8 +99,9 @@ export default function AgentSection({
               store={accessStore}
               showLabel={false}
               activationLocked={accessWriteLocked}
-              saveCompleted={accessFeedback?.saved}
               feedbackScope={accessFeedback?.scope}
+              saveCompletionId={accessFeedback?.completionId}
+              onSaveCompletionShown={accessFeedback?.onCompletionShown}
             />
           </div>
         </div>

@@ -42,8 +42,9 @@ export default function AccessProfileControl({
   showLabel = true,
   segmentedClassName,
   activationLocked = false,
-  saveCompleted = false,
   feedbackScope,
+  saveCompletionId,
+  onSaveCompletionShown,
   variant = "segmented",
 }: {
   store: AccessProfileStore;
@@ -54,8 +55,9 @@ export default function AccessProfileControl({
   showLabel?: boolean;
   segmentedClassName?: string;
   activationLocked?: boolean;
-  saveCompleted?: boolean;
   feedbackScope?: string | object;
+  saveCompletionId?: number;
+  onSaveCompletionShown?: (id: number) => void;
   variant?: "segmented" | "list";
 }) {
   const { t } = useStrings();
@@ -69,12 +71,27 @@ export default function AccessProfileControl({
   } | null>(null);
   const scopedConfirmationFailure = confirmationFailure?.scope === feedbackScope
     ? confirmationFailure : null;
-  const [announceSaved, setAnnounceSaved] = useState(false);
+  const [presentedSave, setPresentedSave] = useState<{
+    id: number;
+    scope: typeof feedbackScope;
+  } | null>(null);
   useEffect(() => {
-    // Update an already-mounted live region, after the confirmation dialog
-    // has released its inert background if it was the entry point.
-    setAnnounceSaved(saveCompleted && !confirmFullAccessOpen);
-  }, [saveCompleted, confirmFullAccessOpen]);
+    if (saveCompletionId !== undefined && !store.saving && !confirmFullAccessOpen) {
+      // Present in an already-mounted live region, after Full confirmation
+      // has released its inert background. Then consume this operation's
+      // ID so a modal or pane re-entry cannot publish it again.
+      if (presentedSave?.id === saveCompletionId && presentedSave.scope === feedbackScope) {
+        onSaveCompletionShown?.(saveCompletionId);
+      } else {
+        setPresentedSave({ id: saveCompletionId, scope: feedbackScope });
+      }
+    } else if (presentedSave && (
+      presentedSave.scope !== feedbackScope || store.saving || confirmFullAccessOpen
+    )) {
+      setPresentedSave(null);
+    }
+  }, [saveCompletionId, store.saving, confirmFullAccessOpen, feedbackScope,
+    presentedSave, onSaveCompletionShown]);
   const writeLocked = activationLocked || store.saving;
   const disabled = store.loading || writeLocked;
 
@@ -87,6 +104,7 @@ export default function AccessProfileControl({
   };
 
   const requestProfile = (target: AccessProfile) => {
+    setPresentedSave(null);
     if (
       target === "full_access" &&
       !store.fullAccessAcknowledged &&
@@ -258,8 +276,8 @@ export default function AccessProfileControl({
         <p className="nex-settings-hint" role="status">
           {store.saving
             ? t("access.saving")
-            : saveCompleted && announceSaved && !confirmFullAccessOpen
-              ? t("access.saved")
+            : presentedSave && presentedSave.scope === feedbackScope && !confirmFullAccessOpen
+              ? <span key={presentedSave.id}>{t("access.saved")}</span>
               : null}
         </p>
         {/* A failed confirmation belongs to the dialog, not the inert

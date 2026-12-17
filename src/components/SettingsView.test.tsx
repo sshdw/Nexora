@@ -230,8 +230,7 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
           }).config;
           const next = state.nextCompatSave;
           if (next !== null) {
-            state.nextAccessWrite = null;
-  state.nextCompatSave = null;
+            state.nextCompatSave = null;
             await next;
           }
           state.settings.set("openai_compat.base_url", cfg.base_url);
@@ -500,6 +499,7 @@ beforeEach(() => {
   state.nextProviderId = 7;
   state.nextCompatConfig = null;
   state.nextCompatSave = null;
+  state.nextAccessWrite = null;
   state.nextResolvedRead = null;
   state.nextOllamaProbe = null;
   state.nextResolvedMissing = false;
@@ -1640,6 +1640,56 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
         (command === "set_setting" || command === "save_scoped_setting") &&
         String((args as { key?: string }).key).startsWith("agent.access_profile")
       )).toHaveLength(0);
+    }
+  );
+
+  it.each(["Personal", "Project (.nexora)"])(
+    "does not announce an earlier %s save again after repeated Full access cancellation",
+    async (ownScope) => {
+      renderSettings({ workspaceRoot: "/tmp/workspace" });
+      fireEvent.click(railButton("Agent & budgets"));
+      const scope = within(screen.getByRole("radiogroup", { name: "Save to" }))
+        .getByRole("radio", { name: ownScope });
+      await waitFor(() => expect(scope).toBeEnabled());
+      fireEvent.click(scope);
+      const group = screen.getByRole("radiogroup", { name: "Access profile" });
+      const field = group.closest(".nex-settings-field") as HTMLElement;
+      const status = within(field).getByRole("status");
+      const full = within(group).getByRole("radio", { name: "Full access" });
+      const ask = within(group).getByRole("radio", { name: "Ask permissions" });
+      await waitFor(() => expect(ask).toBeEnabled());
+      const success = "Access profile saved.";
+      const updates: string[] = [];
+      const observer = new MutationObserver(() => updates.push(status.textContent ?? ""));
+      observer.observe(status, { childList: true, characterData: true, subtree: true });
+      try {
+        let release!: () => void;
+        state.nextAccessWrite = new Promise<void>((resolve) => { release = resolve; });
+        fireEvent.click(ask);
+        await waitFor(() => expect(status).toHaveTextContent("Saving access profile"));
+        await act(async () => release());
+        await waitFor(() => expect(status).toHaveTextContent(success));
+        await waitFor(() => expect(updates.filter((entry) => entry === success)).toHaveLength(1));
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          full.focus();
+          fireEvent.click(full);
+          const dialog = screen.getByRole("dialog", { name: "Enable Full access?" });
+          fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+          await waitFor(() => expect(dialog).not.toBeInTheDocument());
+          expect(full).toHaveFocus();
+        }
+        expect(updates.filter((entry) => entry === success)).toHaveLength(1);
+        expect(within(field).getByRole("status")).toBe(status);
+        expect(mockInvoke.mock.calls.filter(([command, args]) =>
+          (command === "set_setting" || command === "save_scoped_setting") &&
+          ["agent.access_profile", "agent.full_access_acknowledged"].includes(
+            String((args as { key?: string }).key)
+          )
+        )).toHaveLength(1);
+      } finally {
+        observer.disconnect();
+      }
     }
   );
 

@@ -471,9 +471,12 @@ export default function SettingsView({
   const activeAccessScope = saveScope === "personal" ? "personal" : resolvedScope;
   const [accessWriteScope, setAccessWriteScope] =
     useState<typeof activeAccessScope | null>(null);
+  const accessWriteSequence = useRef(0);
   const [accessSuccess, setAccessSuccess] =
-    useState<{ scope: typeof activeAccessScope } | null>(null);
-  const exposedAccessSuccess = useRef<typeof accessSuccess>(null);
+    useState<{ id: number; scope: typeof activeAccessScope } | null>(null);
+  const consumeAccessSuccess = useCallback((id: number) => {
+    setAccessSuccess((latest) => latest?.id === id ? null : latest);
+  }, []);
   const [projectAccessWrite, setProjectAccessWrite] = useState<{
     scope: typeof resolvedScope;
     error: string | null;
@@ -692,18 +695,6 @@ export default function SettingsView({
   // Empty query shows structure (single-section view); a query stacks every
   // matching group so matched keys are visible without navigating.
   const visibleSections: SettingsSectionId[] = matches ?? [section];
-  const accessSuccessVisible =
-    accessSuccess?.scope === activeAccessScope && visibleSections.includes("agent");
-  useEffect(() => {
-    if (accessSuccessVisible) {
-      exposedAccessSuccess.current = accessSuccess;
-    } else if (accessSuccess && exposedAccessSuccess.current === accessSuccess) {
-      // A result that settled away can be shown on return, but a completion
-      // that was already shown must not be re-announced on scope re-entry.
-      setAccessSuccess((latest) => latest === accessSuccess ? null : latest);
-    }
-  }, [accessSuccess, accessSuccessVisible]);
-
   const hasScopedProvider = scopedProvider !== undefined && scopedProvider !== null;
   const providerScopeReadFailed = !workspaceLoading && (!workspaceScopeKnown || currentReadProblem !== null);
   // roots_list supplies the visible folder identity. Layered Settings
@@ -852,7 +843,11 @@ export default function SettingsView({
       return tr(getLocale(), "access.saving");
     }
     accessWriteRef.current = true;
-    setAccessWriteScope(activeAccessScope);
+    const operation: NonNullable<typeof accessSuccess> = {
+      id: ++accessWriteSequence.current,
+      scope: activeAccessScope,
+    };
+    setAccessWriteScope(operation.scope);
     setAccessSuccess(null);
     try {
       setScopedSaveError(null);
@@ -866,13 +861,13 @@ export default function SettingsView({
         const error = ok ? null : denial;
         setProjectAccessWrite((latest) => latest === pending
           ? { ...pending, error } : latest);
-        if (ok) setAccessSuccess({ scope: resolvedScope });
+        if (ok) setAccessSuccess(operation);
         return error;
       }
       const err = await autonomy.access.setProfile(profile, options);
       await refreshResolvedSettings();
       if (err === null) {
-        setAccessSuccess({ scope: "personal" });
+        setAccessSuccess(operation);
         onAccessProfileApplied?.(profile);
       }
       return err;
@@ -1161,7 +1156,9 @@ export default function SettingsView({
                 error: saveScope === "project"
                   ? projectAccessFeedback?.error ?? null
                   : autonomy.access.error,
-                saved: accessSuccessVisible,
+                completionId: accessSuccess?.scope === activeAccessScope
+                  ? accessSuccess.id : undefined,
+                onCompletionShown: consumeAccessSuccess,
               }}
               effectiveAccessProfile={effectiveAccessProfile}
               onAccessProfileChange={(profile, options) =>
