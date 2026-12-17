@@ -3,7 +3,7 @@
 //! the handlers stay in the parent so a section round trip preserves the
 //! typed draft exactly as before the split.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   testProviderConnection,
@@ -33,11 +33,21 @@ import { Select } from "../ui/select";
 import CatalogCheckFeedback from "./CatalogCheckFeedback";
 import SettingSourceBadge from "./SettingSourceBadge";
 
+export interface CompatDraft {
+  baseUrl?: string;
+  model?: string;
+  organization?: string;
+  supportsTools?: boolean;
+}
+
 export interface ProviderSectionProps {
   store: ProvidersStore;
   compatContextKey?: string | null;
   compatFormConfig?: CompatConfig | null;
   compatFormStatus?: CompatStatus | null;
+  compatDraft?: CompatDraft;
+  onCompatDraftChange?: (update: (draft: CompatDraft) => CompatDraft) => void;
+  compatJump?: number;
   compatScopePending?: boolean;
   compatConfigLoadProblem?: CompatConfigLoadProblem;
   onRetryCompatConfig?: () => void;
@@ -67,6 +77,9 @@ export default function ProviderSection({
   compatContextKey,
   compatFormConfig,
   compatFormStatus,
+  compatDraft,
+  onCompatDraftChange,
+  compatJump,
   compatScopePending,
   compatConfigLoadProblem,
   onRetryCompatConfig,
@@ -447,6 +460,9 @@ export default function ProviderSection({
           store={store}
           compatFormConfig={compatFormConfig}
           compatFormStatus={compatFormStatus}
+          compatDraft={compatDraft}
+          onCompatDraftChange={onCompatDraftChange}
+          compatJump={compatJump}
           compatScopePending={compatScopePending}
           compatConfigLoadProblem={compatConfigLoadProblem}
           onRetryCompatConfig={onRetryCompatConfig}
@@ -705,6 +721,9 @@ type CompatEndpointEditorProps = Pick<
   | "store"
   | "compatFormConfig"
   | "compatFormStatus"
+  | "compatDraft"
+  | "onCompatDraftChange"
+  | "compatJump"
   | "compatScopePending"
   | "compatConfigLoadProblem"
   | "onRetryCompatConfig"
@@ -715,19 +734,29 @@ function CompatEndpointEditor({
   store,
   compatFormConfig = store.compatConfig,
   compatFormStatus = store.compatStatus,
+  compatDraft: externalDraft,
+  onCompatDraftChange,
+  compatJump = 0,
   compatScopePending = false,
   compatConfigLoadProblem,
   onRetryCompatConfig,
   providerScopeReadFailed,
 }: CompatEndpointEditorProps) {
   const { t } = useStrings();
-  const [compatDraft, setCompatDraft] = useState<{
-    baseUrl?: string;
-    model?: string;
-    organization?: string;
-    supportsTools?: boolean;
-  }>({});
+  const [localDraft, setLocalDraft] = useState<CompatDraft>({});
+  const compatDraft = externalDraft ?? localDraft;
+  const setCompatDraft = onCompatDraftChange ?? setLocalDraft;
   const [compatSubmitted, setCompatSubmitted] = useState(false);
+  const [fieldsChecked, setFieldsChecked] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const editRevision = useRef(0);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (!compatJump) return;
+    const frame = requestAnimationFrame(() => headingRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [compatJump]);
 
   // A newly loaded config fills only pristine fields. Never copy it into
   // input state after the user has started editing.
@@ -746,6 +775,9 @@ function CompatEndpointEditor({
 
   const updateCompatDraft = (update: typeof compatDraft) => {
     if (!compatScopePending) {
+      editRevision.current += 1;
+      setFieldsChecked(false);
+      setSaved(false);
       setCompatDraft((current) => ({ ...current, ...update }));
     }
   };
@@ -758,6 +790,9 @@ function CompatEndpointEditor({
       return;
     }
     const submittedDraft = compatDraft;
+    const revision = editRevision.current;
+    setFieldsChecked(false);
+    setSaved(false);
     void store.saveCompatConfig({
       ...currentConfig,
       base_url: compatBaseUrl.trim(),
@@ -767,16 +802,17 @@ function CompatEndpointEditor({
         : compatOrg.trim() || null,
       supports_tools: compatSupportsTools,
     }).then((saved) => {
-      if (!saved) return;
+      if (!saved || revision !== editRevision.current) return;
       setCompatDraft((current) => current === submittedDraft ? {} : current);
       setCompatSubmitted(false);
+      setSaved(true);
     });
   };
 
   return (
-    <div className="nex-settings-details">
+    <section className="nex-settings-details" aria-labelledby="compat-endpoint-heading">
       <div className="nex-capabilities-panel">
-        <h4 className="nex-settings-label">
+        <h4 ref={headingRef} id="compat-endpoint-heading" tabIndex={-1} className="nex-settings-label">
           {t("settings.compatHeading")}
         </h4>
         {((compatScopePending && !providerScopeReadFailed) ||
@@ -797,13 +833,14 @@ function CompatEndpointEditor({
             )}
           </>
         )}
-        {compatFormStatus && (
+        {!compatScopePending && compatFormStatus && (
           <p className="nex-settings-hint">
             {compatFormStatus.ready
               ? t("settings.compatReady")
               : t("settings.compatNotReady")}
           </p>
         )}
+        <p className="nex-settings-hint">{t("settings.compatAccessUntested")}</p>
         <div className="nex-settings-field">
           <label className="nex-settings-label" htmlFor="compat-base-url">
             {t("settings.compatBaseUrl")}
@@ -812,17 +849,19 @@ function CompatEndpointEditor({
             id="compat-base-url"
             className="nex-input"
             type="url"
+            aria-describedby="compat-url-hint"
+            aria-invalid={showCompatUrlError}
             value={compatBaseUrl}
             placeholder={t("settings.compatBaseUrlPh")}
             disabled={compatScopePending}
             onChange={(event) => updateCompatDraft({ baseUrl: event.target.value })}
           />
           {showCompatUrlError ? (
-            <p className="nex-settings-error" role="alert">
+            <p id="compat-url-hint" className="nex-settings-error" role="alert">
               {t(compatUrlError)}
             </p>
           ) : (
-            <p className="nex-settings-hint">
+            <p id="compat-url-hint" className="nex-settings-hint">
               {t("settings.compatBaseUrlHint")}
             </p>
           )}
@@ -836,13 +875,15 @@ function CompatEndpointEditor({
             id="compat-model"
             className="nex-input"
             type="text"
+            aria-invalid={Boolean(compatSubmitted && compatModelError)}
+            aria-describedby={compatSubmitted && compatModelError ? "compat-model-error" : undefined}
             value={compatModel}
             placeholder={t("settings.compatModelPh")}
             disabled={compatScopePending}
             onChange={(event) => updateCompatDraft({ model: event.target.value })}
           />
           {compatSubmitted && compatModelError && (
-            <p className="nex-settings-error" role="alert">
+            <p id="compat-model-error" className="nex-settings-error" role="alert">
               {t(compatModelError)}
             </p>
           )}
@@ -880,6 +921,17 @@ function CompatEndpointEditor({
 
         <div className="nex-capabilities-actions">
           <Button
+            variant="quiet"
+            disabled={compatScopePending || store.compatSaving}
+            onClick={() => {
+              setCompatSubmitted(true);
+              setFieldsChecked(!compatUrlError && !compatModelError);
+              setSaved(false);
+            }}
+          >
+            {t("settings.compatCheckFields")}
+          </Button>
+          <Button
             variant="secondary"
             disabled={compatScopePending || store.compatSaving || !compatFormConfig}
             onClick={handleSaveCompat}
@@ -889,7 +941,13 @@ function CompatEndpointEditor({
               : t("settings.compatSave")}
           </Button>
         </div>
+        {fieldsChecked && (
+          <p className="nex-settings-hint" role="status">{t("settings.compatFieldsChecked")}</p>
+        )}
+        {saved && (
+          <p className="nex-settings-hint" role="status">{t("settings.compatSavedNotTested")}</p>
+        )}
       </div>
-    </div>
+    </section>
   );
 }

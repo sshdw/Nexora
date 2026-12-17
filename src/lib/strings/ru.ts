@@ -791,8 +791,8 @@ export const ru: Record<StringKey, string> = {
     "Экспериментальная функция по явному согласию. Когда вы выбираете подписку ChatGPT и отправляете запрос, Nexora передаёт OpenAI контекст диалога, включая относящуюся к запросу историю, вложения и результаты работы инструментов. Nexora хранит токены входа в системном хранилище ключей. Действуют условия OpenAI для входа через ChatGPT.",
   "settings.chatgptOAuthOptInLabel":
     "Я понимаю, что это экспериментальная функция и она подчиняется Условиям использования OpenAI",
-  "settings.chatgptOAuthConnected": "OAuth подключён",
-  "settings.chatgptOAuthNotConnected": "Не подключён",
+  "settings.chatgptOAuthConnected": "Вход через OAuth выполнен",
+  "settings.chatgptOAuthNotConnected": "Вход не выполнен",
   "settings.chatgptOAuthActiveHint":
     "Выберите подписку ChatGPT в списке провайдеров, чтобы использовать лимит подписки.",
   "settings.chatgptOAuthSignIn": "Войти через ChatGPT",
@@ -811,6 +811,10 @@ export const ru: Record<StringKey, string> = {
   "settings.chatgptOAuthReauthRequired": "Требуется повторный вход",
   "settings.chatgptOAuthReauthHint":
     "Срок действия доступа ChatGPT истёк или он был отозван. Войдите снова для переподключения или отключите интеграцию.",
+  "settings.chatgptOAuthUnknown": "Статус входа недоступен",
+  "settings.chatgptOAuthAccessUntested": "Доступ к моделям не проверялся.",
+  "settings.chatgptOAuthNoCatalog": "Список моделей для этой сессии пуст. Доступ к моделям не проверялся.",
+  "settings.chatgptOAuthDisclosure": "Какие данные отправляются в OpenAI",
   "settings.chatgptOAuthManageUsage": "Управление лимитами в ChatGPT",
   "settings.dataHint":
     "Все данные приложения живут в одной локальной SQLite-базе на этом устройстве. Ничего никуда не синхронизируется. Отдельные разговоры и промпты управляются из боковой панели и библиотеки промптов.",
@@ -925,8 +929,7 @@ export const ru: Record<StringKey, string> = {
   "settings.compatHeading": "OpenAI-совместимая конечная точка",
   "settings.compatBaseUrl": "URL конечной точки",
   "settings.compatBaseUrlPh": "https://api.example.com/v1/chat/completions",
-  "settings.compatBaseUrlHint":
-    "Требуется HTTPS (http:// разрешён только для localhost / 127.0.0.1 / [::1]). Не включайте API-ключ в URL.",
+  "settings.compatBaseUrlHint": "Укажите полный URL Chat Completions, включая префикс прокси. Nexora отправляет POST-запросы на этот URL и не дописывает путь. Используйте HTTPS, кроме локального подключения. Не добавляйте ключ в URL.",
   "settings.compatModel": "ID модели по умолчанию",
   "settings.compatModelPh": "например, llama-3.3-70b-instruct",
   "settings.compatOrganization": "ID организации (необязательно)",
@@ -949,6 +952,13 @@ export const ru: Record<StringKey, string> = {
     "Укажите корректный URL конечной точки с хостом.",
   "settings.compatErrMissingModel":
     "Укажите ID модели для этой конечной точки.",
+  "settings.compatCheckFields": "Проверить поля",
+  "settings.compatFieldsChecked": "Формат URL и наличие ID модели проверены локально. Данные не сохранялись и не отправлялись.",
+  "settings.compatSavedNotTested": "Настройки конечной точки сохранены. Сетевой запрос не отправлялся.",
+  "settings.compatAccessUntested": "Сохранённые настройки и ключ не подтверждают доступ к моделям. Проверьте список в разделе «Учётные данные» или укажите ID вручную, если список недоступен.",
+  "settings.compatCredentialHandoff": "Проверка использует только сохранённые настройки и не подтверждает доступ к моделям.",
+  "settings.compatEditEndpoint": "Изменить конечную точку",
+  "settings.compatTestSaved": "Проверить сохранённый список моделей",
   "settings.compatNoModelsYet": "Укажите модель выше или обновите метаданные",
   "settings.searchTheme": "Тема",
   "settings.searchProvider": "Провайдер",

@@ -1099,3 +1099,27 @@
     transform: none;
   }
 }
+
+/* Settings connection status: wrap guidance without resizing the controls. */
+.nex-compat-credential-handoff {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.nex-optin-disclosure {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.nex-optin-disclosure > summary {
+  cursor: pointer;
+}
+
+.nex-optin-disclosure > p {
+  margin-block-start: var(--space-xs);
+}

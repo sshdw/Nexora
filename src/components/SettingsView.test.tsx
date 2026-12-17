@@ -850,6 +850,50 @@ describe("SettingsView — 15 active provider presets & openai_compat endpoint v
         },
       })
     );
+    expect(await screen.findByText("Endpoint settings saved. No network request was sent.")).toBeInTheDocument();
+    expect(mockInvoke.mock.calls.some(([cmd]) => cmd === "test_provider_connection")).toBe(false);
+  });
+
+  it("checks fields offline and returns to the same Compat draft from Credentials without changing selection", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.credentialed.add("openai_compat");
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("provider.model", "saved-model");
+    state.settings.set("openai_compat.base_url", "https://fixture.invalid/proxy/v1/chat/completions");
+    state.settings.set("openai_compat.model", "saved-model");
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Provider & model" }));
+    const location = await screen.findByLabelText("Endpoint URL");
+    await waitFor(() => expect(location).toHaveValue("https://fixture.invalid/proxy/v1/chat/completions"));
+    expect(screen.getByText(/it does not append a path/i)).toBeInTheDocument();
+    const draft = "https://draft.invalid/team/prefix/chat/completions";
+    fireEvent.change(location, { target: { value: draft } });
+    fireEvent.change(screen.getByLabelText("Organization ID (optional)"), { target: { value: "draft-org" } });
+    mockInvoke.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check fields" }));
+    expect(screen.getByText(/Nothing was saved or sent/i)).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalled();
+
+    fireEvent.click(railButton("Credentials"));
+    const edited = await screen.findByRole("button", { name: "Edit endpoint" });
+    expect(screen.getByText(/The test uses only saved endpoint settings/i)).toBeInTheDocument();
+    fireEvent.click(edited);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "OpenAI-compatible endpoint" })).toHaveFocus());
+    expect(await screen.findByLabelText("Endpoint URL")).toHaveValue(draft);
+    expect(screen.getByLabelText("Organization ID (optional)")).toHaveValue("draft-org");
+    expect(state.settings.get("provider.selected")).toBe("openai_compat");
+    expect(state.settings.get("openai_compat.base_url")).toBe("https://fixture.invalid/proxy/v1/chat/completions");
+    expect(mockInvoke.mock.calls.some(([command]) => [
+      "set_compat_config", "test_provider_connection", "refresh_provider_model_metadata", "set_setting",
+    ].includes(command))).toBe(false);
+
+    fireEvent.click(railButton("Credentials"));
+    fireEvent.click(await screen.findByRole("button", { name: "Test saved model list" }));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("test_provider_connection", {
+      connectionId: "openai_compat", compatUrl: null,
+    }));
+    expect(mockInvoke.mock.calls.some(([, args]) => JSON.stringify(args)?.includes("draft.invalid"))).toBe(false);
+    expect(state.settings.get("openai_compat.base_url")).toBe("https://fixture.invalid/proxy/v1/chat/completions");
   });
 
   it("enables Compat drafts only once the workspace scope is known, and keeps them through config hydration", async () => {

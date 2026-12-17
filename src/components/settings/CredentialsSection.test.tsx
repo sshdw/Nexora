@@ -181,7 +181,7 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
     expect(statusNode.textContent).toBe("Waiting for browser\u2026");
   });
 
-  it("renders connected ChatGPT OAuth controls independently of API keys", () => {
+  it("does not imply model entitlement from a ChatGPT OAuth session", () => {
     const store = makeStore({
       chatgptOAuth: {
         connected: true,
@@ -207,7 +207,13 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
 
     expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
 
-    expect(screen.getByText("OAuth connected")).toBeTruthy();
+    expect(screen.getByText("Signed in with OAuth")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain(
+      "This session did not list any models. Model access was not tested."
+    );
+    expect(screen.getByText("What gets sent to OpenAI")).toBeTruthy();
+    fireEvent.click(screen.getByText("What gets sent to OpenAI"));
+    expect(screen.getByRole("note").textContent).toContain("relevant history");
     expect(
       screen.getByRole("link", { name: "Manage usage in ChatGPT" })
     ).toBeTruthy();
