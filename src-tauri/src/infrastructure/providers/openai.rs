@@ -3519,6 +3519,127 @@ mod tests {
             .any(|e| matches!(e, StreamEvent::ToolCallDelta { index: 0, .. })));
     }
 
+    /// Serve one JSON or SSE response and capture the actual POST body.
+    fn capture_chat_completion(
+        streaming: bool,
+    ) -> (String, std::thread::JoinHandle<serde_json::Value>) {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
+        let addr = listener.local_addr().expect("fixture address");
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept fixture request");
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("bound fixture read time");
+            let mut reader = BufReader::new(&mut socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read request line");
+            assert_eq!(line.trim_end(), "POST /v1/chat/completions HTTP/1.1");
+            let mut content_length = None;
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).expect("read header"), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = Some(value.trim().parse().expect("body length"));
+                    }
+                }
+            }
+            let mut bytes = vec![0; content_length.expect("content length header")];
+            reader.read_exact(&mut bytes).expect("read request body");
+            let (content_type, body) = if streaming {
+                (
+                    "text/event-stream",
+                    concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ),
+                )
+            } else {
+                (
+                    "application/json",
+                    r#"{"model":"fixture-model","choices":[{"message":{"content":"ok"}}]}"#,
+                )
+            };
+            write!(
+                reader.into_inner(),
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            )
+            .expect("write fixture response");
+            serde_json::from_slice::<serde_json::Value>(&bytes).expect("wire JSON")
+        });
+
+        (format!("http://{addr}/v1/chat/completions"), server)
+    }
+
+    #[test]
+    fn hosted_xai_effort_on_chat_completions_wire() {
+        use crate::application::agent::service::resolve_effective_effort;
+        use crate::application::settings::SettingsService;
+        use crate::infrastructure::database::{self, Database};
+        let _guard = crate::application::capabilities::TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let preset = super::super::catalog::openai::find_preset("xai").expect("xAI preset");
+        let mut conn = rusqlite::Connection::open_in_memory().expect("open memory db");
+        database::configure(&conn).expect("configure memory db");
+        database::migrate(&mut conn).expect("migrate memory db");
+        let db = Database::new(conn);
+        let settings = SettingsService::new(&db);
+
+        for streaming in [false, true] {
+            for (model, configured, expected) in [
+                ("grok-4.7", Some("xhigh"), Some("xhigh")),
+                ("grok-4.7", None, None),
+                ("grok-4.7", Some("max"), None),
+                ("grok-3-mini", Some("xhigh"), None),
+            ] {
+                settings
+                    .write(nexora_core::config::SELECTED_EFFORT_KEY, configured)
+                    .expect("set selected effort");
+                let effective = resolve_effective_effort(&db, preset.name, model);
+                let mut request = sample_request();
+                request.provider = preset.name.to_string();
+                request.model = model.to_string();
+                request.model_config = Some(ModelConfig::new(model).with_effort(effective));
+                request.request_timeout = Some(Duration::from_secs(5));
+
+                // Same executor as the hosted registry, with a loopback-only URL.
+                let (endpoint, server) = capture_chat_completion(streaming);
+                let executor = OpenAiExecutor::compatible(preset.name, endpoint);
+                let token = CancellationToken::new();
+                let response = if streaming {
+                    executor.execute_stream_events(&request, "fixture-only", &token, &|_| {})
+                } else {
+                    executor.execute(&request, "fixture-only", &token)
+                }
+                .expect("fixture round-trip");
+                let sent = server.join().expect("join fixture");
+                assert_eq!(response.content, "ok");
+                assert_eq!(sent["model"], model);
+                assert_eq!(
+                    sent.get("stream"),
+                    streaming.then_some(&serde_json::Value::Bool(true))
+                );
+                assert!(sent.get("stream_options").is_none());
+                match expected {
+                    Some(value) => assert_eq!(sent["reasoning_effort"], value),
+                    None => assert!(
+                        sent.get("reasoning_effort").is_none(),
+                        "{model}, configured {configured:?}, streaming={streaming}: {sent}",
+                    ),
+                }
+            }
+        }
+    }
+
     #[test]
     fn compat_config_rejects_remote_http_and_allows_localhost_or_https() {
         for remote_http in [
