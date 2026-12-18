@@ -3327,7 +3327,7 @@ mod tests {
         });
 
         let config = CompatConfig {
-            base_url: format!("http://{addr}"),
+            base_url: format!("  http://{addr}/proxy/team/v1/chat/completions  "),
             model: "custom-model".to_string(),
             organization: Some("org-test".to_string()),
             headers: vec![("X-Custom".to_string(), "custom-value".to_string())],
@@ -3350,6 +3350,10 @@ mod tests {
             .position(|w| w == b"\r\n\r\n")
             .unwrap_or(raw.len());
         let head = String::from_utf8_lossy(&raw[..head_end]);
+        assert_eq!(
+            head.lines().next(),
+            Some("POST /proxy/team/v1/chat/completions HTTP/1.1")
+        );
         let has_header = |name: &str, value: &str| {
             head.lines().any(|line| {
                 line.split_once(':')
@@ -3369,6 +3373,19 @@ mod tests {
         assert!(
             has_header("Authorization", "Bearer sk-secret-example"),
             "bearer credential must ride Authorization"
+        );
+    }
+
+    #[test]
+    fn compat_normalizes_base_like_url_without_adding_chat_suffix() {
+        let config = CompatConfig {
+            base_url: "  http://127.0.0.1:8443/proxy/team/v1  ".to_string(),
+            ..valid_compat_config()
+        };
+        assert!(config.validate().is_ok());
+        assert_eq!(
+            config.normalized_endpoint(),
+            "http://127.0.0.1:8443/proxy/team/v1"
         );
     }
 

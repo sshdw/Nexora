@@ -839,8 +839,8 @@ export const en = {
     "Opt-in experimental feature. When you choose ChatGPT subscription and send a request, Nexora sends the conversation context, including relevant history, attachments and tool results, to OpenAI. Nexora stores sign-in tokens in your OS keyring. OpenAI’s Sign in with ChatGPT Terms apply.",
   "settings.chatgptOAuthOptInLabel":
     "I understand this is experimental and subject to OpenAI's Terms of Service",
-  "settings.chatgptOAuthConnected": "OAuth connected",
-  "settings.chatgptOAuthNotConnected": "Not connected",
+  "settings.chatgptOAuthConnected": "Signed in with OAuth",
+  "settings.chatgptOAuthNotConnected": "Not signed in",
   "settings.chatgptOAuthActiveHint":
     "Select ChatGPT subscription as the provider to use your plan allowance.",
   "settings.chatgptOAuthSignIn": "Sign in with ChatGPT",
@@ -859,6 +859,10 @@ export const en = {
   "settings.chatgptOAuthReauthRequired": "Reauthorization required",
   "settings.chatgptOAuthReauthHint":
     "Your ChatGPT authorization expired or was revoked. Sign in again to reconnect, or disconnect.",
+  "settings.chatgptOAuthUnknown": "Sign-in status unavailable",
+  "settings.chatgptOAuthAccessUntested": "Model access was not tested.",
+  "settings.chatgptOAuthNoCatalog": "This session did not list any models. Model access was not tested.",
+  "settings.chatgptOAuthDisclosure": "What gets sent to OpenAI",
   "settings.chatgptOAuthManageUsage": "Manage usage in ChatGPT",
   "settings.dataHint":
     "All application data lives in a single local SQLite database on this device. Nothing is synchronized anywhere. Individual conversations and prompts are managed from the sidebar and Prompt Library.",
@@ -971,8 +975,7 @@ export const en = {
   "settings.compatHeading": "OpenAI-compatible endpoint",
   "settings.compatBaseUrl": "Endpoint URL",
   "settings.compatBaseUrlPh": "https://api.example.com/v1/chat/completions",
-  "settings.compatBaseUrlHint":
-    "HTTPS required (http:// is allowed only for localhost / 127.0.0.1 / [::1]). Never put API keys in the URL.",
+  "settings.compatBaseUrlHint": "Use the full Chat Completions URL, including any proxy prefix. Nexora sends chat requests as POST to this URL; it does not append a path. Use HTTPS except on loopback. Never put a key in the URL.",
   "settings.compatModel": "Default model ID",
   "settings.compatModelPh": "e.g. llama-3.3-70b-instruct",
   "settings.compatOrganization": "Organization ID (optional)",
@@ -992,6 +995,17 @@ export const en = {
     "Do not embed credentials in the URL; store your API key in Credentials.",
   "settings.compatErrInvalidUrl": "Enter a valid endpoint URL with a host.",
   "settings.compatErrMissingModel": "Enter a model ID for this endpoint.",
+  "settings.compatCheckFields": "Check fields",
+  "settings.compatFieldsChecked": "URL format and model ID presence checked locally. Nothing was saved or sent.",
+  "settings.compatSavedNotTested": "Endpoint settings saved. No network request was sent.",
+  "settings.compatAccessUntested": "Saved settings and keys do not verify model access. Test the saved model list from Credentials, or enter a model ID manually if listing is unavailable.",
+  "settings.compatCredentialHandoff": "The test uses only saved endpoint settings. It does not test model access.",
+  "settings.compatManualModel": "Model access is not verified. Enter the model ID manually.",
+  "settings.compatCredentialManual": "Enter the model ID manually in Provider & model.",
+  "settings.compatWaitToTest": "Wait for the endpoint to finish saving before testing the model list.",
+  "settings.compatWaitToSave": "Wait for the saved model list test to finish before saving the endpoint.",
+  "settings.compatEditEndpoint": "Edit endpoint",
+  "settings.compatTestSaved": "Test saved model list",
   "settings.compatNoModelsYet": "Save endpoint model or refresh metadata",
   // settings search-entry titles (STATIC_SEARCH_ENTRIES + dynamic provider rows)
   "settings.searchTheme": "Theme",

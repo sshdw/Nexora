@@ -11,6 +11,7 @@ import {
 } from "../../lib/tauri";
 import {
   CHATGPT_PLAN_PROVIDER,
+  OPENAI_COMPAT_PROVIDER,
   isLocalProvider,
   type ProvidersStore,
 } from "../../lib/useProviders";
@@ -29,6 +30,7 @@ export interface CredentialsSectionProps {
   onDraftChange: (name: string, value: string) => void;
   onConnect: (definition: SupportedProvider) => void;
   onDisconnect: (definition: SupportedProvider) => void;
+  onEditCompat?: () => void;
 }
 
 export default function CredentialsSection({
@@ -37,6 +39,7 @@ export default function CredentialsSection({
   onDraftChange,
   onConnect,
   onDisconnect,
+  onEditCompat,
 }: CredentialsSectionProps) {
   const { t } = useStrings();
   const [oauthOptInAck, setOauthOptInAck] = useState(false);
@@ -55,6 +58,7 @@ export default function CredentialsSection({
       !isLocalProvider(supported.name)
   );
   const oauthConnected = Boolean(store.chatgptOAuth?.connected);
+  const oauthModelCount = store.chatgptOAuth?.models?.length ?? 0;
   const oauthCleanupRequired =
     store.chatgptOAuth?.problem === "cleanup_required";
   const oauthReauthRequired =
@@ -105,6 +109,11 @@ export default function CredentialsSection({
                     : oauthCleanupRequired
                       ? t("settings.chatgptOAuthCleanupRequired")
                       : t("settings.chatgptOAuthReauthRequired")}
+                </span>
+              )}
+              {!oauthConnected && !oauthOtherInstance && !oauthCleanupRequired && !oauthReauthRequired && (
+                <span className="nex-provider-meta-sub">
+                  {t(store.chatgptOAuth ? "settings.chatgptOAuthNotConnected" : "settings.chatgptOAuthUnknown")}
                 </span>
               )}
             </div>
@@ -175,26 +184,34 @@ export default function CredentialsSection({
               </div>
             )}
           </div>
-          <p className="nex-optin-notice" role="note">
-            {t("settings.chatgptOAuthNotice")}
-          </p>
+          {!oauthConnected && (
+            <p className="nex-optin-notice" role="note">{t("settings.chatgptOAuthNotice")}</p>
+          )}
           {oauthConnected ? (
-            <p className="nex-settings-hint">
-              {t("settings.chatgptOAuthActiveHint")}{" "}
-              <a
-                href={CHATGPT_MANAGE_USAGE_URL}
-                rel="noreferrer noopener"
-                className="nex-optin-link"
-                onClick={(event) => {
-                  event.preventDefault();
-                  void openExternalUrl(CHATGPT_MANAGE_USAGE_URL).catch(
-                    () => {}
-                  );
-                }}
-              >
-                {t("settings.chatgptOAuthManageUsage")}
-              </a>
-            </p>
+            <>
+              <p className="nex-settings-hint" role="status">
+                {t(oauthModelCount > 0 ? "settings.chatgptOAuthAccessUntested" : "settings.chatgptOAuthNoCatalog")}
+              </p>
+              <p className="nex-settings-hint">
+                <a
+                  href={CHATGPT_MANAGE_USAGE_URL}
+                  rel="noreferrer noopener"
+                  className="nex-optin-link"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openExternalUrl(CHATGPT_MANAGE_USAGE_URL).catch(
+                      () => {}
+                    );
+                  }}
+                >
+                  {t("settings.chatgptOAuthManageUsage")}
+                </a>
+              </p>
+              <details className="nex-optin-disclosure">
+                <summary>{t("settings.chatgptOAuthDisclosure")}</summary>
+                <p className="nex-optin-notice" role="note">{t("settings.chatgptOAuthNotice")}</p>
+              </details>
+            </>
           ) : oauthCleanupRequired ? (
             <p className="nex-settings-hint" role="status">
               {t("settings.chatgptOAuthCleanupHint")}
@@ -227,8 +244,12 @@ export default function CredentialsSection({
 
       <ul className="nex-provider-list">
         {apiProviders.map(({ supported, credentialed }) => {
-          const check = credentialed ? store.catalogChecks?.[supported.name] : undefined;
+          const isCompat = supported.name === OPENAI_COMPAT_PROVIDER;
+          const canTest = credentialed && Boolean(store.checkCatalog);
+          const endpointSaving = isCompat && store.compatSaving;
+          const check = credentialed && !endpointSaving ? store.catalogChecks?.[supported.name] : undefined;
           const isTesting = check === "pending";
+          const testLabel = t(isCompat ? "settings.compatTestSaved" : "settings.localTestConnection");
           return (
             <li key={supported.name} className="nex-provider-row">
               <div className="nex-provider-meta">
@@ -281,15 +302,17 @@ export default function CredentialsSection({
                 </Button>
                 {credentialed && (
                   <>
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      disabled={store.working || isTesting}
-                      aria-label={t("settings.localTestConnection")}
-                      onClick={() => void store.checkCatalog?.(supported.name)}
-                    >
-                      {isTesting ? "…" : t("settings.localTestConnection").split(" ")[0]}
-                    </Button>
+                    {canTest && (
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={store.working || isTesting || endpointSaving}
+                        aria-label={testLabel}
+                        onClick={() => void store.checkCatalog?.(supported.name)}
+                      >
+                        {isTesting ? "…" : t("settings.localTestConnection").split(" ")[0]}
+                      </Button>
+                    )}
                     <IconButton
                       size="sm"
                       danger
@@ -304,6 +327,21 @@ export default function CredentialsSection({
                 )}
               </div>
 
+              {isCompat && (
+                <div className="nex-compat-credential-handoff">
+                  <span>
+                    {t(canTest ? "settings.compatCredentialHandoff" : "settings.compatCredentialManual")}
+                  </span>
+                  {onEditCompat && (
+                    <Button variant="quiet" size="sm" disabled={store.working} onClick={onEditCompat}>
+                      {t("settings.compatEditEndpoint")}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {canTest && endpointSaving && (
+                <p className="nex-provider-test-result" role="status">{t("settings.compatWaitToTest")}</p>
+              )}
               <CatalogCheckFeedback check={check} fixedRoute={Boolean(supported.fixed_catalog_route)} />
             </li>
           );

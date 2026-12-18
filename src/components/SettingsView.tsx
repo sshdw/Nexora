@@ -74,7 +74,7 @@ import {
 import RailItem from "./RailItem";
 import SegmentedGroup from "./SegmentedGroup";
 import AppearanceSection from "./settings/AppearanceSection";
-import ProviderSection from "./settings/ProviderSection";
+import ProviderSection, { type CompatDraft } from "./settings/ProviderSection";
 import AgentSection from "./settings/AgentSection";
 import WebAccessSection from "./settings/WebAccessSection";
 import WorkspaceSection from "./settings/WorkspaceSection";
@@ -383,6 +383,8 @@ export interface SettingsViewProps {
   onAccessProfileApplied?: (profile: AccessProfile) => void;
 }
 
+const EMPTY_COMPAT_DRAFT: CompatDraft = {};
+
 export default function SettingsView({
   onClose,
   store,
@@ -688,12 +690,15 @@ export default function SettingsView({
     resolvedSettings !== null;
   const providerProjectScopeCurrent = effectiveCompatScopeCurrent && workspaceConfigured;
   const providerSource = hasScopedProvider ? resolvedEntries?.["provider.selected"]?.source : "personal";
-  const compatContextKey =
-    visibleSections.includes("provider") &&
+  // An ordinary Credentials handoff keeps this draft. Hiding the editor
+  // with a different search, leaving the provider or changing scope ends it.
+  const compatDraftOwner =
+    (matches === null || matches.includes("provider")) &&
     selectedDefinition?.name === OPENAI_COMPAT_PROVIDER &&
     effectiveCompatScopeCurrent
       ? JSON.stringify([workspaceRoot, saveScope, providerSource])
       : null;
+  const compatContextKey = visibleSections.includes("provider") ? compatDraftOwner : null;
   const updatesGlobalCompatModel = saveScope === "personal" && !hasScopedProvider;
   const compatFormScope = useMemo<CompatFormScope | null>(() =>
     compatContextKey === null ? null : { updatesGlobalModel: updatesGlobalCompatModel },
@@ -704,6 +709,28 @@ export default function SettingsView({
     () => bindCompatSettingsForm?.(compatFormScope),
     [bindCompatSettingsForm, compatFormScope],
   );
+  const [compatDraftState, setCompatDraftState] = useState<{ key: string; fields: CompatDraft } | null>(null);
+  const currentCompatOwner = useRef(compatDraftOwner);
+  useLayoutEffect(() => {
+    currentCompatOwner.current = compatDraftOwner;
+    setCompatDraftState((current) => current?.key === compatDraftOwner ? current : null);
+  }, [compatDraftOwner]);
+  const [compatJump, setCompatJump] = useState(0);
+  useEffect(() => {
+    if (section !== "provider") setCompatJump(0);
+  }, [section]);
+  const updateCompatDraft = (update: (draft: CompatDraft) => CompatDraft) => {
+    if (compatContextKey === null) return;
+    setCompatDraftState((current) => {
+      // A save from a former workspace never replaces the current draft.
+      if (currentCompatOwner.current !== compatContextKey) {
+        return current;
+      }
+      const before = current?.key === compatContextKey ? current.fields : EMPTY_COMPAT_DRAFT;
+      const fields = update(before);
+      return before === fields ? current : { key: compatContextKey, fields };
+    });
+  };
   const ownCompatForm = !bindCompatSettingsForm ||
     (compatFormScope !== null && store.compatConfigForm === compatFormScope);
   const compatFormConfig = ownCompatForm ? store.compatConfig : null;
@@ -1074,6 +1101,9 @@ export default function SettingsView({
             compatContextKey={compatContextKey}
             compatFormConfig={compatFormConfig}
             compatFormStatus={ownCompatForm ? store.compatStatus : null}
+            compatDraft={compatDraftState?.key === compatContextKey ? compatDraftState.fields : EMPTY_COMPAT_DRAFT}
+            onCompatDraftChange={compatContextKey === null ? undefined : updateCompatDraft}
+            compatJump={compatJump}
             compatConfigLoadProblem={compatConfigLoadProblem}
             onRetryCompatConfig={compatFormScope && store.retryCompatConfig
               ? () => store.retryCompatConfig?.(compatFormScope)
@@ -1143,6 +1173,13 @@ export default function SettingsView({
             }
             onConnect={(definition) => void handleConnect(definition)}
             onDisconnect={(definition) => void handleDisconnect(definition)}
+            onEditCompat={selectedDefinition?.name === OPENAI_COMPAT_PROVIDER && effectiveCompatScopeCurrent
+              ? () => {
+                setQuery("");
+                setSection("provider");
+                setCompatJump((request) => request + 1);
+              }
+              : undefined}
           />
         );
       case "mcp":

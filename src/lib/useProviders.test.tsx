@@ -399,6 +399,7 @@ beforeEach(() => {
   state.nextCompatStatus = null;
   state.queuedCompatStatuses = [];
   state.nextCompatWrite = null;
+  state.nextCatalogRead = null;
   state.nextProviderListRead = null;
   state.nextSupportedRead = null;
   state.nextSelectedProviderRead = null;
@@ -865,6 +866,33 @@ describe("useProviders — select", () => {
 });
 
 describe("useProviders — connect / disconnect (credential lifecycle)", () => {
+  it("rejects a same-tick Compat check until the endpoint save settles", async () => {
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const config = {
+      base_url: "https://fixture.invalid/new", model: "fixture",
+      organization: null, headers: [], supports_tools: true,
+    };
+    let release!: () => void;
+    state.nextCompatWrite = new Promise((resolve) => { release = resolve; });
+    let save!: Promise<boolean> | undefined;
+    mockInvoke.mockClear();
+    await act(async () => {
+      save = result.current.saveCompatConfig?.(config);
+      await result.current.checkCatalog?.("openai_compat");
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("test_provider_connection", expect.anything());
+    await act(async () => {
+      release();
+      expect(await save).toBe(true);
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("test_provider_connection", expect.anything());
+    await act(async () => { await result.current.checkCatalog?.("openai_compat"); });
+    expect(mockInvoke).toHaveBeenCalledWith("test_provider_connection", {
+      connectionId: "openai_compat", compatUrl: null,
+    });
+  });
+
   it("schedules one fixed-route list read after save, never on mount, and ignores it after disconnect", async () => {
     Object.assign(state.supported[0], { fixed_catalog_route: true });
     const { result } = renderHook(useProviders);
