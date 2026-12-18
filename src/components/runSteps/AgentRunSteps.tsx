@@ -200,7 +200,8 @@ function AgentRunSteps({
   // cycles. The spine therefore pulses only for `running` with no approval
   // outstanding; every other frame keeps the identical rail, connectors and
   // status read with no motion at all.
-  const parked = pending !== null;
+  const awaitingQuestion = !isInterrupted && run.pending_question != null;
+  const parked = pending !== null || awaitingQuestion;
   const spineLive = isRunning && !parked;
   const foldable = foldableRun(run, sorted);
   // One latch instead of a remount on the fold boundary: the rows stay
@@ -561,18 +562,13 @@ function AgentRunSteps({
     if (lineStepCount > 0) lineText += ` · ${stepPhrase}`;
   } else if (parked) {
     lineText = t(
-      pending.name === "ask_user_question" ? "agent.questionTitle" : "agent.approvalTitle"
+      awaitingQuestion || pending?.name === "ask_user_question"
+        ? "agent.questionTitle"
+        : "agent.approvalTitle"
     );
-  } else if (isRunning && lineStepCount === 0) {
-    lineText = tr(locale, "agent.runStarting");
   } else if (isRunning) {
-    const latestStep = sorted[sorted.length - 1];
-    lineText = tr(
-      locale,
-      !thinkingText && latestStep?.kind === "model_turn"
-        ? "agent.thinking"
-        : "agent.working"
-    );
+    // A recorded model turn doesn't prove what the provider is doing now.
+    lineText = tr(locale, lineStepCount === 0 ? "agent.runStarting" : "agent.working");
   } else if (run.status === "completed") {
     lineText = tr(locale, "agent.doneIn", { steps: stepPhrase });
   } else if (lineStepCount === 0) {

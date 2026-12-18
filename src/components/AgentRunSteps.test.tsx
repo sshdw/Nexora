@@ -1249,7 +1249,7 @@ describe("unloaded rehydrated runs (AC-102/ADD-08 lazy steps)", () => {
     expect(screen.getByRole("status").textContent).not.toContain("Starting…");
   });
 
-  it("shows Thinking… when latest live step is model_turn and Working… otherwise", () => {
+  it("shows working status without inferring thinking from a recorded model turn", () => {
     const { rerenderRun } = renderRun(
       runView({
         status: "running",
@@ -1265,7 +1265,7 @@ describe("unloaded rehydrated runs (AC-102/ADD-08 lazy steps)", () => {
         ],
       })
     );
-    expect(screen.getByRole("status")).toHaveTextContent("Thinking…");
+    expect(screen.getByRole("status")).toHaveTextContent("Working…");
 
     rerenderRun(
       runView({
@@ -2266,6 +2266,18 @@ describe("recorded activity hierarchy", () => {
     expect(
       ui.container.querySelector(".nex-agent-run-status.is-live")
     ).toBeVisible();
+    ui.rerenderRun({
+      ...run,
+      pending_question: {
+        question_id: 1, run_id: run.run_id, conversation_id: 1,
+        call_id: "user-question", question: "Which option?", options: ["A", "B"],
+        multi_select: false, allow_free_text: false, created_at: 1000,
+      },
+    });
+    expect(ui.container.querySelector(".nex-agent-run-status.is-live")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/question/i);
+    ui.rerenderRun({ ...run, status: "paused" });
+    expect(ui.container.querySelector(".nex-agent-run-status.is-live")).toBeNull();
     ui.rerenderRun({ ...run, interrupted: true });
     expect(
       ui.container.querySelector(".nex-agent-run-status.is-live")
