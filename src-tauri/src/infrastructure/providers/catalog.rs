@@ -32,6 +32,59 @@ pub(crate) struct BaselineModelSpec {
     pub supports_tools: bool,
 }
 
+/// Official shutdowns for the exact direct routes. The runtime tables retain
+/// these IDs for saved routes, historical pricing and capability lookups.
+pub(crate) fn retired_models(connection: &str) -> &'static [&'static str] {
+    match connection {
+        "openai" => &["gpt-5", "o3", "o4-mini"],
+        "anthropic" => &["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
+        "qwen" => &["qwq-plus", "qwen-vl-max"],
+        "mistral" => &["magistral-medium-latest", "pixtral-large-latest"],
+        _ => &[],
+    }
+}
+
+/// Provider redirects are not Nexora replacements. Accept existing saved IDs
+/// as written, but do not offer redirects as if they were the original model.
+pub(crate) fn redirected_models(connection: &str) -> &'static [&'static str] {
+    match connection {
+        "gemini" => &["gemini-2.5-flash", "gemini-2.5-pro"],
+        "xai" => &["grok-3"],
+        _ => &[],
+    }
+}
+
+/// Scope-specific legacy access is not a global shutdown. Keep these IDs
+/// usable as deliberate saved choices, never as fresh curated recommendations.
+pub(crate) fn grandfathered_models(connection: &str) -> &'static [&'static str] {
+    match connection {
+        "gemini" => &["gemini-2.5-flash-lite"],
+        "groq" => &[
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen/qwen3-32b",
+        ],
+        _ => &[],
+    }
+}
+
+/// Only independently supported replacements become new-configuration
+/// defaults. The other connections require an explicit scoped choice.
+pub(crate) fn new_configuration_default(connection: &str) -> Option<&'static str> {
+    match connection {
+        // Groq recommends this exact standard Chat Completions route as the
+        // successor to its free/developer-tier Llama 3.3 shutdown.
+        "groq" => Some("openai/gpt-oss-120b"),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_saved_only_model(connection: &str, model: &str) -> bool {
+    retired_models(connection).contains(&model)
+        || redirected_models(connection).contains(&model)
+        || grandfathered_models(connection).contains(&model)
+}
+
 /// Anthropic baseline specs (model list and rate table remain in `anthropic.rs`).
 pub(crate) mod anthropic {
     use super::BaselineModelSpec;
@@ -136,6 +189,18 @@ pub(crate) mod gemini {
             supports_tools: true,
         },
     ];
+
+    /// Publisher-documented independent input/output hard bounds on an
+    /// exact native developer API route, not on aliases or same-slug hosts.
+    pub(crate) fn verified_separate_limits(
+        connection: &str,
+        model: &str,
+    ) -> Option<&'static BaselineModelSpec> {
+        if connection != PROVIDER_NAME {
+            return None;
+        }
+        EXPLICIT_MODEL_SPECS.iter().find(|spec| spec.model == model)
+    }
 
     /// Baseline capability specifications for native Gemini models.
     pub(crate) const GEMINI_SPECS: &[BaselineModelSpec] = &[

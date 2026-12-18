@@ -50,8 +50,8 @@ import {
 import type { AutonomyStore } from "../lib/useAutonomy";
 import {
   CHATGPT_PLAN_PROVIDER,
-  isCustomModelId,
   isLocalProvider,
+  isModelBlockedForNewSelection,
   mergeConnectionModels,
   OPENAI_COMPAT_PROVIDER,
   type CompatFormScope,
@@ -613,12 +613,24 @@ export default function SettingsView({
   };
 
   const scopedProvider = projectOverrideValue("provider.selected");
-  const activeProviderName = scopedProvider ?? store.selectedProvider;
-  const activeSelectedModel =
-    projectOverrideValue("provider.model") ?? store.selectedModel;
-
+  const effectiveProviderName = scopedProvider ?? store.selectedProvider;
+  const scopedModel = projectOverrideValue("provider.model");
+  const scopedModelValue =
+    scopedModel !== undefined ? scopedModel
+      : scopedProvider && scopedProvider !== store.selectedProvider ? null
+      : store.selectedModel;
+  // The provider/model control edits the selected scope, not the other
+  // scope's effective runtime route. Compatibility settings below still
+  // describe the effective endpoint and are not a model-preference write.
+  const editorProviderName = saveScope === "personal"
+    ? store.selectedProvider : effectiveProviderName;
+  const activeSelectedModel = saveScope === "personal"
+    ? store.selectedModel : scopedModelValue;
+  const providerEditorKey = JSON.stringify([
+    saveScope, saveScope === "project" ? workspaceRoot : null, editorProviderName,
+  ]);
   const selected =
-    store.providers.find((p) => p.supported.name === activeProviderName) ?? null;
+    store.providers.find((p) => p.supported.name === editorProviderName) ?? null;
   const selectedDefinition: SupportedProvider | null = selected
     ? selected.supported
     : null;
@@ -688,9 +700,10 @@ export default function SettingsView({
     resolvedSettings !== null;
   const providerProjectScopeCurrent = effectiveCompatScopeCurrent && workspaceConfigured;
   const providerSource = hasScopedProvider ? resolvedEntries?.["provider.selected"]?.source : "personal";
+  const showCompatEndpointEditor = effectiveProviderName === OPENAI_COMPAT_PROVIDER;
   const compatContextKey =
     visibleSections.includes("provider") &&
-    selectedDefinition?.name === OPENAI_COMPAT_PROVIDER &&
+    showCompatEndpointEditor &&
     effectiveCompatScopeCurrent
       ? JSON.stringify([workspaceRoot, saveScope, providerSource])
       : null;
@@ -724,11 +737,11 @@ export default function SettingsView({
 
   const isPlanProvider = selectedDefinition?.name === CHATGPT_PLAN_PROVIDER;
 
-  /** The model to display: the persisted selection, or the provider default. */
+  /** Display only the actual active model, not the first visible suggestion. */
   const effectiveModel =
     activeSelectedModel && selectedModels.includes(activeSelectedModel)
       ? activeSelectedModel
-      : (selectedModels[0] ?? null);
+      : null;
 
   /** A persisted custom model ID (valid but outside the shortlist). */
   const persistedCustom =
@@ -737,10 +750,15 @@ export default function SettingsView({
     !selectedModels.includes(activeSelectedModel)
       ? activeSelectedModel
       : null;
-  /** Local custom draft; non-null means the Custom… option is active. */
-  const [customDraft, setCustomDraft] = useState<string | null>(null);
+  /** Keep an unsaved custom ID attached to its original editor route. */
+  const [customEdit, setCustomEdit] = useState<{ key: string; text: string } | null>(null);
+  const customDraft = customEdit?.key === providerEditorKey ? customEdit.text : null;
+  const setCustomDraft = (text: string | null) =>
+    setCustomEdit(text === null ? null : { key: providerEditorKey, text });
   const customActive = customDraft !== null || persistedCustom !== null;
   const customValue = customDraft ?? persistedCustom ?? "";
+  const projectRouteWrite = useRef(false);
+  const [projectRouteSaving, setProjectRouteSaving] = useState(false);
 
   // shortcut:settings.search-jump / shortcut:settings.search-clear.
   const handleSearchKeyDown = (
@@ -836,41 +854,56 @@ export default function SettingsView({
     return err;
   };
 
+  // Provider/model project writes share the same scope and must not
+  // interleave with a second click while the first snapshot is being saved.
+  const writeProjectRoute = async (write: () => Promise<unknown>) => {
+    if (projectRouteWrite.current) return;
+    projectRouteWrite.current = true;
+    setProjectRouteSaving(true);
+    try {
+      await write();
+    } finally {
+      projectRouteWrite.current = false;
+      setProjectRouteSaving(false);
+    }
+  };
   const handleProviderChange = async (name: string) => {
-    // A custom model ID is provider-independent on non-plan providers;
-    // ChatGPT subscription only accepts models from its live account catalog.
-    const isPlanTarget = name === CHATGPT_PLAN_PROVIDER;
-    const keepCustom =
-      !isPlanTarget && activeSelectedModel
-        ? isCustomModelId(activeSelectedModel)
-        : false;
+    if (name === editorProviderName || projectRouteWrite.current) return;
     setCustomDraft(null);
     setScopedSaveError(null);
     if (saveScope === "project") {
-      const ok = await persistProjectKey("provider.selected", name);
-      if (!ok || keepCustom) return;
-      const def = store.providers.find(
-        (p) => p.supported.name === name
-      )?.supported;
-      if (def && def.models.length > 0) {
-        await persistProjectKey("provider.model", def.models[0]);
-      }
+      await writeProjectRoute(async () => {
+        if (!(await persistProjectKey("provider.model", null))) return;
+        await persistProjectKey("provider.selected", name);
+      });
       return;
     }
     await store.selectProvider(name);
-    if (!keepCustom) {
-      // Persist the default model for the newly selected provider so the
-      // selection is never left without a model.
-      const def = store.providers.find(
-        (p) => p.supported.name === name
-      )?.supported;
-      if (def && def.models.length > 0) {
-        await store.selectModel(def.models[0]);
-      }
-    }
     await refreshResolvedSettings();
   };
 
+  const persistEditorModel = async (value: string) => {
+    if (!editorProviderName || projectRouteWrite.current ||
+        value === activeSelectedModel) return;
+    if (isModelBlockedForNewSelection(selectedDefinition, value)) {
+      setCustomDraft(null);
+      setScopedSaveError(t("settings.modelSelectionUnavailable"));
+      return;
+    }
+    setScopedSaveError(null);
+    if (saveScope === "project") {
+      await writeProjectRoute(async () => {
+        // Bind an inherited connection before storing an explicit Project
+        // model, so a later Personal connection change cannot reinterpret it.
+        if (resolvedEntries?.["provider.selected"]?.source !== "project" &&
+            !(await persistProjectKey("provider.selected", editorProviderName))) return;
+        await persistProjectKey("provider.model", value);
+      });
+      return;
+    }
+    await store.selectModel(value, editorProviderName);
+    await refreshResolvedSettings();
+  };
   const handleModelSelect = (value: string) => {
     // The `__custom__` option is UI-only and is never sent to the backend.
     if (value === "__custom__") {
@@ -878,23 +911,12 @@ export default function SettingsView({
       return;
     }
     setCustomDraft(null);
-    setScopedSaveError(null);
-    if (saveScope === "project") {
-      void persistProjectKey("provider.model", value);
-      return;
-    }
-    void store.selectModel(value).then(() => void refreshResolvedSettings());
+    if (value) void persistEditorModel(value);
   };
 
   const commitCustom = () => {
-    const value = customDraft ?? persistedCustom ?? "";
-    if (!value || value === "__custom__") return;
-    setScopedSaveError(null);
-    if (saveScope === "project") {
-      void persistProjectKey("provider.model", value);
-      return;
-    }
-    void store.selectModel(value).then(() => void refreshResolvedSettings());
+    const value = customValue.trim();
+    if (value && value !== "__custom__") void persistEditorModel(value);
   };
 
   /** Local spend-limit draft; null means the persisted value is shown. */
@@ -1072,6 +1094,7 @@ export default function SettingsView({
             key={id}
             store={store}
             compatContextKey={compatContextKey}
+            showCompatEndpointEditor={showCompatEndpointEditor}
             compatFormConfig={compatFormConfig}
             compatFormStatus={ownCompatForm ? store.compatStatus : null}
             compatConfigLoadProblem={compatConfigLoadProblem}
@@ -1085,6 +1108,9 @@ export default function SettingsView({
             selectedDefinition={selectedDefinition}
             selectedModels={selectedModels}
             effectiveModel={effectiveModel}
+            selectedModelId={activeSelectedModel}
+            providerEditorKey={providerEditorKey}
+            selectionSaving={saveScope === "project" && projectRouteSaving}
             customActive={customActive}
             customValue={customValue}
             onProviderChange={(name) => void handleProviderChange(name)}

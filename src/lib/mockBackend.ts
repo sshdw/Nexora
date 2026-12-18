@@ -1562,6 +1562,8 @@ async function invoke(
         skipped_escapes: [],
         truncated: false,
       };
+    case "list_catalog_observations":
+      return {};
     case "get_setting":
       return settings.get(String(args.key)) ?? null;
     case "set_setting": {

@@ -24,6 +24,12 @@ export interface SupportedProvider {
   display_name: string;
   models: string[];
   fixed_catalog_route?: boolean;
+  /** The approved fresh-config choice; null is intentionally no default. */
+  default_model?: string | null;
+  /** Historical IDs on this exact connection, never selectable suggestions. */
+  retired_models?: string[];
+  redirected_models?: string[];
+  grandfathered_models?: string[];
 }
 
 /** List all configured providers (metadata only) via `list_providers`. */
@@ -301,6 +307,16 @@ export type ConnectionTestCategory =
   | "http_error";
 
 /** Secret-free diagnostic result returned by `test_provider_connection`. */
+export interface CatalogObservation {
+  freshness: "complete" | "partial" | "stale" | "invalidated";
+  observed_at: number | null;
+  current_models: string[];
+}
+
+export function listCatalogObservations(): Promise<Record<string, CatalogObservation>> {
+  return invoke<Record<string, CatalogObservation>>("list_catalog_observations");
+}
+
 export interface ConnectionTestResult {
   ok: boolean;
   latency_ms: number;

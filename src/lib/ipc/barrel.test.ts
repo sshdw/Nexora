@@ -127,6 +127,7 @@ const SNAPSHOT: readonly string[] = [
   "viewPromptSkill",
   "listConversationRunEvents",
   "listDebtItems",
+  "listCatalogObservations",
   "listModelCapabilities",
   "listPermissionRules",
   "listPrompts",

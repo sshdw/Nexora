@@ -239,8 +239,15 @@ enum CompactionOutcome {
     /// The plan existed but the summarizer failed; the history is
     /// untouched and the run continues uncompacted.
     Failed,
+    /// No built summarizer request fit the local input budget.
+    InputBudget(compaction::InputBudgetError),
     /// Cancellation was observed during the summarizer call.
     Cancelled,
+}
+
+enum SummaryError {
+    Provider(ExecutorError),
+    InputBudget(compaction::InputBudgetError),
 }
 
 /// Request-scoped inputs for one compaction attempt (Task T4). Bundles the
@@ -250,7 +257,7 @@ struct CompactionScope<'a> {
     model: &'a str,
     credential: &'a str,
     token: &'a CancellationToken,
-    context_limit: u64,
+    input_capacity: compaction::InputCapacity,
 }
 
 impl<'a> AgentRunner<'a> {
@@ -574,13 +581,18 @@ impl<'a> AgentRunner<'a> {
         self
     }
 
-    /// Set the model context window in tokens (Task T4). Enables the
-    /// proactive compaction trigger; without it only reactive overflow
-    /// recovery runs. `0` keeps the trigger dormant (no usable window).
+    /// Set the assessed window for this run. `None` retains the legacy unknown
+    /// policy; `Some(0)` is an assessed exhausted route.
     #[must_use]
-    pub(crate) fn with_context_limit(mut self, context_limit_tokens: u64) -> Self {
-        self.context_limit_tokens = Some(context_limit_tokens);
+    pub(crate) fn with_context_window(mut self, context_window: Option<u64>) -> Self {
+        self.context_limit_tokens = context_window;
         self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_context_limit(self, context_limit: u64) -> Self {
+        self.with_context_window(Some(context_limit))
     }
 
     /// Attach per-request model selection overrides (temperature /
@@ -694,9 +706,13 @@ impl<'a> AgentRunner<'a> {
         &self,
         scope: &CompactionScope<'_>,
         head: &[AiMessage],
-    ) -> Result<String, ExecutorError> {
-        let mut last_error = ExecutorError::Failure;
+    ) -> Result<String, SummaryError> {
+        let mut last_error = None;
+        let mut local_refusal = None;
         for percent in compaction::REMOVAL_PERCENTAGES {
+            if scope.token.is_cancelled() {
+                return Err(SummaryError::Provider(ExecutorError::Cancelled));
+            }
             let filtered = compaction::filter_tool_responses(head, percent);
             let request = AiRequest {
                 provider: scope.provider.to_string(),
@@ -712,6 +728,15 @@ impl<'a> AgentRunner<'a> {
                 model_config: self.model_config.clone(),
                 request_timeout: Some(self.request_timeout),
             };
+            // The wrapper and the actual filtered head both consume input.
+            // A later ladder rung may fit, but never dispatch this one unchecked.
+            if let Err(err) = scope
+                .input_capacity
+                .check(assembly::messages_size_tokens(&request.messages))
+            {
+                local_refusal = Some(err);
+                continue;
+            }
             match self
                 .executor
                 .execute(&request, scope.credential, scope.token)
@@ -721,15 +746,21 @@ impl<'a> AgentRunner<'a> {
                 }
                 Ok(_) => {
                     // An empty summary folds nothing: try the next rung.
-                    last_error = ExecutorError::Failure;
+                    last_error = Some(ExecutorError::Failure);
                 }
                 Err(ExecutorError::ContextLengthExceeded) => {
-                    last_error = ExecutorError::ContextLengthExceeded;
+                    last_error = Some(ExecutorError::ContextLengthExceeded);
                 }
-                Err(other) => return Err(other),
+                Err(other) => return Err(SummaryError::Provider(other)),
             }
         }
-        Err(last_error)
+        if let Some(error) = last_error {
+            Err(SummaryError::Provider(error))
+        } else if let Some(error) = local_refusal {
+            Err(SummaryError::InputBudget(error))
+        } else {
+            Err(SummaryError::Provider(ExecutorError::Failure))
+        }
     }
 
     /// Fold the older turns of `messages` into a summary in place (Task T4 / M16):
@@ -743,19 +774,18 @@ impl<'a> AgentRunner<'a> {
         reason: CompactionReason,
         scope: &CompactionScope<'_>,
     ) -> CompactionOutcome {
-        let usable = compaction::usable_context_tokens(scope.context_limit);
-        let budget = compaction::preserve_recent_budget(usable);
+        let budget = compaction::preserve_recent_budget(scope.input_capacity.tokens().unwrap_or(0));
         let plan = compaction::plan_compaction(messages, budget);
         if plan.summarize.is_empty() {
             return CompactionOutcome::NothingToFold;
         }
         let before_tokens = assembly::messages_size_tokens(messages);
-        let _freed = compaction::prune_tool_outputs(messages, &plan.retain);
-        let head: Vec<AiMessage> = messages[plan.summarize.clone()].to_vec();
+        let head = compaction::pruned_summary_head(messages, &plan);
         let structured =
             compaction::extract_structured_summary(&head, self.active_plan.as_deref(), &[]);
         match self.summarize(scope, &head) {
             Ok(raw_summary) => {
+                compaction::prune_tool_outputs(messages, &plan.retain);
                 let summary = compaction::merge_summary_with_preserved_sections(
                     Some(&raw_summary),
                     &structured,
@@ -777,9 +807,13 @@ impl<'a> AgentRunner<'a> {
                     after_tokens,
                 }
             }
-            Err(ExecutorError::Cancelled) => CompactionOutcome::Cancelled,
+            Err(SummaryError::Provider(ExecutorError::Cancelled)) => CompactionOutcome::Cancelled,
             Err(_) if scope.token.is_cancelled() => CompactionOutcome::Cancelled,
-            Err(_) => CompactionOutcome::Failed,
+            Err(SummaryError::InputBudget(error)) => CompactionOutcome::InputBudget(error),
+            Err(SummaryError::Provider(_)) => {
+                compaction::prune_tool_outputs(messages, &plan.retain);
+                CompactionOutcome::Failed
+            }
         }
     }
 
@@ -854,6 +888,17 @@ impl<'a> AgentRunner<'a> {
                 );
                 Ok(())
             }
+            CompactionOutcome::InputBudget(error) => {
+                observe_transition(RunState::Compacting, RunState::Running);
+                dispatch::emit(
+                    self.event_sender.as_ref(),
+                    AgentRunEvent::CompactionFailed {
+                        reason: reason_text,
+                    },
+                );
+                observe_transition(RunState::Running, RunState::Failed);
+                Err(AgentError::InputBudget(error))
+            }
             CompactionOutcome::NothingToFold | CompactionOutcome::Failed => {
                 observe_transition(RunState::Compacting, RunState::Running);
                 dispatch::emit(
@@ -925,7 +970,11 @@ impl<'a> AgentRunner<'a> {
         // model window the proactive trigger compares against (`0` keeps the
         // trigger dormant; reactive overflow recovery needs no window).
         let mut governor = ContextGovernor::new();
-        let context_limit = self.context_limit_tokens.unwrap_or(0);
+        let input_capacity =
+            compaction::InputCapacity::for_route(provider, model, self.context_limit_tokens);
+        input_capacity
+            .check(prompts::minimum_prompt_tokens(user_request, self.is_plan))
+            .map_err(AgentError::InputBudget)?;
         // History opens with the fixed agent system prompt, the retained
         // conversation tail and the user request, budgeted to the model
         // window (smart context assembly in `prompts`). With the `assembly`
@@ -958,7 +1007,8 @@ impl<'a> AgentRunner<'a> {
                 self.project_instructions.as_deref(),
                 opening_request,
             )
-        };
+        }
+        .map_err(AgentError::InputBudget)?;
         if let Some(current) = messages.last_mut() {
             if current.role == AiRole::User {
                 current.attachments.clone_from(&self.current_attachments);
@@ -971,6 +1021,22 @@ impl<'a> AgentRunner<'a> {
                 }
             }
         }
+        // Check the opening after attaching typed input and Plan instructions.
+        // This also applies with smart assembly disabled.
+        input_capacity
+            .check(assembly::messages_size_tokens(&messages))
+            .map_err(AgentError::InputBudget)?;
+        if messages.last().is_some_and(|current| {
+            input_capacity.tokens().is_some() && !current.content.starts_with(user_request)
+        }) {
+            // Optional context may be fitted, but never silently truncate the
+            // user's mandatory text when that context consumes the remainder.
+            return Err(AgentError::InputBudget(compaction::InputBudgetError {
+                available: input_capacity.tokens().unwrap_or(0),
+                estimated: prompts::minimum_prompt_tokens(opening_request, self.is_plan),
+            }));
+        }
+
         // Size-seed the existing threshold path: when the assembled opening
         // window itself crosses 0.8, the next step boundary compacts through
         // the unchanged governor/decide + compaction-event path (the usage is
@@ -978,13 +1044,13 @@ impl<'a> AgentRunner<'a> {
         // stays dormant and the first real turn overwrites the seed). Part of
         // the smart-assembly path: skipped with the `assembly` flag off.
         if self.run_flags.assembly {
-            if let Some(window) = self.context_limit_tokens.filter(|window| *window > 0) {
+            if let Some(usable_input) = input_capacity.tokens() {
                 let estimated = assembly::messages_size_tokens(&messages);
                 let mut hook = ProactiveHook::new();
                 // Loud terminal arm: a fresh hook cannot have fired, so an
                 // `Err` here is a model bug — surface it through the existing
                 // `ContextExhausted` terminal instead of silently proceeding.
-                match hook.poll(estimated, window) {
+                match hook.poll_for_input_budget(estimated, usable_input) {
                     Ok(true) => governor.observe(Some(TokenUsage {
                         input_tokens: estimated,
                         output_tokens: 0,
@@ -1067,7 +1133,7 @@ impl<'a> AgentRunner<'a> {
                     model,
                     credential,
                     token: control.map_or(&idle_token, RunControl::token),
-                    context_limit,
+                    input_capacity,
                 };
                 self.execute_compaction_cycle(
                     &mut messages,
@@ -1077,7 +1143,7 @@ impl<'a> AgentRunner<'a> {
                     &mut record,
                 )?;
             }
-            match governor.decide(&messages, context_limit) {
+            match governor.decide_for_input_budget(&messages, input_capacity) {
                 ContextAction::Proceed => {}
                 ContextAction::Exhausted => {
                     observe_transition(RunState::Running, RunState::Failed);
@@ -1089,7 +1155,7 @@ impl<'a> AgentRunner<'a> {
                         model,
                         credential,
                         token: control.map_or(&idle_token, RunControl::token),
-                        context_limit,
+                        input_capacity,
                     };
                     self.execute_compaction_cycle(
                         &mut messages,
@@ -1199,7 +1265,7 @@ impl<'a> AgentRunner<'a> {
                         model,
                         credential,
                         token,
-                        context_limit,
+                        input_capacity,
                     };
                     self.execute_compaction_cycle(
                         &mut messages,
@@ -1559,6 +1625,113 @@ mod tests {
             events.push(event);
         }
         events
+    }
+
+    #[test]
+    fn d03_r5_in_run_compaction_refuses_all_oversize_summary_rungs() {
+        use crate::infrastructure::repository::agent_runs::AgentRunRepository;
+        use crate::infrastructure::repository::conversations::ConversationRepository;
+
+        for reason in [
+            CompactionReason::Manual,
+            CompactionReason::Threshold { ratio_milli: 990 },
+            CompactionReason::Overflow,
+        ] {
+            let ws = temp_workspace();
+            let db = crate::infrastructure::database::in_memory_database();
+            let conversation_id = ConversationRepository::new(&db)
+                .create("In-run capacity", "active")
+                .unwrap();
+            let mut record = ActiveRunRecord::start(
+                RunRecorder::new(&db).with_conversation(conversation_id),
+                "fixture",
+                "supervised",
+            );
+            let fake = FakeExecutor::new(vec![Ok(text_response("unexpected summary"))]);
+            let (tx, rx) = channel();
+            let runner = AgentRunner::new(&fake, &ws).with_event_sender(tx);
+            let mut history =
+                history_exchange("old text to fold", &"long ordinary output ".repeat(600));
+            history.extend(history_exchange(
+                "recent text to retain",
+                &"recent ".repeat(1_200),
+            ));
+            let original = history.clone();
+            let token = CancellationToken::new();
+            let scope = CompactionScope {
+                provider: "ollama",
+                model: "fixture",
+                credential: "fixture-only",
+                token: &token,
+                input_capacity: compaction::InputCapacity::Assessed(250),
+            };
+            let result = runner.execute_compaction_cycle(
+                &mut history,
+                &mut ContextGovernor::new(),
+                reason,
+                &scope,
+                &mut Some(&mut record),
+            );
+            assert!(
+                matches!(result, Err(AgentError::InputBudget(err)) if err.available == 250 && err.estimated > 250)
+            );
+            assert!(fake.requests.borrow().is_empty());
+            assert_eq!(history, original);
+            let events = drain_events(&rx);
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, AgentRunEvent::CompactionFailed { .. })));
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                AgentRunEvent::CompactionFinished { .. } | AgentRunEvent::ContextCompacted { .. }
+            )));
+            assert!(AgentRunRepository::new(&db)
+                .latest_compaction(conversation_id)
+                .unwrap()
+                .is_none());
+            let _ = fs::remove_dir_all(&ws);
+        }
+    }
+
+    #[test]
+    fn d03_r5_only_the_first_fitting_summary_rung_is_sent() {
+        let ws = temp_workspace();
+        let fake = FakeExecutor::new(vec![Ok(text_response("fits on the reduced rung"))]);
+        let runner = AgentRunner::new(&fake, &ws);
+        let head = vec![
+            user_message("Preserve the ordinary prompt"),
+            AiMessage {
+                role: AiRole::Tool,
+                content: String::new(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: Some(crate::application::execution::AiToolResult {
+                    call_id: "fixture-call".into(),
+                    name: "fixture-tool".into(),
+                    content: "large output ".repeat(180),
+                }),
+            },
+        ];
+        let reduced = compaction::filter_tool_responses(&head, 10);
+        let fitting = compaction::summary_prompt_for_slice(&reduced);
+        let cap = compaction::estimate_tokens(&fitting);
+        assert!(compaction::estimate_tokens(&compaction::summary_prompt_for_slice(&head)) > cap);
+        let token = CancellationToken::new();
+        let scope = CompactionScope {
+            provider: "ollama",
+            model: "fixture",
+            credential: "fixture-only",
+            token: &token,
+            input_capacity: compaction::InputCapacity::Assessed(cap),
+        };
+        assert!(
+            matches!(runner.summarize(&scope, &head), Ok(text) if text == "fits on the reduced rung")
+        );
+        let captured = fake.requests.borrow();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].messages[0].content, fitting);
+        assert!(captured[0].tools.is_empty());
+        fs::remove_dir_all(ws).unwrap();
     }
 
     #[test]
@@ -2306,7 +2479,8 @@ mod tests {
             &history,
             Some(&summary),
             "current question",
-        );
+        )
+        .unwrap();
 
         for enabled in [true, false] {
             let ws = temp_workspace();

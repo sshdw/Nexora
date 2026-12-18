@@ -100,7 +100,9 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
       <LocaleProvider>
         <ProviderSection store={{ ...store, capabilities: [existing], ...patch }}
           selectedDefinition={definition} selectedModels={definition.models}
-          effectiveModel={existing.model_id} customActive={false} customValue=""
+          effectiveModel={existing.model_id} selectedModelId={existing.model_id}
+          showCompatEndpointEditor={false} providerEditorKey="personal" selectionSaving={false}
+          customActive={false} customValue=""
           onProviderChange={vi.fn()} onModelSelect={vi.fn()} onCustomDraftChange={vi.fn()}
           onCustomCommit={vi.fn()} />
       </LocaleProvider>
@@ -119,6 +121,15 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
     expect(screen.getByRole("alert").textContent).toContain("Any previous results may be out of date");
     expect((screen.getByLabelText("Context window (tokens)") as HTMLInputElement).value).toBe("123456");
     expect(screen.queryByText(/Model list reachable/)).toBeNull();
+    view.rerender(section({ catalogObservations: { openai: {
+      freshness: "partial", observed_at: 1700000000, current_models: ["other"],
+    } } }));
+    expect(screen.getByText(/Partial listing. Missing entries are not ruled out/)).toBeTruthy();
+    expect((screen.getByLabelText("Context window (tokens)") as HTMLInputElement).value).toBe("123456");
+    view.rerender(section({ catalogObservations: { openai: {
+      freshness: "invalidated", observed_at: null, current_models: [],
+    } } }));
+    expect(screen.getByText("The previous listing no longer applies to this connection.")).toBeTruthy();
   });
 
   it("gates ChatGPT OAuth sign-in behind explicit experimental/ToS acknowledgment and gives the subscription no API-key input", () => {
@@ -316,6 +327,10 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
           selectedDefinition={store.providers[1]!.supported}
           selectedModels={["gpt-5.6-terra"]}
           effectiveModel="gpt-5.6-terra"
+          selectedModelId="gpt-5.6-terra"
+          providerEditorKey="personal/chatgpt_subscription"
+          selectionSaving={false}
+          showCompatEndpointEditor={false}
           customActive={false}
           customValue=""
           onProviderChange={vi.fn()}

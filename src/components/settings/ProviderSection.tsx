@@ -3,7 +3,7 @@
 //! the handlers stay in the parent so a section round trip preserves the
 //! typed draft exactly as before the split.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import {
   testProviderConnection,
@@ -36,6 +36,7 @@ import SettingSourceBadge from "./SettingSourceBadge";
 export interface ProviderSectionProps {
   store: ProvidersStore;
   compatContextKey?: string | null;
+  showCompatEndpointEditor: boolean;
   compatFormConfig?: CompatConfig | null;
   compatFormStatus?: CompatStatus | null;
   compatScopePending?: boolean;
@@ -46,8 +47,11 @@ export interface ProviderSectionProps {
   onRetryProviderScope?: () => void;
   selectedDefinition: SupportedProvider | null;
   selectedModels: string[];
-  /** The persisted selection, or the provider default. */
+  /** Persisted model when it is in the selected provider's offered list. */
   effectiveModel: string | null;
+  selectedModelId: string | null;
+  providerEditorKey: string;
+  selectionSaving: boolean;
   /** Non-null means the Custom… option is active. */
   customActive: boolean;
   customValue: string;
@@ -65,6 +69,7 @@ export interface ProviderSectionProps {
 export default function ProviderSection({
   store,
   compatContextKey,
+  showCompatEndpointEditor,
   compatFormConfig,
   compatFormStatus,
   compatScopePending,
@@ -76,6 +81,9 @@ export default function ProviderSection({
   selectedDefinition,
   selectedModels,
   effectiveModel,
+  selectedModelId,
+  providerEditorKey,
+  selectionSaving,
   customActive,
   customValue,
   onProviderChange,
@@ -89,19 +97,21 @@ export default function ProviderSection({
   onScopeBlockedError,
 }: ProviderSectionProps) {
   const { t } = useStrings();
-  const activeModelId = customActive
-    ? customValue.trim()
-    : (effectiveModel ?? "");
-  const activeCapabilities: ConnectionModelCapabilities | null =
-    selectedDefinition && activeModelId
-      ? (store.capabilities?.find(
-          (c) =>
-            c.connection_id === selectedDefinition.name &&
-            c.model_id === activeModelId
-        ) ??
-        store.selectedCapabilities ??
-        null)
-      : null;
+  // Draft custom IDs are not committed model choices. Resolve only the
+  // displayed persisted pair, including the historical selected cache
+  // when that cache itself belongs to this exact connection and model.
+  const activeModelId = selectedModelId;
+  const selectionEntry = (key: "provider.selected" | "provider.model") => {
+    const entry = resolvedEntries?.[key];
+    return saveScope === "personal" &&
+      (entry?.source === "project" || entry?.source === "session") ? undefined : entry;
+  };
+  const matchesRoute = (cap: ConnectionModelCapabilities) =>
+    cap.connection_id === selectedDefinition?.name && cap.model_id === activeModelId;
+  const cached = store.selectedCapabilities;
+  const activeCapabilities = selectedDefinition && activeModelId
+    ? store.capabilities?.find(matchesRoute) ?? (cached && matchesRoute(cached) ? cached : null)
+    : null;
 
   const catalogCheck = selectedDefinition?.fixed_catalog_route
     ? store.catalogChecks?.[selectedDefinition.name]
@@ -117,15 +127,51 @@ export default function ProviderSection({
         >
           {t("settings.capabilitiesRefreshMeta")}
         </Button>
-        <CatalogCheckFeedback check={catalogCheck} />
+        <CatalogCheckFeedback
+          check={catalogCheck}
+          observation={store.catalogObservations?.[selectedDefinition.name]}
+        />
       </>
     );
 
-  const [ctxDraft, setCtxDraft] = useState("");
-  const [effortsDraft, setEffortsDraft] = useState<string[]>([]);
-  const [thinkingDraft, setThinkingDraft] = useState(false);
-  const [toolsDraft, setToolsDraft] = useState(false);
-  const [attachmentsDraft, setAttachmentsDraft] = useState(false);
+  const capabilityKey = JSON.stringify([providerEditorKey, activeModelId]);
+  const [capabilityDraft, setCapabilityDraft] = useState<{
+    key: string;
+    source: ConnectionModelCapabilities;
+    fields: {
+      context: string;
+      efforts: string[];
+      thinking: boolean;
+      tools: boolean;
+      attachments: boolean;
+    };
+  } | null>(null);
+  // Recompute from the exact snapshot whenever either the route or evidence
+  // changes. There is no effect or render that can show another route's edits.
+  const detectedValues = {
+    context: String(activeCapabilities?.context_window ?? ""),
+    efforts: activeCapabilities?.supported_efforts ?? [],
+    thinking: activeCapabilities?.supports_thinking ?? false,
+    tools: activeCapabilities?.supports_tools ?? false,
+    attachments: activeCapabilities?.supports_attachments ?? false,
+  };
+  const initialFields = (draft: typeof capabilityDraft) =>
+    draft?.key === capabilityKey && draft.source === activeCapabilities
+      ? draft.fields : detectedValues;
+  const ctxDraft = initialFields(capabilityDraft);
+  const updateCapabilityDraft = (change:
+    Partial<typeof detectedValues> | ((current: typeof detectedValues) => Partial<typeof detectedValues>)
+  ) => {
+    if (!activeCapabilities) return;
+    setCapabilityDraft((prior) => {
+      const current = initialFields(prior);
+      return {
+        key: capabilityKey,
+        source: activeCapabilities,
+        fields: { ...current, ...(typeof change === "function" ? change(current) : change) },
+      };
+    });
+  };
 
   const isCompat = selectedDefinition?.name === "openai_compat";
   const isPlan = selectedDefinition?.name === CHATGPT_PLAN_PROVIDER;
@@ -145,44 +191,32 @@ export default function ProviderSection({
   const [localTestResults, setLocalTestResults] = useState<
     Partial<Record<LocalProviderId, ConnectionTestResult>>
   >({});
-  useEffect(() => {
-    if (!activeCapabilities) return;
-    setCtxDraft(
-      activeCapabilities.context_window !== null
-        ? String(activeCapabilities.context_window)
-        : ""
-    );
-    setEffortsDraft(activeCapabilities.supported_efforts);
-    setThinkingDraft(activeCapabilities.supports_thinking);
-    setToolsDraft(activeCapabilities.supports_tools);
-    setAttachmentsDraft(activeCapabilities.supports_attachments);
-  }, [activeCapabilities]);
-
-  const toggleEffort = (level: string) => {
-    setEffortsDraft((prev) =>
-      prev.includes(level) ? prev.filter((x) => x !== level) : [...prev, level]
-    );
-  };
+  const toggleEffort = (level: string) => updateCapabilityDraft((draft) => ({
+    efforts: draft.efforts.includes(level)
+      ? draft.efforts.filter((item) => item !== level)
+      : [...draft.efforts, level],
+  }));
 
   const handleSaveOverride = async () => {
-    if (!selectedDefinition || !activeModelId || !store.setCapabilityOverride) {
+    if (selectionSaving || !selectedDefinition || !activeModelId ||
+        !activeCapabilities || !store.setCapabilityOverride) {
       return;
     }
     if (saveScope === "project" && !hasProjectWorkspace) {
       onScopeBlockedError?.(t("settings.capabilitiesScopeMissingWorkspace"));
       return;
     }
-    const parsedCtx = Number.parseInt(ctxDraft.trim(), 10);
+    const parsedCtx = Number.parseInt(ctxDraft.context.trim(), 10);
     const updated = await store.setCapabilityOverride(
       selectedDefinition.name,
       activeModelId,
       {
         context_window:
           Number.isFinite(parsedCtx) && parsedCtx > 0 ? parsedCtx : null,
-        supported_efforts: effortsDraft,
-        supports_thinking: thinkingDraft,
-        supports_tools: toolsDraft,
-        supports_attachments: attachmentsDraft,
+        supported_efforts: ctxDraft.efforts,
+        supports_thinking: ctxDraft.thinking,
+        supports_tools: ctxDraft.tools,
+        supports_attachments: ctxDraft.attachments,
       },
       saveScope
     );
@@ -190,7 +224,7 @@ export default function ProviderSection({
   };
 
   const handleClearOverride = async () => {
-    if (!selectedDefinition || !activeModelId) {
+    if (selectionSaving || !selectedDefinition || !activeModelId || !activeCapabilities) {
       return;
     }
     if (saveScope === "project" && !hasProjectWorkspace) {
@@ -321,12 +355,13 @@ export default function ProviderSection({
               <label className="nex-settings-row-title" htmlFor="provider-select">
                 {t("settings.providerLabel")}
               </label>
-              <SettingSourceBadge entry={resolvedEntries?.["provider.selected"]} />
+              <SettingSourceBadge entry={selectionEntry("provider.selected")} />
             </div>
           </div>
           <div className="nex-settings-row-control nex-settings-select-wide">
             <Select
               id="provider-select"
+              disabled={selectionSaving}
               value={selectedDefinition?.name ?? ""}
               placeholder={t("settings.selectProvider")}
               options={[
@@ -355,7 +390,7 @@ export default function ProviderSection({
               <label className="nex-settings-row-title" htmlFor="model-select">
                 {t("settings.modelLabel")}
               </label>
-              <SettingSourceBadge entry={resolvedEntries?.["provider.model"]} />
+              <SettingSourceBadge entry={selectionEntry("provider.model")} />
             </div>
             {!isPlan &&
               selectedDefinition &&
@@ -371,9 +406,10 @@ export default function ProviderSection({
               value={
                 !isPlan && customActive
                   ? "__custom__"
-                  : (effectiveModel ?? selectedModels[0] ?? "")
+                  : (effectiveModel ?? "")
               }
-              disabled={selectedModels.length === 0}
+              placeholder={t("conv.modelNone")}
+              disabled={selectionSaving || selectedModels.length === 0}
               options={[
                 ...(selectedModels.length === 0
                   ? [
@@ -421,6 +457,7 @@ export default function ProviderSection({
                 className="nex-input"
                 type="text"
                 value={customValue}
+                disabled={selectionSaving}
                 placeholder={t("settings.customModelPh")}
                 onChange={(event) => onCustomDraftChange(event.target.value)}
                 onBlur={onCustomCommit}
@@ -440,7 +477,7 @@ export default function ProviderSection({
         </p>
       )}
 
-      {isCompat && (
+      {showCompatEndpointEditor && (
         // Only the scope-bound editor should reset when its ownership changes.
         <CompatEndpointEditor
           key={compatContextKey ?? undefined}
@@ -452,6 +489,10 @@ export default function ProviderSection({
           onRetryCompatConfig={onRetryCompatConfig}
           providerScopeReadFailed={providerScopeReadFailed}
         />
+      )}
+
+      {selectedDefinition && activeModelId && !activeCapabilities && (
+        <p className="nex-settings-hint" role="status">{t("settings.capabilitiesUnknown")}</p>
       )}
 
       {selectedDefinition && activeModelId && activeCapabilities && (
@@ -482,8 +523,8 @@ export default function ProviderSection({
                 className="nex-input"
                 type="number"
                 min={1}
-                value={ctxDraft}
-                onChange={(e) => setCtxDraft(e.target.value)}
+                value={ctxDraft.context}
+                onChange={(e) => updateCapabilityDraft({ context: e.target.value })}
               />
             </div>
 
@@ -495,7 +536,7 @@ export default function ProviderSection({
                 {(["low", "medium", "high", "xhigh"] as const).map((level) => (
                   <label key={level} className="nex-capabilities-check">
                     <Checkbox
-                      checked={effortsDraft.includes(level)}
+                      checked={ctxDraft.efforts.includes(level)}
                       onCheckedChange={() => toggleEffort(level)}
                     />
                     <span>{level}</span>
@@ -507,22 +548,22 @@ export default function ProviderSection({
             <div className="nex-capabilities-toggles">
               <label className="nex-capabilities-check">
                 <Checkbox
-                  checked={thinkingDraft}
-                  onCheckedChange={setThinkingDraft}
+                  checked={ctxDraft.thinking}
+                  onCheckedChange={(value) => updateCapabilityDraft({ thinking: value })}
                 />
                 <span>{t("settings.capabilitiesThinking")}</span>
               </label>
               <label className="nex-capabilities-check">
                 <Checkbox
-                  checked={toolsDraft}
-                  onCheckedChange={setToolsDraft}
+                  checked={ctxDraft.tools}
+                  onCheckedChange={(value) => updateCapabilityDraft({ tools: value })}
                 />
                 <span>{t("settings.capabilitiesTools")}</span>
               </label>
               <label className="nex-capabilities-check">
                 <Checkbox
-                  checked={attachmentsDraft}
-                  onCheckedChange={setAttachmentsDraft}
+                  checked={ctxDraft.attachments}
+                  onCheckedChange={(value) => updateCapabilityDraft({ attachments: value })}
                 />
                 <span>{t("settings.capabilitiesAttachments")}</span>
               </label>
@@ -531,6 +572,7 @@ export default function ProviderSection({
             <div className="nex-capabilities-actions">
               <Button
                 variant="secondary"
+                disabled={selectionSaving}
                 onClick={() => void handleSaveOverride()}
               >
                 {t("settings.capabilitiesSaveOverride")}
@@ -538,6 +580,7 @@ export default function ProviderSection({
               {activeCapabilities.has_manual_override && (
                 <Button
                   variant="quiet"
+                  disabled={selectionSaving}
                   onClick={() => void handleClearOverride()}
                 >
                   {t("settings.capabilitiesClearOverride")}

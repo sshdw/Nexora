@@ -24,7 +24,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CompatConfig } from "../lib/tauri";
+import type { CompatConfig, SupportedProvider } from "../lib/tauri";
 import { useAppearance } from "../lib/useAppearance";
 import { useAutonomy } from "../lib/useAutonomy";
 import { LocaleProvider } from "../lib/useLocale";
@@ -46,7 +46,7 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
   const failNext = { command: "" };
   const confirmFail = { active: false };
   const state = {
-    supported: [] as { name: string; display_name: string; models: string[] }[],
+    supported: [] as SupportedProvider[],
     configured: [] as { id: number; name: string; display_name: string }[],
     credentialed: new Set<string>(),
     webCreds: new Set<string>(),
@@ -67,6 +67,7 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
         supports_tools?: boolean | null;
       }
     >(),
+    refreshedCapabilities: new Map<string, { modelId: string; contextWindow: number }>(),
     nextProviderId: 7,
     nextCompatConfig: null as Promise<CompatConfig> | null,
     nextCompatSave: null as Promise<void> | null,
@@ -380,6 +381,13 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
         }
         case "refresh_provider_model_metadata": {
           const { connectionId } = args as { connectionId: string };
+          const refreshed = state.refreshedCapabilities.get(connectionId);
+          if (refreshed) return [{
+            ...buildCap(connectionId, refreshed.modelId),
+            context_window: refreshed.contextWindow,
+            provenance: "api_metadata",
+            has_manual_override: false,
+          }];
           if (connectionId === "ollama") {
             return [
               {
@@ -485,6 +493,7 @@ beforeEach(() => {
   state.workspaceRootOverride = "/tmp/workspace";
   state.workspaceRegistryRoot = null;
   state.capOverrides = new Map();
+  state.refreshedCapabilities = new Map();
   state.nextProviderId = 7;
   state.nextCompatConfig = null;
   state.nextCompatSave = null;
@@ -751,6 +760,254 @@ describe("SettingsView — in-page search", () => {
         screen.getByRole("heading", { name: "Agent & budgets" })
       ).toBeInTheDocument()
     );
+  });
+});
+
+describe("SettingsView — exact provider and model scope", () => {
+  const configureDifferentScopes = () => {
+    state.supported = [
+      { name: "openai", display_name: "OpenAI", models: ["same-slug", "a-next"] },
+      { name: "anthropic", display_name: "Anthropic", models: ["same-slug", "b-next"] },
+    ];
+    state.settings.set("provider.selected", "openai");
+    state.settings.set("provider.model", "same-slug");
+    state.projectSettings.set("provider.selected", "anthropic");
+    state.projectSettings.set("provider.model", "same-slug");
+  };
+
+  it("edits the durable pair in the selected scope when the other connection has the same slug", async () => {
+    configureDifferentScopes();
+    const view = renderSettings();
+    fireEvent.click(railButton("Provider & model"));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_resolved_settings", { sessionOverrides: null }));
+    await waitFor(() => expect(screen.getByLabelText("Model")).toHaveTextContent("same-slug"));
+    fireEvent.click(screen.getByLabelText("Model"));
+    const wrongScope = screen.queryByRole("option", { name: "b-next" });
+    // On the regression the real parent offered B's model and silently
+    // persisted it on personal connection A.
+    if (wrongScope) {
+      fireEvent.click(wrongScope);
+      await waitFor(() => expect(state.settings.get("provider.model")).not.toBe("same-slug"));
+    }
+    expect(state.settings.get("provider.model")).toBe("same-slug");
+    expect(screen.getByLabelText("Provider")).toHaveTextContent("OpenAI");
+    fireEvent.click(screen.getByRole("option", { name: "a-next" }));
+    await waitFor(() => expect(state.settings.get("provider.model")).toBe("a-next"));
+    expect(state.settings.get("provider.selected")).toBe("openai");
+    expect(state.projectSettings.get("provider.model")).toBe("same-slug");
+
+    fireEvent.click(screen.getByLabelText("Model"));
+    fireEvent.click(screen.getByRole("option", { name: "Custom…" }));
+    const custom = screen.getByLabelText("Custom model ID");
+    fireEvent.change(custom, { target: { value: "personal/custom" } });
+    fireEvent.keyDown(custom, { key: "Enter" });
+    await waitFor(() => expect(state.settings.get("provider.model")).toBe("personal/custom"));
+
+    fireEvent.click(screen.getByRole("radio", { name: "Project (.nexora)" }));
+    expect(screen.getByLabelText("Provider")).toHaveTextContent("Anthropic");
+    expect(screen.getByLabelText("Model")).toHaveTextContent("same-slug");
+    fireEvent.click(screen.getByLabelText("Model"));
+    fireEvent.click(screen.getByRole("option", { name: "b-next" }));
+    await waitFor(() => expect(state.projectSettings.get("provider.model")).toBe("b-next"));
+    expect(state.projectSettings.get("provider.selected")).toBe("anthropic");
+    expect(state.settings.get("provider.model")).toBe("personal/custom");
+
+    view.unmount();
+    state.workspaceRootOverride = null;
+    state.projectSettings.clear();
+    renderSettings({ workspaceRoot: null });
+    fireEvent.click(railButton("Provider & model"));
+    await waitFor(() => expect(screen.getByLabelText("Model")).toHaveTextContent("personal/custom"));
+    expect(screen.getByLabelText("Provider")).toHaveTextContent("OpenAI");
+    expect(state.settings.get("provider.model")).toBe("personal/custom");
+  });
+
+  it("pins an inherited provider before a Project model write and keeps it on reload", async () => {
+    configureDifferentScopes();
+    state.projectSettings.clear();
+    const view = renderSettings();
+    fireEvent.click(railButton("Provider & model"));
+    await waitFor(() => expect(screen.getByLabelText("Model")).toHaveTextContent("same-slug"));
+    fireEvent.click(screen.getByRole("radio", { name: "Project (.nexora)" }));
+    fireEvent.click(screen.getByLabelText("Model"));
+    fireEvent.click(screen.getByRole("option", { name: "a-next" }));
+    await waitFor(() => expect(state.projectSettings.get("provider.model")).toBe("a-next"));
+    expect(state.projectSettings.get("provider.selected")).toBe("openai");
+    const written = mockInvoke.mock.calls.filter(([command]) => command === "save_scoped_setting");
+    expect(written.map(([, args]) => args)).toEqual([
+      { scope: "project", key: "provider.selected", value: "openai", sessionOverrides: null },
+      { scope: "project", key: "provider.model", value: "a-next", sessionOverrides: null },
+    ]);
+    expect(state.settings.get("provider.model")).toBe("same-slug");
+
+    view.unmount();
+    state.settings.set("provider.selected", "anthropic");
+    state.settings.set("provider.model", "b-next");
+    renderSettings();
+    fireEvent.click(railButton("Provider & model"));
+    await waitFor(() => expect(screen.getByLabelText("Model")).toHaveTextContent("b-next"));
+    fireEvent.click(screen.getByRole("radio", { name: "Project (.nexora)" }));
+    expect(screen.getByLabelText("Provider")).toHaveTextContent("OpenAI");
+    expect(screen.getByLabelText("Model")).toHaveTextContent("a-next");
+  });
+
+  it("does not display or check the first offer when the model is unset", async () => {
+    configureDifferentScopes();
+    state.projectSettings.clear();
+    state.settings.delete("provider.model");
+    renderSettings();
+    fireEvent.click(railButton("Provider & model"));
+    const model = screen.getByLabelText("Model");
+    await waitFor(() => expect(model).toHaveTextContent("No model selected"));
+    expect(state.settings.has("provider.model")).toBe(false);
+    fireEvent.click(model);
+    const first = screen.getByRole("option", { name: "same-slug" });
+    expect(first).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("option", { name: "a-next" })).toHaveAttribute("aria-selected", "false");
+    fireEvent.click(first);
+    await waitFor(() => expect(state.settings.get("provider.model")).toBe("same-slug"));
+  });
+
+  it("quarantines stale capability drafts and only saves exact metadata to its project connection", async () => {
+    configureDifferentScopes();
+    state.capOverrides.set("openai::same-slug", { context_window: 321_000, supports_tools: false });
+    renderSettings();
+    fireEvent.click(railButton("Provider & model"));
+    fireEvent.click(await screen.findByText("Model capabilities & overrides"));
+    const personal = screen.getByLabelText("Context window (tokens)");
+    await waitFor(() => expect(personal).toHaveValue(321000));
+    fireEvent.change(personal, { target: { value: "999000" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Project (.nexora)" }));
+    expect(screen.getByLabelText("Provider")).toHaveTextContent("Anthropic");
+    expect(screen.getByLabelText("Model")).toHaveTextContent("same-slug");
+    expect(screen.queryByLabelText("Context window (tokens)")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save override" })).toBeNull();
+    expect(state.capOverrides.has("anthropic::same-slug")).toBe(false);
+
+    state.refreshedCapabilities.set("anthropic", { modelId: "same-slug", contextWindow: 32_000 });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh API metadata" }));
+    fireEvent.click(await screen.findByText("Model capabilities & overrides"));
+    const project = await screen.findByLabelText("Context window (tokens)");
+    expect(project).toHaveValue(32000);
+    fireEvent.change(project, { target: { value: "24000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save override" }));
+    await waitFor(() => expect(state.capOverrides.get("anthropic::same-slug")?.context_window).toBe(24000));
+    expect(state.capOverrides.get("openai::same-slug")).toEqual({ context_window: 321_000, supports_tools: false });
+    expect(JSON.parse(state.projectSettings.get("provider.capability_overrides") ?? "{}").context_window).toBe(24000);
+    expect(state.settings.has("provider.capability_overrides")).toBe(false);
+  });
+});
+
+describe("SettingsView — new selections on routes with historical IDs", () => {
+  const configureCatalog = () => {
+    state.supported = [
+      { name: "openai", display_name: "OpenAI", models: ["gpt-5.2"], retired_models: ["o3"] },
+      {
+        name: "gemini", display_name: "Gemini", models: ["gemini-3-flash-preview"],
+        redirected_models: ["gemini-2.5-pro"], grandfathered_models: ["gemini-2.5-flash-lite"],
+      },
+      { name: "openrouter", display_name: "OpenRouter", models: ["o3"] },
+    ];
+    state.settings.set("provider.selected", "openai");
+    state.settings.set("provider.model", "gpt-5.2");
+    state.settings.set("provider.effort", "high");
+  };
+  const enterCustom = async (value: string, via: "Enter" | "blur") => {
+    fireEvent.click(screen.getByLabelText("Model"));
+    fireEvent.click(screen.getByRole("option", { name: "Custom…" }));
+    const input = screen.getByLabelText("Custom model ID");
+    fireEvent.change(input, { target: { value } });
+    await act(async () => {
+      if (via === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+      else fireEvent.blur(input);
+    });
+  };
+  const openProviders = async () => {
+    const view = renderSettings();
+    fireEvent.click(railButton("Provider & model"));
+    await waitFor(() => expect(screen.getByLabelText("Model")).toBeEnabled());
+    return view;
+  };
+  const chooseProject = async (currentModel: string) => {
+    fireEvent.click(screen.getByRole("radio", { name: "Project (.nexora)" }));
+    await waitFor(() => expect(screen.getByLabelText("Model")).toHaveTextContent(currentModel));
+    expect(screen.getByLabelText("Model")).toBeEnabled();
+  };
+
+  it.each([
+    { label: "Project inheriting OpenAI", project: true, pinGemini: false, id: "o3", via: "Enter" },
+    { label: "Project pinned to Gemini", project: true, pinGemini: true, id: "gemini-2.5-pro", via: "blur" },
+    { label: "Personal OpenAI", project: false, pinGemini: false, id: "o3", via: "Enter" },
+  ] as const)("refuses a new historical ID in $label without any settings write", async ({
+    project, pinGemini, id, via,
+  }) => {
+    configureCatalog();
+    const currentModel = pinGemini ? "gemini-3-flash-preview" : "gpt-5.2";
+    if (pinGemini) {
+      state.projectSettings.set("provider.selected", "gemini");
+      state.projectSettings.set("provider.model", currentModel);
+    }
+    const view = await openProviders();
+    if (project) await chooseProject(currentModel);
+    await enterCustom(id, via);
+
+    expect([...state.projectSettings]).toEqual(pinGemini
+      ? [["provider.selected", "gemini"], ["provider.model", currentModel]]
+      : []);
+    expect([...state.settings]).toEqual([
+      ["provider.selected", "openai"], ["provider.model", "gpt-5.2"], ["provider.effort", "high"],
+    ]);
+    expect(mockInvoke.mock.calls.filter(([command]) =>
+      command === "save_scoped_setting" || command === "set_setting"
+    )).toEqual([]);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "This model can no longer be selected on this connection."
+    );
+    expect(screen.getByLabelText("Model")).toHaveTextContent(currentModel);
+    expect(screen.queryByLabelText("Custom model ID")).toBeNull();
+
+    view.unmount();
+    await openProviders();
+    if (project) await chooseProject(currentModel);
+    expect(screen.getByLabelText("Model")).toHaveTextContent(currentModel);
+  });
+
+  it.each([
+    { label: "the same slug on another connection", provider: "openrouter", id: "o3", previous: "router/custom" },
+    { label: "an unknown valid manual ID", provider: "gemini", id: "manual/new-model", previous: "gemini-3-flash-preview" },
+    { label: "an allowed grandfathered manual ID", provider: "gemini", id: "gemini-2.5-flash-lite", previous: "gemini-3-flash-preview" },
+  ])("still persists $label in Project Custom", async ({ provider, id, previous }) => {
+    configureCatalog();
+    state.projectSettings.set("provider.selected", provider);
+    state.projectSettings.set("provider.model", previous);
+    const view = await openProviders();
+    fireEvent.click(screen.getByRole("radio", { name: "Project (.nexora)" }));
+    await waitFor(() => expect(screen.getByLabelText("Provider")).toHaveTextContent(
+      provider === "openrouter" ? "OpenRouter" : "Gemini"
+    ));
+    await enterCustom(id, "Enter");
+    await waitFor(() => expect(state.projectSettings.get("provider.model")).toBe(id));
+    expect(state.projectSettings.get("provider.selected")).toBe(provider);
+    expect(state.settings.get("provider.model")).toBe("gpt-5.2");
+    expect(state.settings.get("provider.effort")).toBe("high");
+
+    view.unmount();
+    await openProviders();
+    await chooseProject(id === "o3" ? "o3" : "Custom…");
+    if (id !== "o3") expect(screen.getByLabelText("Custom model ID")).toHaveValue(id);
+  });
+
+  it("reads an already-saved retired Project ID without rewriting or discarding it", async () => {
+    configureCatalog();
+    state.projectSettings.set("provider.model", "o3");
+    await openProviders();
+    await chooseProject("Custom…");
+    const input = screen.getByLabelText("Custom model ID");
+    expect(input).toHaveValue("o3");
+    await act(async () => fireEvent.blur(input));
+    expect(state.projectSettings.get("provider.model")).toBe("o3");
+    expect(mockInvoke.mock.calls.filter(([command]) => command === "save_scoped_setting")).toEqual([]);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

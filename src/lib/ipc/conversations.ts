@@ -218,6 +218,8 @@ export interface ConversationContextStats {
   model: string | null;
   context_limit: number;
   context_window?: number | null;
+  /** Effective input budget used by preflight/compaction, not cumulative usage. */
+  usable_input_tokens?: number | null;
   context_window_provenance?:
     | "manual_override"
     | "api_metadata"

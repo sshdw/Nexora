@@ -172,6 +172,9 @@ pub(crate) struct ConversationContextStats {
     pub context_window: Option<u64>,
     /// Source of `context_window`, including whether a numeric value is only a fallback hint.
     pub context_window_provenance: CapabilityProvenance,
+    /// Effective prompt capacity used by preflight and in-run compaction.
+    /// Absent for unknown/incomplete routes; zero is a known dormant budget.
+    pub usable_input_tokens: Option<u64>,
     /// Per-category token breakdown (`System/Skills`, `Messages`, `Attachments/@Context`, `Tool Output`).
     pub category_breakdown: ContextCategoryBreakdown,
     /// Number of recorded compactions in this conversation.
@@ -314,30 +317,37 @@ pub(crate) fn conversation_context_stats_for_selection(
     let latest_compaction = steps_repo.latest_compaction(conversation_id)?;
     let compaction_count = steps_repo.compaction_count(conversation_id)?;
 
-    // Resolve the context window and its source from the selected route.
-    let effective_conn = selected_connection_id
+    // Resolve a whole route, never one component from the current selection
+    // paired with the other component from a historical message or run.
+    let selected_conn = selected_connection_id
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(provider.as_deref());
-    let effective_model = selected_model_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(model.as_deref())
-        .or_else(|| runs.first().map(|r| r.model.as_str()));
-
-    let (context_window, context_window_provenance) = match (effective_conn, effective_model) {
-        (Some(conn), Some(mod_id)) => {
-            let caps = capabilities::resolve_model_capabilities(db, conn, mod_id);
+        .filter(|s| !s.is_empty());
+    let selected_model = selected_model_id.map(str::trim).filter(|s| !s.is_empty());
+    let route = if selected_connection_id.is_some() || selected_model_id.is_some() {
+        selected_conn.zip(selected_model)
+    } else {
+        provider.as_deref().zip(model.as_deref())
+    };
+    let (context_window, context_window_provenance) = route.map_or(
+        (None, CapabilityProvenance::Unknown),
+        |(connection, model_id)| {
+            let caps = capabilities::resolve_model_capabilities(db, connection, model_id);
             (
                 caps.context_window.map(u64::from),
                 caps.field_sources.context_window,
             )
-        }
-        _ => (None, CapabilityProvenance::Unknown),
-    };
+        },
+    );
+    // The numeric compatibility hint is never inherited by model name alone.
+    let context_limit = context_window.unwrap_or_else(|| {
+        route.map_or(DEFAULT_CONTEXT_LIMIT, |(connection, _)| {
+            context_limit_for(Some(connection), None)
+        })
+    });
 
-    let context_limit =
-        context_window.unwrap_or_else(|| context_limit_for(provider.as_deref(), model.as_deref()));
+    let usable_input_tokens = route.and_then(|(connection, model)| {
+        compaction::InputCapacity::for_route(connection, model, context_window).tokens()
+    });
 
     let mut tool_call_count: u64 = 0;
     let mut other_step_count: u64 = 0;
@@ -476,6 +486,7 @@ pub(crate) fn conversation_context_stats_for_selection(
         context_limit,
         context_window,
         context_window_provenance,
+        usable_input_tokens,
         category_breakdown,
         compaction_count,
         last_compacted_at,
@@ -1161,6 +1172,62 @@ mod tests {
             exact.context_window_provenance,
             CapabilityProvenance::BuiltInCatalog
         );
+    }
+
+    #[test]
+    fn incomplete_selection_never_borrows_history_or_duplicate_slug_limits() {
+        let db = in_memory_database();
+        let id = seed_conversation(&db, "Separate selected and historical routes");
+        let native = ProviderRepository::new(&db)
+            .create("gemini", "Gemini")
+            .unwrap();
+        MessageRepository::new(&db)
+            .create(
+                id,
+                "assistant",
+                "history",
+                Some(native),
+                Some("gemini-3.8-flash"),
+            )
+            .unwrap();
+        let history = conversation_context_stats(&db, id).unwrap();
+        assert_eq!(history.context_window, Some(GEMINI_CONTEXT_LIMIT));
+        assert_eq!(history.usable_input_tokens, Some(GEMINI_CONTEXT_LIMIT));
+        for (connection, model) in [
+            (Some("lmstudio"), None),
+            (None, Some("gemini-3.8-flash")),
+            (Some("lmstudio"), Some("gemini-3.8-flash")),
+        ] {
+            let stats =
+                conversation_context_stats_for_selection(&db, id, connection, model).unwrap();
+            assert_eq!(stats.context_window, None);
+            assert_eq!(
+                stats.context_window_provenance,
+                CapabilityProvenance::Unknown
+            );
+            assert_eq!(stats.context_limit, DEFAULT_CONTEXT_LIMIT);
+            assert_eq!(stats.usable_input_tokens, None);
+        }
+
+        capabilities::set_manual_override(
+            &db,
+            "lmstudio",
+            "gemini-3.8-flash",
+            Some(capabilities::ModelCapabilityOverride {
+                context_window: Some(32_768),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let local = conversation_context_stats_for_selection(
+            &db,
+            id,
+            Some("lmstudio"),
+            Some("gemini-3.8-flash"),
+        )
+        .unwrap();
+        assert_eq!(local.context_window, Some(32_768));
+        assert_eq!(local.usable_input_tokens, Some(12_768));
     }
 
     #[test]
