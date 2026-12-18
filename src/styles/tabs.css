@@ -54,9 +54,22 @@
   color: var(--foreground);
 }
 
+/* Keep the full caption target; only inset its danger paint. */
 .nex-window-chrome-btn.is-close:hover {
-  background: var(--destructive);
+  position: relative;
+  isolation: isolate;
+  background: transparent;
   color: var(--destructive-foreground);
+}
+
+.nex-window-chrome-btn.is-close:hover::before {
+  content: "";
+  position: absolute;
+  inset: var(--space-xxs);
+  z-index: -1;
+  pointer-events: none;
+  border-radius: var(--radius-sm);
+  background: var(--destructive);
 }
 
 .nex-window-chrome-btn:focus-visible {
