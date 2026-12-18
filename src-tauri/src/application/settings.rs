@@ -1557,7 +1557,7 @@ pub(crate) fn save_scoped_setting(
 mod stage4_tests {
     use std::path::PathBuf;
 
-    use nexora_core::config::WORKSPACE_ROOT_KEY;
+    use nexora_core::config::{SAVED_PROVIDER_MODELS_KEY, WORKSPACE_ROOT_KEY};
 
     use super::*;
     use crate::infrastructure::database::{in_memory_database, Database};
@@ -1574,6 +1574,89 @@ mod stage4_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp ws");
         dir
+    }
+
+    #[test]
+    fn saved_model_archive_persists_only_personally_and_never_selects_a_route() {
+        let db = test_db();
+        let ws = temp_ws("personal-model-archive");
+        project_dir::init_nexora_dir(&ws).unwrap();
+        let service = SettingsService::new(&db);
+        service
+            .write(SELECTED_PROVIDER_KEY, Some("openai"))
+            .unwrap();
+        service.write(SELECTED_MODEL_KEY, Some("gpt-5.2")).unwrap();
+
+        let archive = r#"{"openai":"o3","gemini":"gemini-2.5-pro"}"#;
+        let snapshot = save_scoped_setting(
+            &db,
+            Some(&ws),
+            SettingScope::Personal,
+            SAVED_PROVIDER_MODELS_KEY,
+            Some(archive),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            service.read(SAVED_PROVIDER_MODELS_KEY).unwrap().as_deref(),
+            Some(archive)
+        );
+        assert!(!snapshot.entries.contains_key(SAVED_PROVIDER_MODELS_KEY));
+
+        let config = ws.join(".nexora/config.json");
+        let project_json = r#"{"provider":{"saved_models":{"openai":"project/ignored"}}}"#;
+        std::fs::write(&config, project_json).unwrap();
+        let session = BTreeMap::from([(
+            SAVED_PROVIDER_MODELS_KEY.to_string(),
+            r#"{"openai":"session/ignored"}"#.to_string(),
+        )]);
+        for value in [Some(r#"{"openai":"project/other"}"#), None] {
+            let err = save_scoped_setting(
+                &db,
+                Some(&ws),
+                SettingScope::Project,
+                SAVED_PROVIDER_MODELS_KEY,
+                value,
+                None,
+            )
+            .unwrap_err();
+            assert!(matches!(err, ScopedSaveError::InvalidInput(_)));
+        }
+        assert_eq!(std::fs::read_to_string(config).unwrap(), project_json);
+        assert_eq!(
+            service.read(SAVED_PROVIDER_MODELS_KEY).unwrap().as_deref(),
+            Some(archive)
+        );
+        let resolved = resolve_settings(&db, Some(&ws), Some(&session));
+        assert!(!resolved.entries.contains_key(SAVED_PROVIDER_MODELS_KEY));
+        assert_eq!(
+            resolved.entries[SELECTED_PROVIDER_KEY].value.as_deref(),
+            Some("openai")
+        );
+        assert_eq!(
+            resolved.entries[SELECTED_MODEL_KEY].value.as_deref(),
+            Some("gpt-5.2")
+        );
+        assert_eq!(
+            resolved.entries[SELECTED_MODEL_KEY].source,
+            SettingSource::Personal
+        );
+
+        save_scoped_setting(
+            &db,
+            Some(&ws),
+            SettingScope::Personal,
+            SAVED_PROVIDER_MODELS_KEY,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(service.read(SAVED_PROVIDER_MODELS_KEY).unwrap(), None);
+        assert_eq!(
+            service.read(SELECTED_MODEL_KEY).unwrap().as_deref(),
+            Some("gpt-5.2")
+        );
+        std::fs::remove_dir_all(ws).unwrap();
     }
 
     #[test]

@@ -963,11 +963,85 @@ mod tests {
             assert!(is_supported_key(key), "'{key}' must be allow-listed");
             assert_eq!(classify_key(key).and_then(ConfigKey::as_str), Some(key));
         }
+        // Pin the public names, not just the size. A substitution or
+        // accidental new writable key must be reviewed, even at the same count.
         assert_eq!(
-            BASE_KEYS.len(),
-            26,
-            "the allowlist is closed; keep it in sync"
+            BASE_KEYS,
+            [
+                "appearance.theme",
+                "provider.selected",
+                "provider.model",
+                "provider.saved_models",
+                "provider.effort",
+                "provider.capability_overrides",
+                "agent.autonomy",
+                "agent.access_profile",
+                "agent.full_access_acknowledged",
+                "agent.spend_limit_micro_usd",
+                "agent.approval_timeout_secs",
+                "agent.subagent_max_concurrency",
+                "agent.web.enabled",
+                "agent.web.search_backend",
+                "agent.web.searxng_url",
+                "agent.web.max_results",
+                "agent.web.max_chars",
+                "local.ollama.base_url",
+                "local.lmstudio.base_url",
+                "local.llama_cpp.base_url",
+                "local.local_openai_compatible.base_url",
+                "agent.workspace_root",
+                "agent.workspace_recent",
+                "agent.workspace_roots",
+                "routing.profile.chat",
+                "routing.profile.agent",
+                "mcp.servers",
+            ],
+            "only the approved settings are writable"
         );
+    }
+
+    #[test]
+    fn saved_provider_model_archive_has_a_bounded_exact_domain() {
+        assert_accepted(
+            SAVED_PROVIDER_MODELS_KEY,
+            r#"{"openai":"o3","openai_compat":"team/custom-model:v2","personal-example":"same-slug"}"#,
+        );
+        assert_accepted(SAVED_PROVIDER_MODELS_KEY, "{}");
+        assert!(validate(SAVED_PROVIDER_MODELS_KEY, None).is_ok());
+
+        for invalid in [
+            "null",
+            "[]",
+            r#"{"":"fixture-model"}"#,
+            r#"{"some/route":"fixture-model"}"#,
+            r#"{"openai":"../model"}"#,
+            r#"{"openai":{"model":"fixture-model"}}"#,
+            r#"{"openai":"invalid model sentinel"}"#,
+        ] {
+            let err = validate(SAVED_PROVIDER_MODELS_KEY, Some(invalid)).unwrap_err();
+            assert_eq!(err.kind(), CoreErrorKind::InvalidInput);
+            assert!(err.message().contains("[invalid saved-model map]"));
+            if invalid.starts_with('{') {
+                assert!(!err.message().contains(invalid));
+            }
+        }
+        let max_rows: std::collections::BTreeMap<_, _> =
+            (0..64).map(|n| (format!("fixture-{n}"), "model")).collect();
+        assert_accepted(
+            SAVED_PROVIDER_MODELS_KEY,
+            &serde_json::to_string(&max_rows).unwrap(),
+        );
+        let too_many: std::collections::BTreeMap<_, _> =
+            (0..65).map(|n| (format!("fixture-{n}"), "model")).collect();
+        assert_rejected(
+            SAVED_PROVIDER_MODELS_KEY,
+            &serde_json::to_string(&too_many).unwrap(),
+        );
+        assert_rejected(
+            SAVED_PROVIDER_MODELS_KEY,
+            &format!("{}{{}}", " ".repeat(20_000)),
+        );
+        assert_rejected("provider.saved_models.extra", "{}");
     }
 
     #[test]
