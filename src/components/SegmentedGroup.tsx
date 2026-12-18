@@ -124,6 +124,9 @@ export default function SegmentedGroup<T extends string>({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const readyRef = useRef(false);
+  // Settings can publish a choice after a save. Keep its pointer intent
+  // while the seat owns the interaction, not just for the click microtask.
+  const pointerChoiceRef = useRef<T | null>(null);
   const previousValueRef = useRef<T | null>(value);
   const valueRef = useRef<T | null>(value);
   const optionsRef = useRef(options);
@@ -201,7 +204,10 @@ export default function SegmentedGroup<T extends string>({
         }
         return;
       }
-      if (animate) return;
+      if (animate) {
+        delete container.dataset.noAnim;
+        return;
+      }
       if (frameRef.current !== null) cancelFrame(frameRef.current);
       frameRef.current = nextFrame(() => {
         frameRef.current = null;
@@ -224,7 +230,9 @@ export default function SegmentedGroup<T extends string>({
     previousValueRef.current = value;
     // A selection appearing for the first time has nothing to glide
     // from — settle it in place.
-    settle(previous !== null && previous !== value);
+    const pointerChoice = pointerChoiceRef.current;
+    pointerChoiceRef.current = null;
+    settle(previous !== null && previous !== value && pointerChoice === value);
   }, [labelSignature, settle, value]);
 
   // React keys, not the count, identify the buttons being observed.
@@ -298,6 +306,7 @@ export default function SegmentedGroup<T extends string>({
     event: React.KeyboardEvent<HTMLButtonElement>,
     index: number
   ) => {
+    pointerChoiceRef.current = null;
     switch (event.key) {
       case "ArrowRight":
       case "ArrowDown":
@@ -387,7 +396,12 @@ export default function SegmentedGroup<T extends string>({
                 : -1
             }
             disabled={optionDisabled}
-            onClick={() => onChange(option.value)}
+            onClick={(event) => {
+              // Keyboard/assistive activation dispatches click with detail 0.
+              pointerChoiceRef.current = event.detail > 0 ? option.value : null;
+              onChange(option.value);
+            }}
+            onBlur={() => { pointerChoiceRef.current = null; }}
             onKeyDown={(event) => handleKeyDown(event, index)}
           >
             {option.leading ? (

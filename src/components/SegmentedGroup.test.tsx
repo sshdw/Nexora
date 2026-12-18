@@ -329,13 +329,47 @@ describe("Glide Select measurement", () => {
     expect(root.style.getPropertyValue("--seg-indicator-x")).toBe("2px");
     expect(root.style.getPropertyValue("--seg-indicator-w")).toBe("64px");
 
-    fireEvent.click(agent!);
+    fireEvent.click(agent!, { detail: 1 });
 
     expect(root.style.getPropertyValue("--seg-indicator-x")).toBe("70px");
     expect(root.style.getPropertyValue("--seg-indicator-w")).toBe("80px");
     // A selection change glides: the transition stays live.
     expect(root).not.toHaveAttribute("data-no-anim");
     expect(agent).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("snaps for roving keys and zero-detail activation", () => {
+    render(<GroupHarness />);
+    const [chat, agent] = segments();
+    setBox(chat!, 2, 64);
+    setBox(agent!, 70, 80);
+    fireResize();
+    fireEvent.keyDown(chat!, { key: "End" });
+    expect(agent).toHaveFocus();
+    expect(group()).toHaveAttribute("data-no-anim", "true");
+    expect(group().style.getPropertyValue("--seg-indicator-x")).toBe("70px");
+    fireEvent.click(chat!, { detail: 0 });
+    expect(group()).toHaveAttribute("data-no-anim", "true");
+    expect(chat).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("honors a delayed pointer selection only while its seat retains intent", async () => {
+    const props = { label: "Mode", options: TWO_OPTIONS, onChange: vi.fn() };
+    const { rerender } = render(<SegmentedGroup {...props} value="chat" />);
+    const [chat, agent] = segments();
+    setBox(chat!, 2, 64);
+    setBox(agent!, 70, 80);
+    fireResize();
+    agent!.focus();
+    fireEvent.click(agent!, { detail: 1 });
+    await Promise.resolve();
+    rerender(<SegmentedGroup {...props} value="agent" />);
+    expect(group()).not.toHaveAttribute("data-no-anim");
+    chat!.focus();
+    fireEvent.click(chat!, { detail: 1 });
+    chat!.blur();
+    rerender(<SegmentedGroup {...props} value="chat" />);
+    expect(group()).toHaveAttribute("data-no-anim", "true");
   });
 
   it("tracks a replacement seat when only that button resizes", () => {

@@ -718,6 +718,14 @@ input[type="number"] {
   transition: transform var(--motion-duration-popover) var(--ease-out);
 }
 
+/* A collapsed transition can still paint its old seat for a frame.
+   Under reduced motion the marker never starts a transition. */
+@media (prefers-reduced-motion: reduce) {
+  .nex-seg-indicator {
+    transition-property: none;
+  }
+}
+
 .nex-seg[data-ready="false"] .nex-seg-indicator,
 .nex-seg[data-no-anim] .nex-seg-indicator {
   transition: none;
