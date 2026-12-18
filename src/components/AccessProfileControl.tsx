@@ -67,7 +67,6 @@ export default function AccessProfileControl({
   const [confirmationFailure, setConfirmationFailure] = useState<{
     scope: typeof feedbackScope;
     message: string;
-    visible: boolean;
   } | null>(null);
   const scopedConfirmationFailure = confirmationFailure?.scope === feedbackScope
     ? confirmationFailure : null;
@@ -121,11 +120,12 @@ export default function AccessProfileControl({
     setConfirmationFailure(null);
     const err = await applyProfile("full_access", {
       acknowledgeFullAccess: true,
+      ...(variant === "segmented" ? { failurePresentation: "caller" as const } : {}),
     });
     if (!err) {
       setConfirmFullAccessOpen(false);
     } else if (variant === "segmented") {
-      setConfirmationFailure({ scope: feedbackScope, message: err, visible: true });
+      setConfirmationFailure({ scope: feedbackScope, message: err });
     }
   };
 
@@ -136,12 +136,10 @@ export default function AccessProfileControl({
       confirmLabel={t("access.fullAccessConfirmAction")}
       danger
       busy={writeLocked}
-      error={scopedConfirmationFailure?.visible
-        ? scopedConfirmationFailure.message : undefined}
+      error={scopedConfirmationFailure?.message}
       onConfirm={() => void handleConfirmFullAccess()}
       onCancel={() => {
-        setConfirmationFailure((previous) => previous
-          ? { ...previous, visible: false } : null);
+        setConfirmationFailure(null);
         setConfirmFullAccessOpen(false);
       }}
     />
@@ -280,10 +278,7 @@ export default function AccessProfileControl({
               ? <span key={presentedSave.id}>{t("access.saved")}</span>
               : null}
         </p>
-        {/* A failed confirmation belongs to the dialog, not the inert
-            background; dismissing it must not announce the same error again. */}
-        {store.error && !store.saving && !confirmFullAccessOpen &&
-          store.error !== scopedConfirmationFailure?.message && (
+        {store.error && !store.saving && (
           <p className="nex-settings-error" role="alert" tabIndex={0}>
             {store.error}
           </p>

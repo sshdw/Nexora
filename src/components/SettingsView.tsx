@@ -47,6 +47,7 @@ import {
   type AppearanceStore,
   type Theme,
 } from "../lib/useAppearance";
+import type { SetAccessProfileOptions } from "../lib/useAccessProfile";
 import type { AutonomyStore } from "../lib/useAutonomy";
 import {
   CHATGPT_PLAN_PROVIDER,
@@ -837,7 +838,7 @@ export default function SettingsView({
 
   const handleAccessProfileChange = async (
     profile: AccessProfile,
-    options?: { acknowledgeFullAccess?: boolean }
+    options?: SetAccessProfileOptions
   ): Promise<string | null> => {
     if (accessWriteRef.current || autonomy.access.saving) {
       return tr(getLocale(), "access.saving");
@@ -860,7 +861,8 @@ export default function SettingsView({
         });
         const error = ok ? null : denial;
         setProjectAccessWrite((latest) => latest === pending
-          ? { ...pending, error } : latest);
+          ? { ...pending, error: options?.failurePresentation === "caller" ? null : error }
+          : latest);
         if (ok) setAccessSuccess(operation);
         return error;
       }

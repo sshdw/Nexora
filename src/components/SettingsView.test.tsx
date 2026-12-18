@@ -1748,6 +1748,64 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     }
   );
 
+  it.each(["Personal", "Project (.nexora)"])(
+    "retires a dismissed %s Full denial across pane re-entry without losing a later direct denial",
+    async (ownScope) => {
+      renderSettings({ workspaceRoot: "/tmp/workspace" });
+      const enterAgent = () => fireEvent.click(railButton("Agent & budgets"));
+      enterAgent();
+      const scope = within(screen.getByRole("radiogroup", { name: "Save to" }))
+        .getByRole("radio", { name: ownScope });
+      await waitFor(() => expect(scope).toBeEnabled());
+      fireEvent.click(scope);
+      const accessGroup = () => screen.getByRole("radiogroup", { name: "Access profile" });
+      const accessField = () => within(accessGroup().closest(".nex-settings-field") as HTMLElement);
+      const full = within(accessGroup()).getByRole("radio", { name: "Full access" });
+      await waitFor(() => expect(full).toBeEnabled());
+      full.focus();
+      fireEvent.click(full);
+      const dialog = screen.getByRole("dialog", { name: "Enable Full access?" });
+      const denyWrite = () => {
+        let deny!: (error: Error) => void;
+        state.nextAccessWrite = new Promise<void>((_, reject) => { deny = reject; });
+        return () => act(async () => deny(new Error("Same denial for distinct attempts")));
+      };
+      let reject = denyWrite();
+      const confirm = within(dialog).getByRole("button", { name: "Enable Full Access" });
+      fireEvent.click(confirm);
+      await waitFor(() => expect(confirm).toHaveAttribute("aria-busy", "true"));
+      await waitFor(() => expect(state.nextAccessWrite).toBeNull());
+      await reject();
+      const original = (await within(dialog).findByRole("alert")).textContent;
+      expect(original).toBeTruthy();
+      expect(accessField().queryByRole("alert")).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
+      expect(full).toHaveFocus();
+      expect(accessField().queryByRole("alert")).toBeNull();
+      const profileWrites = () => mockInvoke.mock.calls.filter(([command, args]) =>
+        (command === "set_setting" || command === "save_scoped_setting") &&
+        (args as { key?: string }).key === "agent.access_profile"
+      );
+      expect(profileWrites()).toHaveLength(1);
+
+      fireEvent.click(railButton("Appearance"));
+      enterAgent();
+      expect(accessField().queryByRole("alert")).toBeNull();
+      expect(profileWrites()).toHaveLength(1);
+      reject = denyWrite();
+      fireEvent.click(within(accessGroup()).getByRole("radio", { name: "Ask permissions" }));
+      await reject();
+      expect(await accessField().findByRole("alert")).toHaveTextContent(original!);
+      expect(profileWrites()).toHaveLength(2);
+
+      fireEvent.click(railButton("Appearance"));
+      enterAgent();
+      expect(await accessField().findByRole("alert")).toHaveTextContent(original!);
+      expect(profileWrites()).toHaveLength(2);
+    }
+  );
+
   it("saves and clears manual model capability overrides in active scope", async () => {
     state.configured = [{ id: 1, name: "openai", display_name: "OpenAI" }];
     state.credentialed = new Set(["openai"]);

@@ -4,6 +4,7 @@
 
 import type { Locale } from "../../lib/strings";
 import type { AccessProfile, ResolvedSettingEntry } from "../../lib/tauri";
+import type { SetAccessProfileOptions } from "../../lib/useAccessProfile";
 import type { AutonomyStore } from "../../lib/useAutonomy";
 import type { SpendLimitStore } from "../../lib/useSpendLimit";
 import { useStrings } from "../../lib/useLocale";
@@ -30,7 +31,7 @@ export interface AgentSectionProps {
   effectiveAccessProfile?: AccessProfile;
   onAccessProfileChange?: (
     profile: AccessProfile,
-    options?: { acknowledgeFullAccess?: boolean }
+    options?: SetAccessProfileOptions
   ) => Promise<string | null> | void;
   resolvedEntries?: Record<string, ResolvedSettingEntry> | null;
   workspaceRoot: string | null;
@@ -60,7 +61,7 @@ export default function AgentSection({
           profile: effectiveAccessProfile ?? autonomy.access.profile,
           setProfile: async (
             profile: AccessProfile,
-            options?: { acknowledgeFullAccess?: boolean }
+            options?: SetAccessProfileOptions
           ) => {
             if (onAccessProfileChange) {
               const result = await onAccessProfileChange(profile, options);
