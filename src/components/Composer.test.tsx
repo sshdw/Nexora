@@ -693,6 +693,180 @@ describe("composer — the one action (D2 / R5-07)", () => {
     expect(stop.tagName).toBe("BUTTON");
   });
 
+  it("does not submit the draft on release if the held Stop becomes Send", () => {
+    const { rerender, props } = renderComposer({ liveRunId: 7, draft: "keep", canSend: true });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Stop agent run" }));
+    rerender(<LocaleProvider><Composer {...props} liveRunId={null} /></LocaleProvider>);
+    const send = screen.getByRole("button", { name: "Send message" });
+    fireEvent.pointerUp(send);
+    fireEvent.click(send, { detail: 1 });
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    fireEvent.pointerDown(send);
+    fireEvent.click(send, { detail: 1 });
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Enter", "Space", "assistive click"])(
+    "keeps a stale pointer press guarded across an independent %s activation",
+    (activation) => {
+      const { props, rerender } = renderComposer({
+        liveRunId: 7,
+        draft: "keep",
+        canSend: true,
+        onClarifyNow: vi.fn(),
+      });
+      const primary = screen.getByRole("button", { name: "Send clarification" });
+      fireEvent.pointerDown(primary, { pointerId: 4, button: 0 });
+      rerender(<LocaleProvider><Composer {...props} liveRunId={null} /></LocaleProvider>);
+      if (activation === "Enter") fireEvent.keyDown(primary, { key: "Enter" });
+      if (activation === "Space") {
+        fireEvent.keyDown(primary, { key: " " });
+        expect(fireEvent.keyUp(primary, { key: " " })).toBe(true);
+      }
+      fireEvent.click(primary, { detail: 0 });
+      expect(props.onSubmit).toHaveBeenCalledOnce();
+
+      rerender(<LocaleProvider><Composer {...props} draft="" liveRunId={8} /></LocaleProvider>);
+      expect(screen.getByRole("button", { name: "Stop agent run" })).toBe(primary);
+      fireEvent.pointerUp(primary, { pointerId: 4, button: 0 });
+      fireEvent.lostPointerCapture(primary, { pointerId: 4 });
+      fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, pointerId: 4 }));
+      expect(props.onStop).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(primary, { pointerId: 4, button: 0 });
+      fireEvent.pointerUp(primary, { pointerId: 4, button: 0 });
+      fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, pointerId: 4 }));
+      expect(props.onStop).toHaveBeenCalledOnce();
+    }
+  );
+
+  it("rejects held Send after Enter, a complete intervening run, and a new unsent draft", () => {
+    const { props, rerender } = renderComposer({
+      draft: "First draft",
+      canSend: true,
+      onClarifyNow: vi.fn(),
+    });
+    const show = (changes: Partial<ComposerProps>) =>
+      rerender(<LocaleProvider><Composer {...props} {...changes} /></LocaleProvider>);
+    const primary = screen.getByRole("button", { name: "Send message" });
+    const pointer = { pointerId: 4, button: 0 };
+    const release = () => {
+      fireEvent.pointerUp(primary, pointer);
+      fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, ...pointer }));
+    };
+    fireEvent.pointerDown(primary, pointer);
+    fireEvent.keyDown(primary, { key: "Enter" });
+    fireEvent.click(primary, { detail: 0 });
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+
+    show({ draft: "", canSend: false, liveRunId: 7 });
+    expect(screen.getByRole("button", { name: "Stop agent run" })).toBe(primary);
+    show({ draft: "Next unfinished draft", canSend: false, liveRunId: 7 });
+    expect(screen.getByRole("button", { name: "Send clarification" })).toBe(primary);
+    show({ draft: "Next unfinished draft" });
+    expect(screen.getByRole("button", { name: "Send message" })).toBe(primary);
+    release();
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+    expect(props.onStop).not.toHaveBeenCalled();
+    expect(props.onClarifyNow).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Message")).toHaveValue("Next unfinished draft");
+
+    fireEvent.pointerDown(primary, pointer);
+    release();
+    expect(props.onSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates a held pointer on a disabled pulse but not an unrelated commit", () => {
+    const { props, rerender } = renderComposer({ draft: "ready", canSend: true });
+    const primary = screen.getByRole("button", { name: "Send message" });
+    fireEvent.pointerDown(primary);
+    rerender(<LocaleProvider><Composer {...props} canSend={false} /></LocaleProvider>);
+    expect(primary).toBeDisabled();
+    rerender(<LocaleProvider><Composer {...props} /></LocaleProvider>);
+    fireEvent.pointerUp(primary);
+    fireEvent.click(primary, { detail: 1 }); // Legacy MouseEvent.
+    expect(props.onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(primary);
+    rerender(<LocaleProvider><Composer {...props} contextRevision="unrelated" /></LocaleProvider>);
+    fireEvent.pointerUp(primary);
+    fireEvent.click(primary, { detail: 1 });
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+  });
+
+  it("consumes only the matching pointer record on cancel or click", () => {
+    const { props, rerender } = renderComposer({ liveRunId: 7 });
+    const primary = screen.getByRole("button", { name: "Stop agent run" });
+    fireEvent.pointerDown(primary, { pointerId: 4, button: 0 });
+    fireEvent.pointerDown(primary, { pointerId: 9, button: 0 });
+    fireEvent.pointerCancel(primary, { pointerId: 9 });
+    rerender(<LocaleProvider><Composer {...props} liveRunId={8} /></LocaleProvider>);
+    fireEvent.pointerDown(primary, { pointerId: 11, button: 0 });
+    fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, pointerId: 11 }));
+    expect(props.onStop).toHaveBeenCalledOnce();
+    fireEvent(primary, new PointerEvent("click", { bubbles: true, detail: 1, pointerId: 4 }));
+    expect(props.onStop).toHaveBeenCalledOnce();
+  });
+
+  it("cancels held Space when live Steer becomes Send, without eating fresh or AT activation", () => {
+    const { props, rerender } = renderComposer({
+      draft: "keep",
+      canSend: true,
+      liveRunId: 7,
+      onClarifyNow: vi.fn(),
+    });
+    const steer = screen.getByRole("button", { name: "Send clarification" });
+    steer.focus();
+    expect(fireEvent.keyDown(steer, { key: " " })).toBe(true);
+    rerender(
+      <LocaleProvider>
+        <Composer {...props} liveRunId={null} />
+      </LocaleProvider>
+    );
+    const send = screen.getByRole("button", { name: "Send message" });
+    expect(send).toBe(steer);
+    const repeatAllowed = fireEvent.keyDown(send, { key: " ", repeat: true });
+    // The real browser only emits the detail=0 click if keyup isn't cancelled.
+    if (fireEvent.keyUp(send, { key: " " })) fireEvent.click(send);
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(repeatAllowed).toBe(false);
+    expect(props.onClarifyNow).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Message")).toHaveValue("keep");
+
+    expect(fireEvent.keyDown(send, { key: " " })).toBe(true);
+    expect(fireEvent.keyUp(send, { key: " " })).toBe(true);
+    fireEvent.click(send);
+    expect(fireEvent.keyDown(send, { key: "Enter" })).toBe(true);
+    fireEvent.click(send);
+    expect(fireEvent.keyDown(send, { key: "Enter", repeat: true })).toBe(false);
+    fireEvent.keyUp(send, { key: "Enter" });
+    fireEvent.click(send); // AT/synthesized activation without a key gesture.
+    expect(props.onSubmit).toHaveBeenCalledTimes(3);
+  });
+
+  it("cancels Space after a run identity change or focus loss, even with the same action", () => {
+    const { props, rerender } = renderComposer({ liveRunId: 7 });
+    const stop = screen.getByRole("button", { name: "Stop agent run" });
+    stop.focus();
+    fireEvent.keyDown(stop, { key: " " });
+    rerender(
+      <LocaleProvider>
+        <Composer {...props} liveRunId={8} />
+      </LocaleProvider>
+    );
+    expect(screen.getByRole("button", { name: "Stop agent run" })).toBe(stop);
+    expect(fireEvent.keyUp(stop, { key: " " })).toBe(false);
+    fireEvent.keyDown(stop, { key: " " });
+    screen.getByRole("button", { name: "Add" }).focus();
+    stop.focus();
+    expect(fireEvent.keyUp(stop, { key: " " })).toBe(false);
+    expect(props.onStop).not.toHaveBeenCalled();
+    fireEvent.keyDown(stop, { key: " " });
+    expect(fireEvent.keyUp(stop, { key: " " })).toBe(true);
+    fireEvent.click(stop);
+    expect(props.onStop).toHaveBeenCalledOnce();
+  });
+
   it("swaps the arrow for the square, and dispatches stop instead of send", () => {
     const onStop = vi.fn();
     const { rerender, props } = renderComposer({
@@ -2309,8 +2483,8 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     const sendBtn = screen.getByRole("button", { name: "Send message" });
     const sendSvg = sendBtn.querySelector('[data-icon="send"] svg');
     const stopSvg = sendBtn.querySelector('[data-icon="stop"] svg');
-    expect(sendSvg).toHaveClass("size-4");
-    expect(stopSvg).toHaveClass("size-2.5");
+    expect(sendSvg).toHaveClass("size-5");
+    expect(stopSvg).toHaveClass("size-3");
   });
 
   it("renders compact skill chips and moves the no-shell notice into a Tooltip info button", async () => {
@@ -2355,7 +2529,7 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     expect(preview).toHaveTextContent("Animation skill");
   });
 
-  it("keeps Stop available while the primary action clarifies or queues a live draft", () => {
+  it("stop_remains_reachable_with_live_draft while the primary action clarifies or queues", () => {
     const onStop = vi.fn();
     const onClarifyNow = vi.fn();
     const onQueuePrompt = vi.fn();
@@ -2406,6 +2580,7 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
     expect(screen.getByRole("button", { name: "Stop agent run" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Stop agent run" }));
     expect(onStop).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText("Message")).toHaveValue("Focus on unit tests");
     expect(onClarifyNow).not.toHaveBeenCalled();
     expect(onQueuePrompt).not.toHaveBeenCalled();
 
@@ -2741,6 +2916,16 @@ describe("composer — Stage 14 PR 5 (#37a compact + menu, #45 quiet Plan/tokens
     expect(clampCaretPosition(Number.NaN, 10)).toBe(0);
     expect(clampCaretPosition(Number.POSITIVE_INFINITY, 10)).toBe(0);
     expect(clampCaretPosition(3, -5)).toBe(0);
+  });
+
+  it("plus_menu_has_one_shortcut_glyph_and_named_rows", () => {
+    renderComposer({ agentMode: true });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const menu = screen.getByRole("menu", { name: "Attach files, commands, or context" });
+    for (const [label, glyph] of [["Commands", "/"], ["Mentions", "@"]] as const) {
+      const row = within(menu).getByRole("menuitem", { name: label });
+      expect(row.textContent?.split(glyph)).toHaveLength(2);
+    }
   });
 
   it("focuses the + menu container with aria-activedescendant roving keyboard and Escape focus restore (#37a)", () => {

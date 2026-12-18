@@ -5,7 +5,7 @@
 //! state to the UI. The backend owns sorting (updated_at DESC); this hook
 //! preserves the order received.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import {
@@ -33,13 +33,15 @@ function defaultNewConversationTitle(): string {
 
 export interface ConversationsStore {
   conversations: Conversation[];
+  /** Last successful current database read; never a failure/creation placeholder. */
+  ownerSnapshot: readonly Pick<Conversation, "id" | "created_at">[] | null;
   loading: boolean;
   error: CommandError | null;
   creating: boolean;
   /** Whether a rename/archive/restore/delete operation is in flight. */
   working: boolean;
   reload: () => Promise<void>;
-  create: (workspaceRoot?: string | null) => Promise<number | null>;
+  create: (workspaceRoot?: string | null, onCreated?: (id: number) => void) => Promise<number | null>;
   /** Bind or unbind a conversation's workspace project tag (Stage 14 `#35`). */
   setWorkspace: (id: number, workspaceRoot: string | null) => Promise<boolean>;
   /** Rename a conversation (FR-002, FR-006). Resolves false when the
@@ -55,33 +57,49 @@ export interface ConversationsStore {
    * NEX-SEC-004: the native OS confirmation prompt raised by
    * `deleteConversationPermanently` IS the confirmation — there is no
    * separate in-app confirm step. A cancel rejects with
-   * `confirmationRequired` and deletes nothing. Resolves false on failure. */
-  remove: (id: number) => Promise<boolean>;
+   * `confirmationRequired` and deletes nothing. Resolves false on failure.
+   * onDeleted runs on the successful acknowledgement, before the list read. */
+  remove: (id: number, onDeleted?: () => void) => Promise<boolean>;
 }
 
 export function useConversations(): ConversationsStore {
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [ownerSnapshot, setOwnerSnapshot] = useState<ConversationsStore["ownerSnapshot"]>(null);
+  const listGeneration = useRef(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<CommandError | null>(null);
   const [creating, setCreating] = useState<boolean>(false);
   const [working, setWorking] = useState<boolean>(false);
 
   const reload = useCallback(async (): Promise<void> => {
+    const generation = ++listGeneration.current;
     setLoading(true);
     setError(null);
     try {
       const data = await listConversations();
+      if (generation !== listGeneration.current) return;
+      if (!Array.isArray(data)) throw new Error("Invalid conversation list");
       setConversations(data);
+      const ids = new Set<number>();
+      if (data.every((row) => {
+        if (!row || !Number.isSafeInteger(row.id) || row.id <= 0 ||
+          !Number.isSafeInteger(row.created_at) || row.created_at <= 0 || ids.has(row.id)) return false;
+        ids.add(row.id);
+        return true;
+      })) {
+        setOwnerSnapshot(data.map(({ id, created_at }) => ({ id, created_at })));
+      }
     } catch (e) {
+      if (generation !== listGeneration.current) return;
       setConversations([]);
       setError(toCommandError(e));
     } finally {
-      setLoading(false);
+      if (generation === listGeneration.current) setLoading(false);
     }
   }, []);
 
   const create = useCallback(
-    async (workspaceRoot?: string | null): Promise<number | null> => {
+    async (workspaceRoot?: string | null, onCreated?: (id: number) => void): Promise<number | null> => {
       setCreating(true);
       setError(null);
       try {
@@ -89,6 +107,7 @@ export function useConversations(): ConversationsStore {
           defaultNewConversationTitle(),
           workspaceRoot
         );
+        onCreated?.(id);
         await reload();
         return id;
       } catch (e) {
@@ -138,7 +157,10 @@ export function useConversations(): ConversationsStore {
     [run]
   );
   const remove = useCallback(
-    (id: number) => run(() => deleteConversationPermanently(id)),
+    (id: number, onDeleted?: () => void) => run(async () => {
+      await deleteConversationPermanently(id);
+      onDeleted?.();
+    }),
     [run]
   );
   const setWorkspace = useCallback(
@@ -150,7 +172,8 @@ export function useConversations(): ConversationsStore {
   );
 
   useEffect(() => {
-    reload();
+    void reload();
+    return () => { ++listGeneration.current; };
   }, [reload]);
 
   // S11-06: live-update conversation titles in ConversationTabs and
@@ -189,6 +212,7 @@ export function useConversations(): ConversationsStore {
   return useMemo(
     () => ({
       conversations,
+      ownerSnapshot,
       loading,
       error,
       creating,
@@ -203,6 +227,7 @@ export function useConversations(): ConversationsStore {
     }),
     [
       conversations,
+      ownerSnapshot,
       loading,
       error,
       creating,

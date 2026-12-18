@@ -20,6 +20,7 @@ import MessageMarkdown from "../MessageMarkdown";
 import ThinkingBlock from "../ThinkingBlock";
 import { CheckIcon, ChevronRightIcon, TaskIcon } from "../icons";
 import {
+  canExtendBudget,
   countedPhrase,
   diffCounts,
   fadeClass,
@@ -540,7 +541,7 @@ function AgentRunSteps({
         )}
         {((isRunning && onPause) ||
           (isPaused && onResume) ||
-          run.status === "budget_exhausted" ||
+          canExtendBudget(run) ||
           isInterrupted) && (
           <Toolbar
             label={t("agent.controlsAria", { id: run.run_id })}
@@ -564,7 +565,7 @@ function AgentRunSteps({
                 {t("agent.resume")}
               </Button>
             )}
-            {(run.status === "budget_exhausted" || isInterrupted) && (
+            {(canExtendBudget(run) || isInterrupted) && (
               <Button
                 variant="secondary"
                 size="sm"

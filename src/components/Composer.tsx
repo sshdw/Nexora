@@ -68,8 +68,18 @@ import {
        re-renders from the prop when the write lands.
    ============================================================ */
 
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { Spinner } from "./ui/spinner";
+import { useComposerActionGesture } from "../lib/useComposerActionGesture";
 import { useComposerPopoverLayout } from "../lib/composerPopover";
 import { formatBytes } from "../lib/format";
 import {
@@ -189,6 +199,9 @@ export interface ComposerProps {
   liveRunId: number | null;
   /** Stop the live run. The same button becomes Square while it is set. */
   onStop: () => void;
+  /** A requested Stop remains pending until its run actually settles. */
+  stopPending?: boolean;
+  stopRequest?: symbol;
   /** Send a live `Clarify now` steering message while a run is active. */
   onClarifyNow?: () => void;
   /** Enqueue the draft onto the persistent FIFO queue while a run is active. */
@@ -330,6 +343,8 @@ export default function Composer({
   contextRevision,
   liveRunId,
   onStop,
+  stopPending = false,
+  stopRequest,
   onClarifyNow,
   onQueuePrompt,
   liveActionBusy = false,
@@ -382,6 +397,16 @@ export default function Composer({
   const canLiveSteer =
     hasLiveDraft && Boolean(onClarifyNow) && !liveTextOnlyBlocked;
   const showStop = live && !canLiveSteer;
+  const primaryAction = showStop ? "stop" : canLiveSteer ? "steer" : "send";
+  const steerBlocked = liveActionBusy || stopPending;
+  const primaryDisabled = live ? canLiveSteer && steerBlocked : !canSend;
+  const stopLabel = stopPending ? t("conv.stoppingAria") : t("conv.stopAria");
+  const primaryGesture = useComposerActionGesture(
+    primaryAction, liveRunId, primaryDisabled, stopPending, stopRequest
+  );
+  const adjacentStopGesture = useComposerActionGesture(
+    canLiveSteer ? "stop" : "hidden", liveRunId, false, stopPending, stopRequest
+  );
   const canAttach = !busy && !attachmentsBusy && !live;
 
   // Cancel any pending handoff animation frame on unmount.
@@ -1056,7 +1081,6 @@ export default function Composer({
       role: "menuitem" | "menuitemcheckbox";
       label: string;
       hint?: string;
-      hintAriaHidden?: boolean;
       disabled: boolean;
       checked?: boolean;
       separatorBefore?: boolean;
@@ -1076,8 +1100,6 @@ export default function Composer({
         id: "slash",
         role: "menuitem",
         label: t("conv.plusMenuCommands"),
-        hint: "/",
-        hintAriaHidden: true,
         disabled: busy,
         run: () => handoffFromPlus("slash"),
       },
@@ -1085,8 +1107,6 @@ export default function Composer({
         id: "mention",
         role: "menuitem",
         label: t("conv.plusMenuMentions"),
-        hint: "@",
-        hintAriaHidden: true,
         disabled: busy,
         run: () => handoffFromPlus("mention"),
       },
@@ -1671,7 +1691,7 @@ export default function Composer({
                       hasLiveDraft
                     ) {
                       onQueuePrompt();
-                    } else if (canLiveSteer && !liveActionBusy) {
+                    } else if (canLiveSteer && !steerBlocked) {
                       onClarifyNow?.();
                     }
                   } else {
@@ -1714,7 +1734,7 @@ export default function Composer({
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        className="nex-composer-attach rounded-full"
+                        className="nex-composer-attach rounded-full border-border"
                         aria-label={t("conv.plusMenuAria")}
                         disabled={busy}
                       >
@@ -1746,9 +1766,6 @@ export default function Composer({
                     }
                   }}
                 >
-                  <p className="nex-composer-plus-header">
-                    {t("conv.plusMenuHeader")}
-                  </p>
                   <div
                     ref={plusListRef}
                     role="menu"
@@ -1850,10 +1867,7 @@ export default function Composer({
                             {item.label}
                           </span>
                           {item.hint && (
-                            <span
-                              className="nex-composer-plus-hint"
-                              aria-hidden={item.hintAriaHidden || undefined}
-                            >
+                            <span className="nex-composer-plus-hint">
                               {item.hint}
                             </span>
                           )}
@@ -2003,10 +2017,13 @@ export default function Composer({
                   size="icon"
                   variant="ghost"
                   className="shrink-0 rounded-full"
-                  aria-label={t("conv.stopAria")}
-                  onClick={onStop}
+                  aria-label={stopLabel}
+                  aria-disabled={stopPending || undefined}
+                  aria-busy={stopPending || undefined}
+                  {...adjacentStopGesture.bindings}
+                  onClick={adjacentStopGesture.guard(() => { if (!stopPending) onStop(); })}
                 >
-                  <StopIcon size={16} className="size-2.5" />
+                  {stopPending ? <Spinner className="size-3" /> : <StopIcon size={16} className="size-3" />}
                 </Button>
               )}
 
@@ -2016,6 +2033,7 @@ export default function Composer({
                   stop   light plate + filled square (live run, empty draft)
                   steer  light plate + arrow (clarify, with Stop still available beside it) */}
               <Button
+                {...primaryGesture.bindings}
                 size="icon"
                 variant="default"
                 className={
@@ -2024,13 +2042,14 @@ export default function Composer({
                     ? "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-pressed"
                     : "bg-secondary text-muted-foreground disabled:bg-secondary disabled:text-muted-foreground disabled:opacity-100")
                 }
-                disabled={live ? canLiveSteer && liveActionBusy : !canSend}
+                disabled={primaryDisabled}
+                aria-disabled={showStop && stopPending || undefined}
                 aria-busy={
-                  (!live && busy) || (canLiveSteer && liveActionBusy) || undefined
+                  (showStop && stopPending) || (!live && busy) || (canLiveSteer && liveActionBusy) || undefined
                 }
                 aria-label={
                   showStop
-                    ? t("conv.stopAria")
+                    ? stopLabel
                     : canLiveSteer
                       ? t("composer.clarifySendAria")
                       : t("conv.sendAria")
@@ -2044,13 +2063,13 @@ export default function Composer({
                         ? "armed"
                         : "idle"
                 }
-                onClick={
-                  showStop
-                    ? onStop
-                    : canLiveSteer
-                      ? onClarifyNow
-                      : submitDraft
-                }
+                onClick={primaryGesture.guard(() => {
+                  if (showStop) {
+                    if (!stopPending) onStop();
+                  } else if (canLiveSteer) {
+                    if (!steerBlocked) onClarifyNow?.();
+                  } else submitDraft();
+                })}
               >
                 <span className="nex-composer-send-morph" aria-hidden="true">
                   <span
@@ -2060,7 +2079,7 @@ export default function Composer({
                     data-icon="stop"
                     data-visible={showStop ? "true" : "false"}
                   >
-                    <StopIcon size={16} className="size-2.5" />
+                    {stopPending ? <Spinner className="size-3" /> : <StopIcon size={16} className="size-3" />}
                   </span>
                   <span
                     className={
@@ -2070,9 +2089,8 @@ export default function Composer({
                     data-visible={!showStop ? "true" : "false"}
                   >
                     <ArrowUpIcon
-                      size={16}
-                      strokeWidth={2}
-                      className="size-4"
+                      size={20}
+                      className="size-5"
                     />
                   </span>
                 </span>
@@ -2080,6 +2098,10 @@ export default function Composer({
             </span>
           </div>
         </div>
+
+        <span className="sr-only" aria-live="polite" aria-atomic="true">
+          {stopPending ? t("conv.stoppingAria") : null}
+        </span>
 
         {/* A hint row is only worth its line when it is ACTIONABLE. "Enter
             to send" restated what the field already does and sat under the

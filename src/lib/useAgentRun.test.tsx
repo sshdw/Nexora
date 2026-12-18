@@ -356,6 +356,51 @@ describe("useAgentRun", () => {
     },
   );
 
+  it.each(["finished frame", "persisted finished timestamp"])(
+    "keeps budget termination from %s across stale reloads and late resumes",
+    async (source) => {
+      const rows = [runRow()];
+      routeInvoke({ 1: rows }, { 7: [] });
+      const { result } = renderHook(() => useAgentRun(1));
+      await waitFor(() => expect(result.current.runs[0]?.status).toBe("running"));
+      const park = () => act(() => emitAgentEvent({
+        type: "governance", run_id: 7, conversation_id: 1,
+        event: { type: "budget_exhausted", max_steps: 5 },
+      }));
+      const resume = () => act(() => emitAgentEvent({
+        type: "governance", run_id: 7, conversation_id: 1, event: { type: "resumed" },
+      }));
+      park();
+      expect(result.current.runs[0]).toMatchObject({ status: "budget_exhausted", finished_at: null });
+      resume();
+      expect(result.current.runs[0]).toMatchObject({ status: "running", finished_at: null });
+
+      if (source === "finished frame") {
+        park();
+        act(() => emitAgentEvent({
+          type: "finished", run_id: 7,
+          event: { conversation_id: 1, status: "budget_exhausted", final_content: null, error: null },
+        }));
+      } else {
+        const snapshot = deferred<AgentRun[]>();
+        mockInvoke.mockImplementationOnce(() => snapshot.promise);
+        let request!: Promise<void>;
+        act(() => { request = result.current.reload(); });
+        park(); // A later live park does not invalidate a positively finished row.
+        await act(async () => {
+          snapshot.resolve([runRow({ status: "budget_exhausted", finished_at: 1020 })]);
+          await request;
+        });
+      }
+
+      const finishedAt = result.current.runs[0].finished_at;
+      expect(finishedAt).not.toBeNull();
+      await act(async () => { await result.current.reload(); }); // Underlying fixture still returns running/null.
+      resume();
+      expect(result.current.runs[0]).toMatchObject({ status: "budget_exhausted", finished_at: finishedAt });
+    }
+  );
+
   it("does not carry an omitted durable error code into a resumed or successful live turn", async () => {
     const failed = { ...savedChild, status: "failed", error_code: "failed" };
     routeInvoke({ 1: [runRow({ subagent_snapshots: JSON.stringify([failed]) })] }, {});

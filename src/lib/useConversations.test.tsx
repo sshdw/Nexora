@@ -128,9 +128,80 @@ describe("useConversations — load", () => {
       message: "backend refused",
     });
   });
+  it("does not turn a failure placeholder or stale late response into a new owner snapshot", async () => {
+    const { result } = renderHook(() => useConversations());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const prior = result.current.ownerSnapshot;
+    expect(prior?.length).toBe(2);
+
+    failNext.command = "list_conversations";
+    await act(async () => { await result.current.reload(); });
+    expect(result.current.conversations).toEqual([]);
+    expect(result.current.ownerSnapshot).toBe(prior);
+
+    let reply!: (rows: unknown) => void;
+    mockInvoke.mockImplementationOnce(() => new Promise((resolve) => { reply = resolve; }));
+    let oldest!: Promise<void>;
+    act(() => { oldest = result.current.reload(); });
+    await act(async () => { await result.current.reload(); });
+    const current = result.current.ownerSnapshot;
+    expect(current).not.toBe(prior);
+    await act(async () => { reply([]); await oldest; });
+    expect(result.current.ownerSnapshot).toBe(current);
+    expect(result.current.conversations).toHaveLength(2);
+  });
+
+  it("does not publish ambiguous duplicate owner identities", async () => {
+    const { result } = renderHook(() => useConversations());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const prior = result.current.ownerSnapshot;
+    mockInvoke.mockResolvedValueOnce([{ id: 1, created_at: 900 }, { id: 1, created_at: 950 }]);
+    await act(async () => { await result.current.reload(); });
+    expect(result.current.ownerSnapshot).toBe(prior);
+  });
 });
 
 describe("useConversations — create and manage", () => {
+  it("acknowledges successful permanent deletion before its unrelated list refresh settles", async () => {
+    const { result } = renderHook(() => useConversations());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let finishList!: (data: unknown) => void;
+    mockInvoke
+      .mockResolvedValueOnce("confirmed-delete-only")
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishList = resolve; }));
+    const onDeleted = vi.fn();
+    let deletion!: Promise<boolean>;
+    act(() => { deletion = result.current.remove(2, onDeleted); });
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
+    expect(result.current.working).toBe(true);
+    expect(result.current.loading).toBe(true);
+    expect(mockInvoke).toHaveBeenCalledWith("delete_conversation_permanently", {
+      id: 2,
+      confirmationId: "confirmed-delete-only",
+    });
+    await act(async () => { finishList([]); expect(await deletion).toBe(true); });
+    expect(onDeleted).toHaveBeenCalledTimes(1);
+
+    failNext.command = "confirm_delete_conversation";
+    await act(async () => { expect(await result.current.remove(2, onDeleted)).toBe(false); });
+    expect(onDeleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces the freshly created owner before its first conversation list settles", async () => {
+    const { result } = renderHook(() => useConversations());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let finishList!: (data: unknown) => void;
+    mockInvoke.mockResolvedValueOnce(2)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishList = resolve; }));
+    const onCreated = vi.fn();
+    let creation!: Promise<number | null>;
+    act(() => { creation = result.current.create(undefined, onCreated); });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledExactlyOnceWith(2));
+    expect(result.current.loading).toBe(true);
+    await act(async () => { finishList([]); expect(await creation).toBe(2); });
+  });
+
   it("creates with the locale default title and reloads the list", async () => {
     const { result } = renderHook(() => useConversations());
     await waitFor(() => expect(result.current.loading).toBe(false));

@@ -1365,8 +1365,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
 }
 
 .nex-composer-send-icon {
@@ -2071,14 +2071,6 @@
   color: var(--popover-foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-}
-
-.nex-composer-plus-header {
-  margin: 0;
-  padding: var(--space-xxs) var(--space-xs) var(--space-1-5);
-  font-size: var(--type-size-label-medium);
-  font-weight: var(--type-weight-medium);
-  color: var(--text-3);
 }
 
 .nex-composer-plus-list {

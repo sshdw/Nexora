@@ -32,7 +32,6 @@ import { autonomyModeForProfile } from "../lib/accessProfileMode";
 import { formatClockTime, formatRelativeTime } from "../lib/format";
 import {
   agentSetMode,
-  cancelAgentRun,
   compactConversationContext,
   continueAgentRun,
   decideRunPlan,
@@ -62,6 +61,7 @@ import { useWorkQueue } from "../lib/useWorkQueue";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import AgentRunSteps from "./AgentRunSteps";
 import ApprovalPanel from "./runSteps/ApprovalPanel";
+import { isStoppableRun, useRunStop, useTerminalRunView } from "../lib/useRunStop";
 import Composer from "./Composer";
 import ConfirmDialog from "./ConfirmDialog";
 import MessageScrubber, { buildScrubberTurns } from "./MessageScrubber";
@@ -224,7 +224,7 @@ export default function ConversationView({
     refresh: refreshAttachments,
   } = useAttachments(conversationId);
   const {
-    runs,
+    runs: rawRuns,
     compactionVersion = 0,
     reload: reloadAgent,
     loadRunSteps,
@@ -238,6 +238,7 @@ export default function ConversationView({
     applyPlanDecision,
     killSubagent,
   } = useAgentRun(conversationId);
+  const { runs, isRunControlBlocked } = useTerminalRunView(conversationId, rawRuns);
   const { links: acceptedLinks, remember: rememberAccepted } = useAcceptedTurnLinks(conversationId);
   const reconciledRuns = useMemo(() => new Set<number>(), [conversationId]);
   const reconcileQueueHistory = useCallback((receipt?: AcceptedRun) => {
@@ -329,13 +330,7 @@ export default function ConversationView({
   }, [conversationId, messages]);
 
   const ready = selectedProvider !== null && selectedModel !== null;
-  const activeRun =
-    runs.find(
-      (r) =>
-        r.status === "running" ||
-        r.status === "paused" ||
-        r.status === "budget_exhausted"
-    ) ?? null;
+  const activeRun = runs.find(isStoppableRun) ?? null;
   const liveRunId = activeRun?.run_id ?? null;
   const hasActiveRun = activeRun !== null;
   const promptContext = useComposerContext(conversationId, workspace.root, draft, hasActiveRun, promptDraft);
@@ -644,37 +639,37 @@ export default function ConversationView({
     }
   }, [messages, loading, sending, runs, agentBusy]);
 
-  const handleAgentCancel = useCallback(async (runId: number) => {
+  const { stop, pending: stopPending, failure: stopFailure, request: stopRequest } = useRunStop(
+    conversationId,
+    liveRunId,
+    runs,
+    t("conv.stopFailed")
+  );
+  const handleStop = () => {
+    if (stopPending) return;
     setAgentError(null);
-    try {
-      await cancelAgentRun(runId);
-    } catch (e) {
-      setAgentError(formatIpcError(e));
-    }
-  }, []);
-
-  // D2: the composer's one button becomes a stop while a run is live.
-  const handleStop = useCallback(() => {
-    if (activeRun !== null) void handleAgentCancel(activeRun.run_id);
-  }, [activeRun, handleAgentCancel]);
+    void stop();
+  };
 
   const handleAgentPause = useCallback(async (runId: number) => {
+    if (isRunControlBlocked(runId) || !runs.some((run) => run.run_id === runId && run.status === "running" && isStoppableRun(run))) return;
     setAgentError(null);
     try {
       await pauseAgentRun(runId);
     } catch (e) {
-      setAgentError(formatIpcError(e));
+      if (!isRunControlBlocked(runId)) setAgentError(formatIpcError(e));
     }
-  }, []);
+  }, [isRunControlBlocked, runs]);
 
   const handleAgentResume = useCallback(async (runId: number) => {
+    if (isRunControlBlocked(runId) || !runs.some((run) => run.run_id === runId && run.status === "paused" && isStoppableRun(run))) return;
     setAgentError(null);
     try {
       await resumeAgentRun(runId);
     } catch (e) {
-      setAgentError(formatIpcError(e));
+      if (!isRunControlBlocked(runId)) setAgentError(formatIpcError(e));
     }
-  }, []);
+  }, [isRunControlBlocked, runs]);
 
   const handleAgentApprove = useCallback(
     async (
@@ -705,28 +700,24 @@ export default function ConversationView({
 
   const handleAgentContinue = useCallback(
     async (runId: number) => {
+      const target = runs.find((r) => r.run_id === runId);
+      if (!target) return;
+      const isInterrupted = target.interrupted === true || target.status === "interrupted";
+      if (!isInterrupted && (isRunControlBlocked(runId) || target.status !== "budget_exhausted" || !isStoppableRun(target))) return;
       setAgentError(null);
       try {
-        const target = runs.find((r) => r.run_id === runId);
-        const isInterrupted =
-          target?.interrupted === true || target?.status === "interrupted";
         if (isInterrupted) {
           if (!selectedProvider || !selectedModel) return;
-          await continueAgentRun(
-            runId,
-            selectedProvider,
-            selectedModel,
-            effectiveEffort
-          );
+          await continueAgentRun(runId, selectedProvider, selectedModel, effectiveEffort);
           await reloadAgent();
         } else {
           await extendAgentRun(runId, 10);
         }
       } catch (e) {
-        setAgentError(formatIpcError(e));
+        if (isInterrupted || !isRunControlBlocked(runId)) setAgentError(formatIpcError(e));
       }
     },
-    [runs, selectedProvider, selectedModel, effectiveEffort, reloadAgent]
+    [runs, isRunControlBlocked, selectedProvider, selectedModel, effectiveEffort, reloadAgent]
   );
 
   const handlePlanDecision = useCallback(
@@ -1579,6 +1570,12 @@ export default function ConversationView({
         </div>
       )}
 
+      {stopFailure && (
+        <div className="nex-composer-strip-error nex-fade-in" role="alert">
+          {stopFailure}
+        </div>
+      )}
+
       {compactNotice && (
         <div className="nex-composer-status-pill" role="status">
           <span className="nex-composer-status-pill-text">{compactNotice}</span>
@@ -1684,6 +1681,8 @@ export default function ConversationView({
         contextRevision={contextRevision}
         liveRunId={liveRunId}
         onStop={handleStop}
+        stopPending={stopPending}
+        stopRequest={stopRequest}
         onClarifyNow={() => void handleClarifyNow()}
         onQueuePrompt={() => void handleQueuePrompt()}
         liveActionBusy={liveActionBusy}

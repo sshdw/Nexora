@@ -99,6 +99,12 @@ export interface AgentRunView {
   /** Exact persisted acceptance identity; undefined before hydration. */
   accepted_user_message_id?: number | null;
   finished_at: number | null;
+  /** Receive clock shown until a persisted timestamp is actually read. */
+  finished_at_provisional?: boolean;
+  /** App-scope Finished frame retained without asserting a persisted timestamp. */
+  terminal_frame_seen?: boolean;
+  /** Reconciliation is required before exposing actions for an ambiguous row. */
+  controls_unverified?: boolean;
   error: string | null;
   steps: AgentStepView[];
   /** AC-102/ADD-08: false while the run rehydrated WITHOUT its step list
@@ -787,8 +793,15 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
         const planRow = plansByRun.get(row.id);
         const changed =
           (session.revision.get(row.id) ?? 0) !== (revisions.get(row.id) ?? 0);
+        // A positive finish witness outranks the shared budget status:
+        // a park frame cannot invalidate a finalized row, and a stale
+        // unfinalized read cannot unfinish a witnessed terminal frame.
+        const hasNewFinish = row.finished_at !== null && (old?.finished_at ?? null) === null;
         const preserve =
-          old && (changed || (!isActive(old.status) && isActive(status)));
+          old && !hasNewFinish &&
+          (changed ||
+            (old.finished_at !== null && row.finished_at === null) ||
+            (!isActive(old.status) && isActive(status)));
         const merged: AgentRunView = {
           ...placeholder(row.id, session.conversationId),
           ...old,
@@ -801,6 +814,7 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
           status: preserve ? old.status : status,
           interrupted: Boolean(row.interrupted),
           finished_at: preserve ? old.finished_at : row.finished_at,
+          finished_at_provisional: preserve ? old.finished_at_provisional : false,
           error: preserve ? old.error : row.error,
           final_content: preserve
             ? old.final_content
@@ -839,14 +853,14 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
         };
         // Only the live server snapshot can restore a parked consent UI.
         // Persisted history never creates executable or pending approvals.
-        merged.pending_approval = isActive(merged.status)
+        const terminalParent = hasTerminalParent(merged);
+        merged.pending_approval = !terminalParent
           ? !changed && live !== undefined
             ? live?.run_id === row.id
               ? live.pending_approval
               : null
             : (old?.pending_approval ?? null)
           : null;
-        const terminalParent = hasTerminalParent(merged);
         const liveSubagents = !changed && !terminalParent && live?.run_id === row.id
           ? live.subagents
           : undefined;
@@ -857,7 +871,7 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
         } else if (!changed) {
           merged.subagents = mergeStoredSubagents(old?.subagents, row.subagent_snapshots, terminalParent);
         }
-        if (isActive(merged.status)) {
+        if (!terminalParent) {
           if (!changed && live !== undefined) {
             if (live?.run_id === row.id && live.pending_question) {
               merged.pending_question = live.pending_question;
@@ -1214,6 +1228,7 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
               ? "pending"
               : null),
           finished_at: old.finished_at ?? Date.now() / 1000,
+          finished_at_provisional: old.finished_at === null || old.finished_at_provisional === true,
           pending_approval: null,
           pending_question: null,
           streaming_text: undefined,
@@ -1255,7 +1270,7 @@ export function useAgentRun(conversationId: number | null): AgentRunStore {
               }),
             };
           }
-          if (!isActive(run.status)) return run;
+          if (hasTerminalParent(run)) return run;
           if (gov.type === "stream_delta") {
             if (gov.kind === "text") {
               return {

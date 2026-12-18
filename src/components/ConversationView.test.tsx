@@ -35,6 +35,7 @@ import type { AutonomyStore } from "../lib/useAutonomy";
 import type { ComposerPromptDraftStore } from "../lib/useComposerContext";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import { LOCALE_KEY, LocaleProvider } from "../lib/useLocale";
+import RunStopScopeProvider from "./RunStopScopeProvider";
 import ConversationView from "./ConversationView";
 
 const {
@@ -211,6 +212,7 @@ function pane(
   return (
     <LocaleProvider>
       <ConversationView
+        key={conversationId}
         conversationId={conversationId}
         selectedProvider="gemini"
         selectedModel="gemini-3.6-flash"
@@ -246,6 +248,7 @@ beforeEach(() => {
   draftAttachments = [];
   agentRuns = [];
   agentSetModeMock.mockClear();
+  cancelAgentRunMock.mockReset().mockResolvedValue(undefined);
   startAgentRunMock.mockClear();
   decideRunPlanMock.mockClear();
   continueAgentRunMock.mockClear();
@@ -1478,8 +1481,8 @@ describe("agent admission and authoritative thread history", () => {
 });
 
 describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover actions, Ctrl+F, Scrubber", () => {
-  it("lets users stop from the composer with a clarification draft, without clearing it", async () => {
-    agentRuns = [{
+  it("requests Stop once across pointer, keyboard and pane return until the run becomes terminal", async () => {
+    const run = {
       run_id: 42,
       conversation_id: 1,
       status: "running",
@@ -1491,20 +1494,187 @@ describe("Stage 13 UI-PR 4: Thread bubbles, no You/Assistant headers, hover acti
       steps_loaded: true,
       total_steps: 0,
       pending_approval: null,
-    }];
+    } satisfies AgentRunView;
+    agentRuns = [run];
+    let acceptStop!: () => void;
+    cancelAgentRunMock.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { acceptStop = resolve; })
+    );
     function PaneWithDraft() {
       const [draft, setDraft] = useState("Focus on unit tests");
       return pane(draft, setDraft);
     }
-    render(<PaneWithDraft />);
-
-    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    function ScopedPane({ show = true }: { show?: boolean }) {
+      return <RunStopScopeProvider>{show ? <PaneWithDraft /> : null}</RunStopScopeProvider>;
+    }
+    const view = render(<ScopedPane />);
     expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send clarification" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Stop agent run" }));
-    await waitFor(() => expect(cancelAgentRunMock).toHaveBeenCalledWith(42));
+    const initial = screen.getByRole("button", { name: "Stop agent run" });
+    initial.focus();
+    fireEvent.click(initial);
+    const stopping = screen.getByRole("button", { name: "Stopping agent run…" });
+    expect(stopping).toBe(initial);
+    expect(stopping).toHaveFocus();
+    expect(stopping).toHaveAttribute("aria-busy", "true");
+    expect(stopping).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(stopping, { key: "Enter" });
+    fireEvent.click(stopping, { detail: 0 });
+    expect(cancelAgentRunMock).toHaveBeenCalledExactlyOnceWith(42);
+    await act(async () => acceptStop());
+    expect(stopping).toHaveAttribute("aria-busy", "true");
+    view.rerender(<ScopedPane show={false} />);
+    view.rerender(<ScopedPane />);
+    fireEvent.click(screen.getByRole("button", { name: "Stopping agent run…" }));
+    expect(cancelAgentRunMock).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("Message")).toHaveTextContent("Focus on unit tests");
+    agentRuns = [{ ...run, status: "cancelled", finished_at: 1001 }];
+    view.rerender(<ScopedPane />);
+    expect(screen.queryByRole("button", { name: "Stopping agent run…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
   });
+
+  it("allows a deliberate Stop retry after IPC rejection without discarding the draft", async () => {
+    const run = {
+      run_id: 43, conversation_id: 1, status: "running", model: "fixture",
+      started_at: 1000, finished_at: null, error: null, steps: [],
+      steps_loaded: true, total_steps: 0, pending_approval: null,
+    } satisfies AgentRunView;
+    agentRuns = [run];
+    cancelAgentRunMock.mockRejectedValueOnce(new Error("Stop request rejected"));
+    const view = render(pane("Keep my clarification", vi.fn()));
+    fireEvent.click(screen.getByRole("button", { name: "Stop agent run" }));
+    await screen.findByText(/Stop request rejected/);
+    expect(screen.getByLabelText("Message")).toHaveTextContent("Keep my clarification");
+    fireEvent.click(screen.getByRole("button", { name: "Stop agent run" }));
+    expect(cancelAgentRunMock).toHaveBeenCalledTimes(2);
+    agentRuns = [{ ...run, status: "cancelled", finished_at: 1001 }];
+    view.rerender(pane("Keep my clarification", vi.fn()));
+  });
+
+  it.each([false, true])("routes a late Stop rejection to the exact remounted run; reject while away=%s", async (away) => {
+    const run = {
+      run_id: 44, conversation_id: 1, status: "running", model: "fixture",
+      started_at: 1000, finished_at: null, error: null, steps: [], steps_loaded: true,
+      total_steps: 0, pending_approval: null,
+    } satisfies AgentRunView;
+    let rejectStop!: (reason: unknown) => void;
+    cancelAgentRunMock.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectStop = reject; }));
+    const withScope = (id: number) => (
+      <RunStopScopeProvider>{pane("Keep the unsent draft", vi.fn(), id)}</RunStopScopeProvider>
+    );
+    agentRuns = [run];
+    const view = render(withScope(1));
+    const stopA = screen.getByRole("button", { name: "Stop agent run" });
+    fireEvent.click(stopA);
+    agentRuns = [{ ...run, conversation_id: 2, run_id: 45 }];
+    view.rerender(withScope(2));
+    expect(stopA).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop agent run" })).toBeEnabled();
+    const reject = async () => {
+      await act(async () => rejectStop({ message: "Stop was denied", payload: "Do not render extra fields" }));
+    };
+    if (away) await reject();
+    expect(screen.queryByText("Stop was denied")).not.toBeInTheDocument();
+
+    agentRuns = [run];
+    view.rerender(withScope(1));
+    if (!away) {
+      expect(screen.getByRole("button", { name: "Stopping agent run…" })).toBeInTheDocument();
+      await reject();
+    }
+    expect(screen.getAllByText("Stop was denied")).toHaveLength(1);
+    expect(screen.queryByText("Do not render extra fields")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Message")).toHaveTextContent("Keep the unsent draft");
+    fireEvent.click(screen.getByRole("button", { name: "Stop agent run" }));
+    expect(screen.queryByText("Stop was denied")).not.toBeInTheDocument();
+    expect(cancelAgentRunMock.mock.calls).toEqual([[44], [44]]);
+  });
+
+  it.each(["park only", "finished frame", "finished row"])(
+    "distinguishes a budget %s when retiring a Stop request across a keyed pane remount",
+    async (source) => {
+      const run = {
+        run_id: 46, conversation_id: 1, status: "budget_exhausted", model: "fixture",
+        started_at: 1000, finished_at: null, error: null, steps: [], steps_loaded: true,
+        total_steps: 0, pending_approval: null,
+      } satisfies AgentRunView;
+      agentRuns = [run];
+      let rejectStop!: (reason: unknown) => void;
+      cancelAgentRunMock.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectStop = reject; }));
+      const scoped = (show: boolean) => (
+        <RunStopScopeProvider>{show ? pane("Keep budget clarification") : null}</RunStopScopeProvider>
+      );
+      const view = render(scoped(true));
+      fireEvent.click(screen.getByRole("button", { name: "Stop agent run" }));
+      expect(screen.getByRole("button", { name: "Stopping agent run…" })).toBeInTheDocument();
+
+      view.rerender(scoped(false));
+      if (source === "finished frame") {
+        // No mounted ConversationView or useAgentRun consumer: the scope
+        // subscriber must retire the token from the discriminant alone.
+        const handler = vi.mocked(listen).mock.calls.find(([name]) => name === "agent-run-event")?.[1];
+        expect(handler).toBeDefined();
+        act(() => handler?.({
+          id: 1, event: "agent-run-event",
+          payload: { type: "finished", run_id: 46,
+            event: { conversation_id: 1, status: "budget_exhausted", final_content: null, error: null } },
+        }));
+      } else if (source === "finished row") {
+        agentRuns = [{ ...run, finished_at: 1001 }];
+      }
+      view.rerender(scoped(true));
+
+      const stopper = screen.queryByRole("button", { name: "Stopping agent run…" });
+      if (source === "park only") expect(stopper).toBeInTheDocument();
+      else expect(stopper).not.toBeInTheDocument();
+      if (source !== "park only") {
+        expect(screen.queryByRole("button", { name: "Stop agent run" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+      }
+      await act(async () => rejectStop({ message: "Budget Stop denied" }));
+      if (source === "park only") expect(screen.getAllByText("Budget Stop denied")).toHaveLength(1);
+      else expect(screen.queryByText("Budget Stop denied")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Message")).toHaveTextContent("Keep budget clarification");
+      expect(cancelAgentRunMock).toHaveBeenCalledExactlyOnceWith(46);
+    }
+  );
+
+  it.each(["running", "paused", "budget_exhausted"])(
+    "does not resurrect stale %s controls after a Finished frame arrived outside the keyed pane",
+    async (status) => {
+      const run = {
+        run_id: 47, conversation_id: 1, status: "running", model: "fixture",
+        started_at: 1000, finished_at: null, error: null, steps: [], steps_loaded: true,
+        total_steps: 0, pending_approval: null,
+      } satisfies AgentRunView;
+      const withScope = (id: number) => (
+        <RunStopScopeProvider>{pane("Keep the witness draft", vi.fn(), id)}</RunStopScopeProvider>
+      );
+      agentRuns = [run];
+      const view = render(withScope(1));
+      const oldStop = screen.getByRole("button", { name: "Stop agent run" });
+      agentRuns = [{ ...run, conversation_id: 2, run_id: 48 }];
+      view.rerender(withScope(2));
+      expect(oldStop).not.toBeInTheDocument();
+      const handler = vi.mocked(listen).mock.calls.find(([name]) => name === "agent-run-event")?.[1];
+      act(() => handler?.({
+        id: 1, event: "agent-run-event",
+        payload: { type: "finished", run_id: 47,
+          event: { conversation_id: 1, status: "budget_exhausted", final_content: null, error: null } },
+      }));
+      expect(screen.getByRole("button", { name: "Stop agent run" })).toBeEnabled();
+      agentRuns = [{ ...run, status }];
+      view.rerender(withScope(1));
+      for (const name of ["Stop agent run", "Pause", "Resume", "Continue"]) {
+        expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+      }
+      expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+      expect(screen.getByLabelText("Message")).toHaveTextContent("Keep the witness draft");
+      expect(cancelAgentRunMock).not.toHaveBeenCalled();
+    }
+  );
 
   it("removes You/Assistant/model headers, renders right user bubble + bare left assistant with Copy & Retry", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_700_000_180_000);
