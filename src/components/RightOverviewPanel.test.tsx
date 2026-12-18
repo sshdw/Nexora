@@ -374,6 +374,33 @@ describe("RightOverviewPanel (Stage 13 UI-PR 5)", () => {
     expect(container.firstChild).toBeNull();
   });
 
+  it("retains an inert exit shell, cancels stale teardown on reopen, and removes it after close", () => {
+    vi.useFakeTimers();
+    try {
+      const view = renderPanel({ overlay: true, activeTab: "subagents" });
+      const panel = screen.getByRole("complementary", { name: "Overview panel" });
+      const setOpen = (open: boolean) =>
+        view.rerender(
+          <LocaleProvider>
+            <RightOverviewPanel {...view.props} open={open} />
+          </LocaleProvider>
+        );
+      setOpen(false);
+      expect(panel).toHaveAttribute("data-state", "closed");
+      expect(panel).toHaveAttribute("inert");
+      act(() => vi.advanceTimersByTime(55));
+      setOpen(true);
+      act(() => vi.advanceTimersByTime(200));
+      expect(screen.getByRole("complementary", { name: "Overview panel" })).toBe(panel);
+      expect(panel).not.toHaveAttribute("inert");
+      setOpen(false);
+      act(() => vi.advanceTimersByTime(141));
+      expect(panel).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders 400px docked mode with resize handle vs <1180px overlay mode without resize handle", () => {
     const docked = renderPanel({ overlay: false, width: 400 });
     const asideDocked = screen.getByLabelText("Overview panel");
