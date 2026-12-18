@@ -228,6 +228,27 @@ describe("useAgentRun", () => {
     steps: [{ seq: 1, kind: "model_turn", tool_name: null, target: null, status: "succeeded", observation: "Safe preview" }],
   };
 
+  it("replaces a live start estimate with persisted time without dropping live state", async () => {
+    const rows: AgentRun[] = [];
+    routeInvoke({ 1: rows }, {});
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_125);
+    try {
+      const { result } = renderHook(() => useAgentRun(1));
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      act(() => emitAgentEvent({ type: "step", run_id: 7, conversation_id: 1, event: stepFrame() }));
+      expect(result.current.runs[0]).toMatchObject({
+        started_at: 1000.125, started_at_provisional: true, steps: [{ seq: 1 }],
+      });
+      rows.push(runRow({ started_at: 999 }));
+      await act(async () => { await result.current.reload(); });
+      expect(result.current.runs[0]).toMatchObject({
+        started_at: 999, started_at_provisional: false, steps: [{ seq: 1 }],
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("rehydrates scoped display history, refreshing a same-second cancelled follow-up", async () => {
     const rows = [runRow({ status: "completed", subagent_snapshots: JSON.stringify([savedChild]) })];
     routeInvoke({ 1: rows, 2: [runRow({ id: 8, conversation_id: 2, status: "completed", subagent_snapshots: "{malformed" })] }, {});

@@ -44,8 +44,8 @@ use crate::application::agent::plan::{
 };
 use crate::application::agent::question::{self, QuestionResolveError};
 use crate::application::agent::service::{
-    self, AgentRunError, AgentRunHost, AgentRunRegistry, AgentRunRequest, AgentRunSummary,
-    ClarifyRunError, RunFrame, RunLaunchOptions,
+    self, AcceptedRun, AgentRunError, AgentRunHost, AgentRunRegistry, AgentRunRequest,
+    AgentRunSummary, ClarifyRunError, RunFrame, RunLaunchOptions,
 };
 use crate::application::agent::spend::SpendDashboard;
 use crate::application::agent::work_queue::{self, WorkQueueError};
@@ -113,16 +113,52 @@ impl AgentRunHost for TauriAgentHost {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-struct WorkQueueUpdatedPayload {
-    conversation_id: i64,
+#[derive(Debug, Clone, Copy)]
+enum WorkQueueUpdate {
+    Changed,
+    AutoAccepted(AcceptedRun),
+    AutoRejected,
 }
 
-fn emit_work_queue_updated(app: &AppHandle, conversation_id: i64) {
+#[derive(Debug, Clone, serde::Serialize)]
+struct WorkQueueUpdatedPayload {
+    #[serde(rename = "conversation_id")]
+    conversation: i64,
+    // An ordinary start commits the input before returning a run. A rejected
+    // automatic attempt can also fail after writing the input.
+    #[serde(
+        rename = "auto_started_run_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    accepted_run: Option<i64>,
+    #[serde(rename = "user_message_id", skip_serializing_if = "Option::is_none")]
+    accepted_prompt: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_admission_failed: Option<bool>,
+}
+
+impl WorkQueueUpdatedPayload {
+    fn new(conversation: i64, update: WorkQueueUpdate) -> Self {
+        let (accepted_run, accepted_prompt, auto_admission_failed) = match update {
+            WorkQueueUpdate::Changed => (None, None, None),
+            WorkQueueUpdate::AutoAccepted(receipt) => {
+                (Some(receipt.run_id), receipt.user_message_id, None)
+            }
+            WorkQueueUpdate::AutoRejected => (None, None, Some(true)),
+        };
+        Self {
+            conversation,
+            accepted_run,
+            accepted_prompt,
+            auto_admission_failed,
+        }
+    }
+}
+
+fn emit_work_queue_updated(app: &AppHandle, conversation_id: i64, update: WorkQueueUpdate) {
     if let Err(err) = app.emit(
         "work-queue-updated",
-        WorkQueueUpdatedPayload { conversation_id },
+        WorkQueueUpdatedPayload::new(conversation_id, update),
     ) {
         log::warn!("work queue event emission failed: {err}");
     }
@@ -137,6 +173,7 @@ struct ShellLaunchParams {
     is_plan: bool,
     attachment_ids: Vec<i64>,
     prompt_references: Option<crate::application::prompt_context::TurnReferences>,
+    queued_item_id: Option<i64>,
 }
 
 struct ResolvedShellTarget {
@@ -192,7 +229,7 @@ fn launch_run_from_shell(
     db_ref: &Database,
     registry_arc: Arc<AgentRunRegistry>,
     params: ShellLaunchParams,
-) -> Result<i64, CommandError> {
+) -> Result<AcceptedRun, CommandError> {
     let ShellLaunchParams {
         conversation_id,
         content,
@@ -202,6 +239,7 @@ fn launch_run_from_shell(
         is_plan,
         attachment_ids,
         prompt_references,
+        queued_item_id,
     } = params;
     if content.trim().is_empty() {
         return Err(CommandError::new(
@@ -237,7 +275,7 @@ fn launch_run_from_shell(
         spend_limit_micro_usd: target.spend_limit_micro_usd,
     };
 
-    let run_id = service::start_run_with_options(
+    let accepted = service::admit_run_with_options(
         db_ref,
         registry_arc,
         target.host,
@@ -250,6 +288,7 @@ fn launch_run_from_shell(
             is_plan,
             attachment_ids,
             prompt_context,
+            queued_item_id,
             ..RunLaunchOptions::default()
         },
     )
@@ -262,7 +301,7 @@ fn launch_run_from_shell(
         &title_provider,
         &title_model,
     );
-    Ok(run_id)
+    Ok(accepted)
 }
 
 fn advance_work_queue_on_completion(
@@ -274,7 +313,7 @@ fn advance_work_queue_on_completion(
     let Ok(Some(item)) = work_queue::claim_next(db, conversation_id) else {
         return;
     };
-    match launch_run_from_shell(
+    let update = match launch_run_from_shell(
         app,
         db,
         registry,
@@ -287,17 +326,17 @@ fn advance_work_queue_on_completion(
             is_plan: false,
             attachment_ids: Vec::new(),
             prompt_references: None,
+            queued_item_id: Some(item.id),
         },
     ) {
-        Ok(_) => {
-            let _ = work_queue::finish_claimed(db, item.id, true);
-        }
+        Ok(accepted) => WorkQueueUpdate::AutoAccepted(accepted),
         Err(err) => {
             log::warn!("work queue auto-advance failed to launch run: {err:?}");
             let _ = work_queue::revert_claim(db, item.id);
+            WorkQueueUpdate::AutoRejected
         }
-    }
-    emit_work_queue_updated(app, conversation_id);
+    };
+    emit_work_queue_updated(app, conversation_id, update);
 }
 
 impl TauriAgentHost {
@@ -332,19 +371,10 @@ pub(crate) fn workspace_root(app: &AppHandle, db: &Database) -> Result<PathBuf, 
         .map_err(|_| CommandError::new(ErrorKind::Io, "the agent workspace could not be created"))
 }
 
-/// Response returned immediately by [`start_agent_run`]: the run is fully
-/// owned by the registry and its outcome flows exclusively through the
-/// `agent-run-event` stream.
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) struct StartAgentRunResponse {
-    pub run_id: i64,
-}
-
 /// Start one opt-in agent run for `conversation_id` (design §3): resolve the
 /// provider/credential backend-side, persist the user message, create the
 /// linked `agent_runs` row, register the run, and spawn the run + forwarder
-/// threads. Returns `{ run_id }` immediately; the run's outcome flows
+/// threads. Returns the accepted run and persisted user message IDs immediately; the run's outcome flows
 /// exclusively through the `agent-run-event` stream.
 ///
 /// # Errors
@@ -365,7 +395,7 @@ pub(crate) async fn start_agent_run(
     is_plan: Option<bool>,
     attachment_ids: Option<Vec<i64>>,
     prompt_references: Option<crate::application::prompt_context::TurnReferences>,
-) -> Result<StartAgentRunResponse, CommandError> {
+) -> Result<AcceptedRun, CommandError> {
     if content.trim().is_empty() {
         return Err(CommandError::new(
             ErrorKind::InvalidInput,
@@ -387,7 +417,7 @@ pub(crate) async fn start_agent_run(
         let registry = handle.state::<ManagedRegistry>();
         let db_client = db.inner().clone();
         let registry_arc = Arc::clone(registry.inner());
-        let run_id = launch_run_from_shell(
+        launch_run_from_shell(
             &handle,
             &db_client,
             registry_arc,
@@ -400,9 +430,9 @@ pub(crate) async fn start_agent_run(
                 is_plan: is_plan.unwrap_or(false),
                 attachment_ids: attachment_ids.unwrap_or_default(),
                 prompt_references,
+                queued_item_id: None,
             },
-        )?;
-        Ok::<StartAgentRunResponse, CommandError>(StartAgentRunResponse { run_id })
+        )
     })
     .await;
 
@@ -489,7 +519,7 @@ pub(crate) async fn continue_agent_run(
     provider: String,
     model: String,
     effort: Option<String>,
-) -> Result<StartAgentRunResponse, CommandError> {
+) -> Result<AcceptedRun, CommandError> {
     if provider.trim().is_empty() || model.trim().is_empty() {
         return Err(CommandError::new(
             ErrorKind::InvalidInput,
@@ -517,8 +547,9 @@ pub(crate) async fn continue_agent_run(
             resolved.preset,
         )
         .map_err(CommandError::from)?;
-        Ok::<StartAgentRunResponse, CommandError>(StartAgentRunResponse {
+        Ok::<AcceptedRun, CommandError>(AcceptedRun {
             run_id: launched_run_id,
+            user_message_id: None,
         })
     })
     .await;
@@ -1236,7 +1267,7 @@ pub(crate) fn enqueue_work_item(
         effort.as_deref(),
     )
     .map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, conversation_id);
+    emit_work_queue_updated(&app, conversation_id, WorkQueueUpdate::Changed);
     Ok(item)
 }
 
@@ -1259,7 +1290,7 @@ pub(crate) fn update_work_queue_item(
 ) -> Result<WorkQueueItem, CommandError> {
     let item =
         work_queue::update_content(db.inner(), item_id, &content).map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, item.conversation_id);
+    emit_work_queue_updated(&app, item.conversation_id, WorkQueueUpdate::Changed);
     Ok(item)
 }
 
@@ -1273,7 +1304,7 @@ pub(crate) fn reorder_work_queue(
 ) -> Result<Vec<WorkQueueItem>, CommandError> {
     let items = work_queue::reorder(db.inner(), conversation_id, &ordered_ids)
         .map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, conversation_id);
+    emit_work_queue_updated(&app, conversation_id, WorkQueueUpdate::Changed);
     Ok(items)
 }
 
@@ -1286,7 +1317,7 @@ pub(crate) fn cancel_work_queue_item(
 ) -> Result<(), CommandError> {
     let conversation_id =
         work_queue::cancel_item(db.inner(), item_id).map_err(map_work_queue_error)?;
-    emit_work_queue_updated(&app, conversation_id);
+    emit_work_queue_updated(&app, conversation_id, WorkQueueUpdate::Changed);
     Ok(())
 }
 
@@ -1295,7 +1326,7 @@ pub(crate) fn cancel_work_queue_item(
 pub(crate) async fn run_next_work_item(
     app: AppHandle,
     conversation_id: i64,
-) -> Result<Option<StartAgentRunResponse>, CommandError> {
+) -> Result<Option<AcceptedRun>, CommandError> {
     let handle = app.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let db = handle.state::<Database>();
@@ -1320,16 +1351,16 @@ pub(crate) async fn run_next_work_item(
                 is_plan: false,
                 attachment_ids: Vec::new(),
                 prompt_references: None,
+                queued_item_id: Some(item.id),
             },
         ) {
-            Ok(run_id) => {
-                let _ = work_queue::finish_claimed(&db_client, item.id, true);
-                emit_work_queue_updated(&handle, conversation_id);
-                Ok(Some(StartAgentRunResponse { run_id }))
+            Ok(accepted) => {
+                emit_work_queue_updated(&handle, conversation_id, WorkQueueUpdate::Changed);
+                Ok(Some(accepted))
             }
             Err(err) => {
                 let _ = work_queue::revert_claim(&db_client, item.id);
-                emit_work_queue_updated(&handle, conversation_id);
+                emit_work_queue_updated(&handle, conversation_id, WorkQueueUpdate::Changed);
                 Err(err)
             }
         }
@@ -1376,9 +1407,10 @@ impl From<AgentRunError> for CommandError {
             AgentRunError::RunNotPersisted => {
                 Self::new(ErrorKind::Database, "the agent run could not be persisted")
             }
-            AgentRunError::ThreadSpawn(_) => {
-                Self::new(ErrorKind::Request, "the agent run could not be started")
-            }
+            AgentRunError::ThreadSpawn(_) => Self::new(
+                ErrorKind::Request,
+                "the agent worker could not start; check the conversation before retrying",
+            ),
             AgentRunError::Database(inner) => Self::from(inner),
         }
     }
@@ -1422,6 +1454,33 @@ mod tests {
     use super::*;
     use crate::application::agent::service::AgentRunError as ServiceError;
     use crate::application::execution::RequestError;
+
+    #[test]
+    fn queue_update_distinguishes_changes_and_automatic_admission_outcomes() {
+        let wire = |update| serde_json::to_value(WorkQueueUpdatedPayload::new(3, update)).unwrap();
+        assert_eq!(
+            wire(WorkQueueUpdate::Changed),
+            serde_json::json!({"conversation_id": 3}),
+        );
+        assert_eq!(
+            wire(WorkQueueUpdate::AutoAccepted(AcceptedRun {
+                run_id: 41,
+                user_message_id: Some(67),
+            })),
+            serde_json::json!({"conversation_id": 3, "auto_started_run_id": 41, "user_message_id": 67}),
+        );
+        assert_eq!(
+            wire(WorkQueueUpdate::AutoAccepted(AcceptedRun {
+                run_id: 41,
+                user_message_id: None,
+            })),
+            serde_json::json!({"conversation_id": 3, "auto_started_run_id": 41}),
+        );
+        assert_eq!(
+            wire(WorkQueueUpdate::AutoRejected),
+            serde_json::json!({"conversation_id": 3, "auto_admission_failed": true}),
+        );
+    }
 
     fn safe_message(err: &CommandError) -> bool {
         const SECRET_SENTINELS: [&str; 4] = ["sk-", "secret", "credential", "api_key"];

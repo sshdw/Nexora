@@ -15,14 +15,13 @@ use crate::application::agent::permissions::RunPreset;
 use crate::application::execution::{AiMessage, AiRole, ProviderExecutor};
 use crate::infrastructure::database::{Database, DatabaseError};
 use crate::infrastructure::repository::run_plans::{
-    RunPlan, RunPlanRepository, PLAN_STATUS_ACCEPTED, PLAN_STATUS_CUSTOM_REPLY, PLAN_STATUS_NONE,
-    PLAN_STATUS_PENDING, PLAN_STATUS_REJECTED,
+    RunPlan, RunPlanRepository, PLAN_STATUS_NONE, PLAN_STATUS_PENDING, PLAN_STATUS_REJECTED,
 };
 
 use super::registry::AgentRunRegistry;
 use super::service::{
-    start_run_with_options, AgentRunError, AgentRunHost, AgentRunRequest, RunLaunchOptions,
-    RunLaunchSource,
+    start_run_with_options, AgentRunError, AgentRunHost, AgentRunRequest, PlanImplementation,
+    RunLaunchOptions, RunLaunchSource,
 };
 
 /// Parsed user decision for a completed Plan run.
@@ -121,8 +120,9 @@ pub(crate) fn list_run_plans(
 /// Apply the user's decision (`Yes` / `No` / `Custom reply`) to `run_id`'s pending plan.
 ///
 /// For `Yes` and `Custom reply`, launches a non-plan implementation run under the
-/// conversation's active Access profile with the approved plan injected as context
-/// BEFORE marking the plan row decided, so pre-spawn failures keep the prompt pending.
+/// conversation's active Access profile with the approved plan injected as context.
+/// Durable admission consumes the decision before any worker can dispatch. An
+/// admission failure rolls back both records and leaves the source pending.
 ///
 /// # Errors
 /// Returns [`PlanDecisionError`] if the plan is missing, incomplete, already decided,
@@ -168,19 +168,14 @@ pub(crate) fn decide_run_plan(
                 tool_result: None,
             };
 
-            let (status, reply_opt, user_request, persist_user_message) = match decision {
+            let (action, user_request) = match decision {
                 PlanDecision::Accepted => (
-                    PLAN_STATUS_ACCEPTED,
-                    None,
+                    PlanImplementation::Approve,
                     "Proceed with implementing the approved plan.".to_string(),
-                    false,
                 ),
-                PlanDecision::CustomReply(reply) => (
-                    PLAN_STATUS_CUSTOM_REPLY,
-                    Some(reply.as_str()),
-                    reply.clone(),
-                    true,
-                ),
+                PlanDecision::CustomReply(reply) => {
+                    (PlanImplementation::CustomReply, reply.clone())
+                }
                 PlanDecision::Rejected => unreachable!(),
             };
 
@@ -204,21 +199,20 @@ pub(crate) fn decide_run_plan(
                 RunLaunchOptions {
                     is_plan: false,
                     extra_history: vec![approved_plan_msg],
-                    persist_user_message,
+                    persist_user_message: false,
                     attachment_ids: Vec::new(),
-                    source: Some(RunLaunchSource::Plan(source)),
+                    source: Some(RunLaunchSource::Plan { source, action }),
+                    queued_item_id: None,
                     prompt_context: None,
                 },
             )?;
 
-            let updated = repo
-                .decide_for_source(source, status, reply_opt, Some(launched_run_id))?
-                .unwrap_or(RunPlan {
-                    decision_status: status.to_string(),
-                    decision_reply: reply_opt.map(str::to_string),
-                    implemented_run_id: Some(launched_run_id),
-                    ..existing
-                });
+            let (updated, _) = repo
+                .read_by_run_with_source(run_id)?
+                .filter(|(plan, owner)| {
+                    *owner == source && plan.implemented_run_id == Some(launched_run_id)
+                })
+                .ok_or(PlanDecisionError::PlanNotFound)?;
 
             Ok(DecidePlanResult {
                 plan: updated,

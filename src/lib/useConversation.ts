@@ -25,7 +25,7 @@ import type { PromptReferences } from "./ipc/promptContext";
 //! the source of truth — the persisted list replaces the live one, never
 //! appended locally.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import {
@@ -89,6 +89,11 @@ export function useConversation(
   // must never be applied: a slow history fetch for A cannot overwrite B's
   // messages when B is selected (rapid conversation switching).
   const activeConversationRef = useRef<number | null>(null);
+  // A visit, not just an ID: A → B → A must invalidate callbacks captured
+  // during the first A. Within one visit, only the newest read may commit.
+  const visit = useMemo(() => ({ conversationId }), [conversationId]);
+  const activeVisit = useRef<typeof visit | null>(null);
+  const requestSequence = useRef(0);
   const messagesRef = useRef<Message[]>([]);
   const turnThinkingRef = useRef<string>("");
   messagesRef.current = messages;
@@ -96,11 +101,10 @@ export function useConversation(
   const reload = useCallback(
     async (options?: { silent?: boolean }): Promise<Message[] | undefined> => {
       const silent = options?.silent === true;
-      if (conversationId === null) {
-        setMessages([]);
-        return undefined;
-      }
-      const requestedId = conversationId;
+      if (visit !== activeVisit.current || visit.conversationId === null) return undefined;
+      const requestedId = visit.conversationId;
+      const sequence = ++requestSequence.current;
+      const current = () => visit === activeVisit.current && sequence === requestSequence.current;
       // A background refresh must not blank a populated thread: keep the
       // rendered messages and leave `loading` false while it is in flight.
       if (!silent) setLoading(true);
@@ -109,24 +113,23 @@ export function useConversation(
         const data = await conversationHistory(requestedId);
         // Only the history belonging to the currently selected conversation may
         // update visible state.
-        if (activeConversationRef.current !== requestedId) return undefined;
+        if (!current()) return undefined;
         // Replace, never append: reopening/refreshing cannot duplicate messages.
         setMessages(data);
         return data;
       } catch (e) {
-        if (activeConversationRef.current !== requestedId) return undefined;
+        if (!current()) return undefined;
         // A failed background refresh keeps the rendered thread; the error is
         // still surfaced. A full reload keeps its existing blank-and-error.
         if (!silent) setMessages([]);
         setError(toCommandError(e));
         return undefined;
       } finally {
-        if (!silent && activeConversationRef.current === requestedId) {
-          setLoading(false);
-        }
+        // A silent read can supersede the initial (loading) read.
+        if (current()) setLoading(false);
       }
     },
-    [conversationId]
+    [visit]
   );
 
   const reloadVoid = useCallback(
@@ -141,12 +144,16 @@ export function useConversation(
   // response for a previous conversation is detected as stale.
   useEffect(() => {
     activeConversationRef.current = conversationId;
+    activeVisit.current = visit;
     setMessages([]);
     setError(null);
     if (conversationId !== null) {
-      reload();
+      void reload();
+    } else {
+      setLoading(false);
     }
-  }, [conversationId, reload]);
+    return () => { activeVisit.current = null; };
+  }, [conversationId, reload, visit]);
 
   // A run's terminal frame means its final assistant message is persisted:
   // re-read the active conversation's history so it appears without a
@@ -163,7 +170,7 @@ export function useConversation(
           "agent-run-event",
           (event) => {
             const payload = event.payload;
-            if (payload.type !== "finished") return;
+            if (cancelled || payload.type !== "finished") return;
             if (payload.event.conversation_id !== activeConversationRef.current)
               return;
             void reload({ silent: true });

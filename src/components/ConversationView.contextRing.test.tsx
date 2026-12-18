@@ -44,13 +44,14 @@ vi.mock("../lib/tauri", async (importOriginal) => {
   };
 });
 
+const reloadConversationMock = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../lib/useConversation", () => ({
   useConversation: () => ({
     messages: store.messages,
     loading: false,
     error: null,
     sending: false,
-    reload: vi.fn(async () => {}),
+    reload: reloadConversationMock,
     send: vi.fn(async () => null),
   }),
 }));

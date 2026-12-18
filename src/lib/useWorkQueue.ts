@@ -3,11 +3,12 @@
 //! Subscribes to `work-queue-updated` events for `conversationId`, loads initial
 //! queued items from SQLite, and exposes reorder/edit/cancel/run-next controls.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import {
   type WorkQueueItem,
+  type AcceptedRun,
   cancelWorkQueueItem,
   enqueueWorkItem,
   formatIpcError,
@@ -31,20 +32,30 @@ export interface WorkQueueStore {
   updateItem: (itemId: number, content: string) => Promise<WorkQueueItem>;
   moveItem: (itemId: number, direction: "up" | "down") => Promise<void>;
   cancelItem: (itemId: number) => Promise<void>;
-  runNext: () => Promise<number | null>;
+  runNext: (onAccepted?: (accepted: AcceptedRun) => Promise<void>) => Promise<number | null>;
 }
 
 interface WorkQueueUpdatedPayload {
   conversation_id: number;
+  auto_started_run_id?: number;
+  user_message_id?: number;
+  auto_admission_failed?: boolean;
 }
 
-export function useWorkQueue(conversationId: number): WorkQueueStore {
+export function useWorkQueue(
+  conversationId: number,
+  reconcileHistory?: (accepted?: AcceptedRun) => void
+): WorkQueueStore {
   const [items, setItems] = useState<WorkQueueItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestRef = useRef(0);
   const convRef = useRef(conversationId);
   convRef.current = conversationId;
+  const reconcileHistoryRef = useRef(reconcileHistory);
+  useLayoutEffect(() => {
+    reconcileHistoryRef.current = reconcileHistory;
+  }, [reconcileHistory]);
 
   const reload = useCallback(async () => {
     const req = ++requestRef.current;
@@ -72,18 +83,34 @@ export function useWorkQueue(conversationId: number): WorkQueueStore {
 
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    listen<WorkQueueUpdatedPayload>("work-queue-updated", (event) => {
-      if (cancelled) return;
-      if (event.payload?.conversation_id === conversationId) {
-        void reload();
+    const isCurrent = () => !cancelled && convRef.current === conversationId;
+    const seenAutomaticRuns = new Set<number>();
+    let reconciledAdmission = false;
+    listen<WorkQueueUpdatedPayload>("work-queue-updated", ({ payload }) => {
+      if (!isCurrent() || payload?.conversation_id !== conversationId) return;
+      void reload();
+      const runId = payload.auto_started_run_id;
+      if (runId !== undefined && !seenAutomaticRuns.has(runId)) {
+        seenAutomaticRuns.add(runId);
+        reconciledAdmission = true;
+        reconcileHistoryRef.current?.({ run_id: runId, user_message_id: payload.user_message_id });
+      } else if (payload.auto_admission_failed === true) {
+        // A failed claim may have already written a user row. The backend
+        // won't give it an accepted-run receipt; reconcile without a link.
+        reconciledAdmission = true;
+        reconcileHistoryRef.current?.();
       }
     })
       .then((dispose) => {
-        if (cancelled) {
+        if (!isCurrent()) {
           dispose();
           return;
         }
         unlisten = dispose;
+        // A promotion can commit after the initial history snapshot but
+        // before the listener is installed. Catch up from persisted data
+        // once, unless an already-delivered promotion did that read.
+        if (!reconciledAdmission) reconcileHistoryRef.current?.();
       })
       .catch(() => {
         /* Test environments without event mock still refresh via mutations. */
@@ -153,11 +180,15 @@ export function useWorkQueue(conversationId: number): WorkQueueStore {
     []
   );
 
-  const runNext = useCallback(async (): Promise<number | null> => {
-    const res = await runNextWorkItem(conversationId);
-    await reload();
-    return res?.run_id ?? null;
-  }, [conversationId, reload]);
+  const runNext = useCallback(
+    async (onAccepted?: (accepted: AcceptedRun) => Promise<void>): Promise<number | null> => {
+      const res = await runNextWorkItem(conversationId);
+      // Queue reconciliation must not delay rendering the accepted turn.
+      await Promise.all([reload(), res ? onAccepted?.(res) : undefined]);
+      return res?.run_id ?? null;
+    },
+    [conversationId, reload]
+  );
 
   return {
     items,

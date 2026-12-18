@@ -1211,6 +1211,42 @@ CREATE INDEX idx_conversation_compactions_conv ON conversation_compactions(conve
         "ALTER TABLE agent_runs ADD COLUMN subagent_snapshots TEXT \
          CHECK (subagent_snapshots IS NULL OR length(CAST(subagent_snapshots AS BLOB)) <= 65536);",
     ),
+    // v23 (Stage 16 D06): only new, witnessed admissions have exact links.
+    (
+        23,
+        r"ALTER TABLE agent_runs ADD COLUMN accepted_user_message_id INTEGER
+            REFERENCES messages(id) ON DELETE SET NULL;
+
+CREATE UNIQUE INDEX idx_agent_runs_accepted_user_message
+    ON agent_runs(accepted_user_message_id) WHERE accepted_user_message_id IS NOT NULL;
+
+CREATE TRIGGER agent_run_accepted_user_message_insert BEFORE INSERT ON agent_runs
+WHEN NEW.accepted_user_message_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM messages WHERE id = NEW.accepted_user_message_id
+        AND conversation_id = NEW.conversation_id AND role = 'user'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'invalid accepted user message');
+END;
+
+CREATE TRIGGER agent_run_accepted_user_message_update
+BEFORE UPDATE OF accepted_user_message_id, conversation_id ON agent_runs
+WHEN NEW.accepted_user_message_id IS NOT NULL AND (
+    NEW.accepted_user_message_id IS NOT OLD.accepted_user_message_id
+    OR NEW.conversation_id IS NOT OLD.conversation_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'accepted user message identity is immutable');
+END;
+
+CREATE TRIGGER accepted_user_message_scope_update
+BEFORE UPDATE OF conversation_id, role ON messages
+WHEN (NEW.conversation_id IS NOT OLD.conversation_id OR NEW.role IS NOT OLD.role)
+    AND EXISTS (SELECT 1 FROM agent_runs WHERE accepted_user_message_id = OLD.id)
+BEGIN
+    SELECT RAISE(ABORT, 'accepted user message scope is immutable');
+END;",
+    ),
 ];
 
 /// Open the `SQLite` database at `path`, apply connection pragmas, and run any
@@ -1825,6 +1861,138 @@ mod core_storage_tests {
             "an upgraded backup must have the same schema as a fresh database"
         );
         assert_restored_fixture(&restored);
+    }
+
+    #[test]
+    fn linked_admission_fails_closed_before_v23_or_with_invalid_message_role() {
+        use crate::storage::repository::agent_runs::AgentRunRepository;
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);",
+        ).unwrap();
+        for &(version, sql) in MIGRATIONS.iter().take_while(|(v, _)| *v <= 22) {
+            apply_migration(&mut conn, version, sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO conversations(id,title) VALUES(1,'Fixture');
+             INSERT INTO messages(id,conversation_id,role,content)
+             VALUES(1,1,'user','valid'),(2,1,'assistant','invalid');",
+        )
+        .unwrap();
+        let attempt = |conn: &mut Connection, id| {
+            let tx = conn.transaction().unwrap();
+            let result =
+                AgentRunRepository::create_owned_run_in(&tx, 1, "m", "supervised", Some(id));
+            assert!(result.is_err());
+            // Even committing the unsuccessful statement creates no unlinked fallback.
+            tx.commit().unwrap();
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM agent_runs", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM durable_run_events", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        };
+        attempt(&mut conn, 1); // Valid identity, but old schema cannot hold the relation.
+        migrate(&mut conn).unwrap();
+        attempt(&mut conn, 2); // Schema can now hold the relation, but not to an assistant.
+    }
+
+    #[test]
+    fn v23_admission_upgrade_leaves_old_associations_unknown_and_keeps_delete_directions() {
+        let old = TempDb::new("accepted-turn-v22");
+        {
+            let mut conn = old.config();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);").unwrap();
+            for &(version, sql) in MIGRATIONS.iter().take_while(|(v, _)| *v <= 22) {
+                apply_migration(&mut conn, version, sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO conversations(id,title) VALUES(1,'Legacy'),(2,'Other');
+                 INSERT INTO messages(id,conversation_id,role,content,created_at)
+                 VALUES(1,1,'user','Repeat',1000),(2,1,'user','Repeat',1000),
+                       (3,1,'assistant','Repeat',1000),(4,2,'user','Repeat',1000);
+                 INSERT INTO agent_runs(id,conversation_id,model,mode,started_at)
+                 VALUES(1,1,'m','supervised',1000);",
+            )
+            .unwrap();
+        }
+        let copy = old.dir.join("restored-v22.db");
+        std::fs::copy(&old.path, &copy).unwrap();
+        let conn = open(&copy).unwrap();
+        assert_eq!(version_rows(&conn), (1..=23).collect::<Vec<_>>());
+        let accepted = |id| {
+            conn.query_row(
+                "SELECT accepted_user_message_id FROM agent_runs WHERE id=?1",
+                [id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(accepted(1), None); // Even identical text and time are not evidence.
+        let bind = |conversation: Option<i64>, message| {
+            conn.execute(
+                "INSERT INTO agent_runs (conversation_id,model,mode,accepted_user_message_id)
+             VALUES (?1,'m','supervised',?2)",
+                params![conversation, message],
+            )
+        };
+        for (conversation, message) in [(Some(1), 3), (Some(1), 4), (None, 1), (Some(1), 99)] {
+            assert!(bind(conversation, message).is_err());
+        }
+        bind(Some(1), 1).unwrap();
+        let linked = conn.last_insert_rowid();
+        assert_eq!(accepted(linked), Some(1));
+        assert!(bind(Some(1), 1).is_err());
+        assert!(conn
+            .execute(
+                "UPDATE agent_runs SET accepted_user_message_id=2 WHERE id=?1",
+                [linked]
+            )
+            .is_err());
+        assert!(conn
+            .execute("UPDATE messages SET role='assistant' WHERE id=1", [])
+            .is_err());
+        conn.execute("DELETE FROM messages WHERE id=1", []).unwrap();
+        assert_eq!(accepted(linked), None);
+        conn.execute("INSERT INTO messages(id,conversation_id,role,content) VALUES(1,1,'user','Replacement')", []).unwrap();
+        assert_eq!(accepted(linked), None); // A recycled ID cannot revive the old link.
+        bind(Some(1), 2).unwrap();
+        let removed = conn.last_insert_rowid();
+        conn.execute("DELETE FROM agent_runs WHERE id=?1", [removed])
+            .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT content FROM messages WHERE id=2", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "Repeat"
+        );
+        bind(Some(1), 2).unwrap();
+        conn.execute("DELETE FROM conversations WHERE id=1", [])
+            .unwrap();
+        assert!(!conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .exists([])
+            .unwrap());
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM agent_runs", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

@@ -63,8 +63,12 @@ use crate::infrastructure::repository::agent_runs::{
 };
 use crate::infrastructure::repository::conversations::ConversationRepository;
 use crate::infrastructure::repository::messages::MessageRepository;
-use crate::infrastructure::repository::run_plans::{RunPlan, RunPlanRepository};
+use crate::infrastructure::repository::run_plans::{
+    RunPlan, RunPlanRepository, PLAN_STATUS_ACCEPTED, PLAN_STATUS_CUSTOM_REPLY,
+};
 use crate::infrastructure::repository::run_questions::RunQuestionRepository;
+use crate::infrastructure::repository::work_queue::WorkQueueRepository;
+use crate::infrastructure::repository::Repository;
 
 // S3 split: the run registry lives in `super::registry`; re-exported here so
 // existing `service::{AgentRunRegistry, ActiveAgentRun, ResolveOutcome}`
@@ -352,8 +356,8 @@ pub(crate) struct RunLaunchOptions {
     /// Additional prior messages injected after persisted conversation history
     /// (never persisted into `messages`).
     pub extra_history: Vec<AiMessage>,
-    /// Whether `request.user_request` should be persisted to `messages` (`false`
-    /// for `Yes` plan confirmation and explicit `continue_run`).
+    /// Whether a source-less `request.user_request` should be persisted.
+    /// For a derived run, its typed source decides whether it has new input.
     pub persist_user_message: bool,
     /// Draft attachment IDs admitted and linked with this run's user turn.
     pub attachment_ids: Vec<i64>,
@@ -361,18 +365,38 @@ pub(crate) struct RunLaunchOptions {
     pub prompt_context: Option<String>,
     /// Original owner of inherited history and tool restrictions.
     pub source: Option<RunLaunchSource>,
+    /// Internal reservation from manual or automatic queue promotion.
+    pub queued_item_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RunLaunchSource {
     Continue(RunSource),
-    Plan(RunSource),
+    Plan {
+        source: RunSource,
+        action: PlanImplementation,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PlanImplementation {
+    Approve,
+    CustomReply,
+}
+
+impl PlanImplementation {
+    fn decision(self, request: &str) -> (&'static str, Option<&str>) {
+        match self {
+            Self::Approve => (PLAN_STATUS_ACCEPTED, None),
+            Self::CustomReply => (PLAN_STATUS_CUSTOM_REPLY, Some(request)),
+        }
+    }
 }
 
 impl RunLaunchSource {
     fn run(self) -> RunSource {
         match self {
-            Self::Continue(source) | Self::Plan(source) => source,
+            Self::Continue(source) | Self::Plan { source, .. } => source,
         }
     }
 }
@@ -386,6 +410,7 @@ impl Default for RunLaunchOptions {
             attachment_ids: Vec::new(),
             prompt_context: None,
             source: None,
+            queued_item_id: None,
         }
     }
 }
@@ -738,6 +763,41 @@ pub(crate) fn start_run_with_options(
     preset: RunPreset,
     options: RunLaunchOptions,
 ) -> Result<i64, AgentRunError> {
+    admit_run_with_options(
+        db,
+        registry,
+        host,
+        executor,
+        workspace_root,
+        request,
+        mode,
+        preset,
+        options,
+    )
+    .map(|accepted| accepted.run_id)
+}
+
+/// IDs from the actual writes, not an association reconstructed from history.
+/// A continuation or an internal launch without an ordinary user turn has no link.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct AcceptedRun {
+    pub run_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_message_id: Option<i64>,
+}
+
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
+pub(crate) fn admit_run_with_options(
+    db: &Database,
+    registry: Arc<AgentRunRegistry>,
+    host: Arc<dyn AgentRunHost>,
+    executor: Arc<dyn ProviderExecutor + Send + Sync>,
+    workspace_root: PathBuf,
+    request: AgentRunRequest,
+    mode: AutonomyMode,
+    preset: RunPreset,
+    options: RunLaunchOptions,
+) -> Result<AcceptedRun, AgentRunError> {
     let access = super::access::AccessContext::root(db).with_workspace(&workspace_root);
     start_run_scoped_with_options(
         db,
@@ -857,6 +917,7 @@ pub(crate) fn continue_run(
             persist_user_message: false,
             attachment_ids: Vec::new(),
             source: Some(RunLaunchSource::Continue(source)),
+            queued_item_id: None,
             prompt_context: None,
         },
     )
@@ -886,6 +947,7 @@ fn start_run_scoped(
         access,
         RunLaunchOptions::default(),
     )
+    .map(|accepted| accepted.run_id)
 }
 
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
@@ -900,7 +962,7 @@ fn start_run_scoped_with_options(
     preset: RunPreset,
     access: super::access::AccessContext,
     options: RunLaunchOptions,
-) -> Result<i64, AgentRunError> {
+) -> Result<AcceptedRun, AgentRunError> {
     if super::tools::path_safety::check_private(&workspace_root).is_err() {
         return Err(AgentRunError::WorkspaceProtected);
     }
@@ -927,7 +989,7 @@ fn start_run_scoped_with_options(
     let started = start_run_claimed(
         db,
         &registry,
-        host,
+        &host,
         executor,
         workspace_root,
         &request,
@@ -936,12 +998,15 @@ fn start_run_scoped_with_options(
         access,
         options,
     );
-    if started.is_err() {
-        registry.unclaim_conversation(request.conversation_id);
-    } else {
-        // Local usage ledger (counts only): one best-effort tick per
-        // started run — a ledger failure never fails the start.
-        crate::application::privacy::record(db, "agent_run");
+    match &started {
+        // When thread creation failed, the registered run released its own
+        // claim; releasing again could clear a subsequent caller's claim.
+        Err(AgentRunError::ThreadSpawn(_)) => {}
+        Err(_) => registry.unclaim_conversation(request.conversation_id),
+        Ok(_) => {
+            // Local usage ledger (counts only), best-effort.
+            crate::application::privacy::record(db, "agent_run");
+        }
     }
     started
 }
@@ -991,21 +1056,138 @@ fn load_action_summary(db: &Database, conversation_id: i64) -> ActionSummary {
     action_memory::summarize(&steps_by_run)
 }
 
+struct PersistedAdmission {
+    origin: RunIncarnation,
+    user_message_id: Option<i64>,
+    attachments: Vec<crate::application::execution::AiAttachment>,
+}
+
+fn persist_agent_admission(
+    db: &Database,
+    request: &AgentRunRequest,
+    mode_column: &str,
+    options: &RunLaunchOptions,
+    prompt_no_shell: bool,
+) -> Result<PersistedAdmission, AgentRunError> {
+    let repo = AgentRunRepository::new(db);
+    let create = |tx: &rusqlite::Transaction<'_>, user_message_id: Option<i64>| {
+        let origin = AgentRunRepository::create_owned_run_in(
+            tx,
+            request.conversation_id,
+            &request.model,
+            mode_column,
+            user_message_id,
+        )?;
+        let run_id = origin.run_id();
+        if let Some(RunLaunchSource::Continue(source)) = options.source {
+            RunQuestionRepository::cancel_pending_for_run_in(tx, source.run_id)?;
+            AgentRunRepository::record_continuation_in(tx, run_id, source)?;
+        }
+        if prompt_no_shell {
+            super::super::prompt_context::mark_run_no_shell(tx, run_id)?;
+        }
+        if options.is_plan {
+            RunPlanRepository::mark_started_in_transaction(tx, run_id, request.conversation_id)?;
+        }
+        if let Some(item_id) = options.queued_item_id {
+            WorkQueueRepository::complete_admission_in(tx, item_id, request.conversation_id)?;
+        }
+        Ok(origin)
+    };
+
+    if options.persist_user_message && options.source.is_none() {
+        let (id, attachments, origin) = ConversationService::new(db)
+            .persist_user_message_with_attachments_then(
+                request.conversation_id,
+                &request.user_request,
+                &request.provider,
+                &request.model,
+                &options.attachment_ids,
+                |tx, id| create(tx, Some(id)),
+            )
+            .map_err(|err| match err {
+                crate::application::conversations::ConversationError::NotFound { id } => {
+                    AgentRunError::ConversationNotFound { id }
+                }
+                crate::application::conversations::ConversationError::Database(
+                    crate::infrastructure::database::DatabaseError::Sqlite(_),
+                ) if !options.is_plan && !prompt_no_shell => AgentRunError::RunNotPersisted,
+                crate::application::conversations::ConversationError::Database(err) => {
+                    AgentRunError::Database(err)
+                }
+                other => AgentRunError::Attachment(other),
+            })?;
+        return Ok(PersistedAdmission {
+            origin,
+            user_message_id: Some(id),
+            attachments,
+        });
+    }
+
+    // A custom Plan reply is an actual new user row. A plain approval or
+    // Continue only carries synthetic instructions and has no new association.
+    let (origin, user_message_id) = repo
+        .transaction(|tx| {
+            if let Some(source) = options.source {
+                source.run().verify_in(tx, request.conversation_id)?;
+            }
+            let plan = if let Some(RunLaunchSource::Plan { source, action }) = options.source {
+                RunPlanRepository::verify_pending_in(tx, source)?;
+                Some((source, action))
+            } else {
+                None
+            };
+            let user_message_id = if matches!(plan, Some((_, PlanImplementation::CustomReply))) {
+                let id = MessageRepository::create_in_transaction(
+                    tx,
+                    request.conversation_id,
+                    "user",
+                    &request.user_request,
+                    None,
+                    None,
+                )?;
+                ConversationRepository::touch_updated_at(tx, request.conversation_id)?;
+                Some(id)
+            } else {
+                None
+            };
+            let origin = create(tx, user_message_id)?;
+            if let Some((source, action)) = plan {
+                let (status, reply) = action.decision(&request.user_request);
+                RunPlanRepository::decide_for_source_in(
+                    tx,
+                    source,
+                    status,
+                    reply,
+                    Some(origin.run_id()),
+                )?
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            }
+            Ok((origin, user_message_id))
+        })
+        .map_err(AgentRunError::Database)?;
+    Ok(PersistedAdmission {
+        origin,
+        user_message_id,
+        attachments: Vec::new(),
+    })
+}
+
 /// The post-claim setup: user message, run row, registration, spawn.
 // Keep pre-spawn persistence and failure handling in one launch path.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn start_run_claimed(
     db: &Database,
     registry: &Arc<AgentRunRegistry>,
-    host: Arc<dyn AgentRunHost>,
+    host: &Arc<dyn AgentRunHost>,
     executor: Arc<dyn ProviderExecutor + Send + Sync>,
     workspace_root: PathBuf,
     request: &AgentRunRequest,
     mode: AutonomyMode,
     preset: RunPreset,
     access: super::access::AccessContext,
-    options: RunLaunchOptions,
-) -> Result<i64, AgentRunError> {
+    mut options: RunLaunchOptions,
+) -> Result<AcceptedRun, AgentRunError> {
     // Load the persisted history BEFORE persisting the current user
     // message (agent memory slice): after the persist the current turn is
     // already in the table, so loading first is what makes it appear exactly
@@ -1028,7 +1210,7 @@ fn start_run_claimed(
             Vec::new()
         }
     };
-    history.extend(options.extra_history);
+    history.append(&mut options.extra_history);
 
     // Load the prior action trace AFTER the text history (which stays first)
     // and BEFORE persisting the current user message. The current run row is
@@ -1037,32 +1219,14 @@ fn start_run_claimed(
     // going with an empty trace.
     let action_summary = load_action_summary(db, request.conversation_id);
 
-    // Prepare and link current attachments synchronously before spawning.
-    // Current bytes are appended by the runner exactly once, after history.
-    let current_attachments = if options.persist_user_message && options.source.is_none() {
-        ConversationService::new(db)
-            .persist_user_message_with_attachments(
-                request.conversation_id,
-                &request.user_request,
-                &request.provider,
-                &request.model,
-                &options.attachment_ids,
-            )
-            .map(|(_, attachments)| attachments)
-            .map_err(|err| match err {
-                crate::application::conversations::ConversationError::NotFound { id } => {
-                    AgentRunError::ConversationNotFound { id }
-                }
-                crate::application::conversations::ConversationError::Database(err) => {
-                    AgentRunError::Database(err)
-                }
-                other => AgentRunError::Attachment(other),
-            })?
-    } else {
-        Vec::new()
-    };
+    let prompt_no_shell = options.source.is_some_and(|source| source.run().no_shell)
+        || options.prompt_context.is_some();
+    let PersistedAdmission {
+        origin,
+        user_message_id,
+        attachments: current_attachments,
+    } = persist_agent_admission(db, request, mode_to_column(mode), &options, prompt_no_shell)?;
 
-    // Create the linked run row (D50) before spawning the run that adopts it.
     let checkpoint_store = host.checkpoint_store();
     let gate = ApprovalGate::new(mode)
         .with_access(access)
@@ -1076,69 +1240,6 @@ fn start_run_claimed(
         Some(&workspace_root),
     ));
     let control = RunControl::new();
-    let mode_column = mode_to_column(mode);
-    let prompt_no_shell = options.source.is_some_and(|source| source.run().no_shell)
-        || options.prompt_context.is_some();
-    let origin = if options.is_plan || prompt_no_shell || options.source.is_some() {
-        AgentRunRepository::new(db)
-            .create_owned_run_with(
-                request.conversation_id,
-                &request.model,
-                mode_column,
-                |tx, run_id| {
-                    if let Some(source) = options.source {
-                        source.run().verify_in(tx, request.conversation_id)?;
-                        match source {
-                            RunLaunchSource::Continue(source) => {
-                                RunQuestionRepository::cancel_pending_for_run_in(
-                                    tx,
-                                    source.run_id,
-                                )?;
-                                AgentRunRepository::record_continuation_in(tx, run_id, source)?;
-                            }
-                            RunLaunchSource::Plan(source) => {
-                                RunPlanRepository::verify_pending_in(tx, source)?;
-                                if options.persist_user_message {
-                                    MessageRepository::create_in_transaction(
-                                        tx,
-                                        request.conversation_id,
-                                        "user",
-                                        &request.user_request,
-                                        None,
-                                        None,
-                                    )?;
-                                    ConversationRepository::touch_updated_at(
-                                        tx,
-                                        request.conversation_id,
-                                    )?;
-                                }
-                            }
-                        }
-                    }
-                    if prompt_no_shell {
-                        super::super::prompt_context::mark_run_no_shell(tx, run_id)?;
-                    }
-                    if options.is_plan {
-                        RunPlanRepository::mark_started_in_transaction(
-                            tx,
-                            run_id,
-                            request.conversation_id,
-                        )?;
-                    }
-                    Ok(())
-                },
-            )
-            .map_err(AgentRunError::Database)?
-    } else {
-        AgentRunRepository::new(db)
-            .create_owned_run_with(
-                request.conversation_id,
-                &request.model,
-                mode_column,
-                |_, _| Ok(()),
-            )
-            .map_err(|_| AgentRunError::RunNotPersisted)?
-    };
     let run_id = origin.run_id();
     let preset = if prompt_no_shell {
         RunPreset::Document
@@ -1157,9 +1258,9 @@ fn start_run_claimed(
     );
 
     notify_durable(db, host.as_ref(), run_id, request.conversation_id, "start");
-    spawn_run(
+    if let Err(error) = spawn_run(
         Arc::clone(registry),
-        host,
+        Arc::clone(host),
         db.clone(),
         executor,
         workspace_root,
@@ -1174,8 +1275,94 @@ fn start_run_claimed(
         options.is_plan,
         current_attachments,
         options.prompt_context,
-    )?;
-    Ok(run_id)
+    ) {
+        fail_unstarted_run(db, host.as_ref(), origin, request.conversation_id);
+        registry.release(run_id);
+        return Err(error);
+    }
+
+    Ok(AcceptedRun {
+        run_id,
+        user_message_id,
+    })
+}
+
+const WORKER_START_ERROR: &str = "the agent worker could not start";
+
+fn fail_unstarted_run(
+    db: &Database,
+    host: &dyn AgentRunHost,
+    origin: RunIncarnation,
+    conversation_id: i64,
+) {
+    let run_id = origin.run_id();
+    match AgentRunRepository::new(db).fail_unstarted_run(origin, WORKER_START_ERROR) {
+        Ok(Some(event_id)) => {
+            host.emit(&RunFrame::Durable {
+                run_id,
+                conversation_id,
+                event_id,
+            });
+            host.emit(&RunFrame::Finished {
+                run_id,
+                event: RunFinished {
+                    conversation_id,
+                    status: "error".to_string(),
+                    final_content: None,
+                    error: Some(WORKER_START_ERROR.to_string()),
+                },
+            });
+        }
+        Ok(None) => {} // Deleted, replaced or already terminal; do not emit stale frames.
+        Err(err) => {
+            log::warn!("agent worker creation failed and terminal persistence failed: {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_START_THREAD: std::cell::Cell<Option<StartThread>> = const { std::cell::Cell::new(None) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartThread {
+    Forwarder,
+    Worker,
+}
+
+struct StartThreadBuilder {
+    builder: std::thread::Builder,
+    #[cfg(test)]
+    kind: StartThread,
+}
+
+impl StartThread {
+    fn builder_for_admission(self, run_id: i64) -> StartThreadBuilder {
+        let name = match self {
+            Self::Forwarder => format!("agent-run-forwarder-{run_id}"),
+            Self::Worker => format!("agent-run-{run_id}"),
+        };
+        StartThreadBuilder {
+            builder: std::thread::Builder::new().name(name),
+            #[cfg(test)]
+            kind: self,
+        }
+    }
+}
+
+impl StartThreadBuilder {
+    fn spawn(
+        self,
+        execute: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
+        #[cfg(test)]
+        if FAIL_START_THREAD.get() == Some(self.kind) {
+            FAIL_START_THREAD.set(None);
+            return Err(std::io::Error::other("injected thread creation failure"));
+        }
+        self.builder.spawn(execute)
+    }
 }
 
 /// Spawn the run thread and the forwarder thread (design §2.1).
@@ -1220,14 +1407,72 @@ fn spawn_run(
     // success, forwards the terminal frame, and releases the registry entry on
     // every exit path (DP-9: a panic leaks the entry until app exit — the
     // runner is panic-free by design).
+    // Establish delivery first: if its creation fails, a worker must not
+    // start. Either creation failure is therefore terminalized by the caller.
     let forward_db = db.clone();
     let forward_conversation_id = request.conversation_id;
     let forward_registry = Arc::clone(&registry);
-    let run_registry = Arc::clone(&registry);
+    // Forwarder thread: drains the run-event channel into the host until
+    // disconnect — the disconnect IS the drain guarantee — and only then
+    // forwards the terminal frame from the finish channel, so `Finished` is
+    // the last frame of every run.
     let run_host = Arc::clone(&host);
+    let forward_host = host;
+    let forward_handle = StartThread::Forwarder
+        .builder_for_admission(run_id)
+        .spawn(move || {
+            while let Ok(event) = rx.recv() {
+                if let AgentRunEvent::StepRecorded { seq, .. } = &event {
+                    notify_durable(
+                        &forward_db,
+                        forward_host.as_ref(),
+                        run_id,
+                        forward_conversation_id,
+                        &format!("step:{seq}"),
+                    );
+                } else if let AgentRunEvent::ContextCompacted {
+                    event_id: Some(event_id),
+                    ..
+                } = &event
+                {
+                    forward_host.emit(&RunFrame::Durable {
+                        run_id,
+                        conversation_id: forward_conversation_id,
+                        event_id: *event_id,
+                    });
+                }
+                forward_host.emit(&RunFrame::with_event(
+                    run_id,
+                    forward_conversation_id,
+                    event,
+                ));
+            }
+            // `rx` disconnected: every buffered run event has been emitted.
+            // The run thread sent the terminal frame before dropping its
+            // senders (and before releasing the registry entry), so it is
+            // either buffered or in flight here — never lost.
+            while let Ok(event) = finish_rx.recv() {
+                let completed = event.status == "completed";
+                notify_durable(
+                    &forward_db,
+                    forward_host.as_ref(),
+                    run_id,
+                    forward_conversation_id,
+                    "terminal",
+                );
+                forward_host.emit(&RunFrame::Finished { run_id, event });
+                if completed {
+                    forward_host
+                        .on_run_completed(forward_conversation_id, Arc::clone(&forward_registry));
+                }
+            }
+        })
+        .map_err(|err| AgentRunError::ThreadSpawn(err.to_string()))?;
+
+    let run_registry = Arc::clone(&registry);
     let run_request = request;
-    let run_handle = std::thread::Builder::new()
-        .name(format!("agent-run-{run_id}"))
+    let run_handle = StartThread::Worker
+        .builder_for_admission(run_id)
         .spawn(move || {
             // The recorder borrows this thread's sender clone; the runner owns
             // the recorder, so the borrow lives exactly as long as the loop.
@@ -1446,75 +1691,13 @@ fn spawn_run(
             // `tx` and `finish_tx` drop at scope end: the run-event channel
             // disconnects (forwarder flushes to Finished) and the terminal
             // channel disconnects after the frame is consumed.
-        })
-        .map_err(|err| {
-            registry.release(run_id);
-            AgentRunError::ThreadSpawn(err.to_string())
-        })?;
-
-    // Forwarder thread: drains the run-event channel into the host until
-    // disconnect — the disconnect IS the drain guarantee — and only then
-    // forwards the terminal frame from the finish channel, so `Finished` is
-    // the last frame of every run.
-    let forward_host = host;
-    let forward_handle = std::thread::Builder::new()
-        .name(format!("agent-run-forwarder-{run_id}"))
-        .spawn(move || {
-            while let Ok(event) = rx.recv() {
-                if let AgentRunEvent::StepRecorded { seq, .. } = &event {
-                    notify_durable(
-                        &forward_db,
-                        forward_host.as_ref(),
-                        run_id,
-                        forward_conversation_id,
-                        &format!("step:{seq}"),
-                    );
-                } else if let AgentRunEvent::ContextCompacted {
-                    event_id: Some(event_id),
-                    ..
-                } = &event
-                {
-                    forward_host.emit(&RunFrame::Durable {
-                        run_id,
-                        conversation_id: forward_conversation_id,
-                        event_id: *event_id,
-                    });
-                }
-                forward_host.emit(&RunFrame::with_event(
-                    run_id,
-                    forward_conversation_id,
-                    event,
-                ));
-            }
-            // `rx` disconnected: every buffered run event has been emitted.
-            // The run thread sent the terminal frame before dropping its
-            // senders (and before releasing the registry entry), so it is
-            // either buffered or in flight here — never lost.
-            while let Ok(event) = finish_rx.recv() {
-                let completed = event.status == "completed";
-                notify_durable(
-                    &forward_db,
-                    forward_host.as_ref(),
-                    run_id,
-                    forward_conversation_id,
-                    "terminal",
-                );
-                forward_host.emit(&RunFrame::Finished { run_id, event });
-                if completed {
-                    forward_host
-                        .on_run_completed(forward_conversation_id, Arc::clone(&forward_registry));
-                }
-            }
         });
-    let forward_handle = match forward_handle {
+    let run_handle = match run_handle {
         Ok(handle) => handle,
         Err(err) => {
-            // No forwarder means no event stream: abort the run and clean up.
-            // The already-spawned run thread was cancelled and exits
-            // promptly — retain its handle so shutdown can still join it.
-            registry.track_threads(run_id, vec![run_handle]);
-            let _ = registry.cancel(run_id);
-            registry.release(run_id);
+            // A failed worker spawn drops both senders; the forwarder drains
+            // no events and exits. Keep its handle for orderly shutdown.
+            registry.track_threads(run_id, vec![forward_handle]);
             return Err(AgentRunError::ThreadSpawn(err.to_string()));
         }
     };
@@ -2391,6 +2574,10 @@ mod tests {
         assert!(list_runs_for_conversation(&db, conversation_id)
             .unwrap()
             .is_empty());
+        assert!(ConversationService::new(&db)
+            .history(conversation_id)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -2862,6 +3049,18 @@ mod tests {
         );
         // No assistant message on a failed/cancelled run (doctrine).
         assert!(host.persisted.lock().expect("lock").is_empty());
+        let input = ConversationService::new(&db)
+            .history(conversation_id)
+            .unwrap();
+        assert_eq!(input.len(), 1);
+        assert_eq!(
+            AgentRunRepository::new(&db)
+                .read_run(run_id)
+                .unwrap()
+                .unwrap()
+                .accepted_user_message_id,
+            Some(input[0].id)
+        );
         let _ = std::fs::remove_dir_all(temp_workspace("cancel"));
     }
 
@@ -4280,6 +4479,341 @@ mod tests {
     }
 
     #[test]
+    fn failed_admission_threads_never_dispatch_or_leave_a_running_queue_run() {
+        use crate::infrastructure::database::open;
+        use nexora_core::storage::lifecycle::{sweep_orphans, InstanceLease};
+        for (tag, failure) in [
+            ("forwarder", StartThread::Forwarder),
+            ("worker", StartThread::Worker),
+        ] {
+            let workspace = temp_workspace(&format!("admission-no-{tag}"));
+            let path = workspace.join("nexora.db");
+            let (conversation, item, run_id, message) = {
+                let db = Database::new(open(&path).unwrap());
+                let conversation = ConversationService::new(&db)
+                    .create("Queue failure")
+                    .unwrap();
+                let queue = WorkQueueRepository::new(&db);
+                let item = queue
+                    .enqueue(conversation, "Admitted once", "openai", "test-model", None)
+                    .unwrap()
+                    .id;
+                assert_eq!(
+                    queue.claim_next_queued(conversation).unwrap().unwrap().id,
+                    item
+                );
+                let registry = Arc::new(AgentRunRegistry::default());
+                let executor = Arc::new(CapturingScriptedExecutor::new(Vec::new()));
+                let (frames_tx, frames) = std::sync::mpsc::channel();
+                let host = Arc::new(FakeHost {
+                    frames_tx,
+                    db: db.clone(),
+                    persisted: Mutex::new(Vec::new()),
+                });
+                FAIL_START_THREAD.set(Some(failure));
+                assert!(matches!(
+                    admit_run_with_options(
+                        &db,
+                        registry.clone(),
+                        host,
+                        executor.clone(),
+                        workspace.clone(),
+                        request(conversation, "Admitted once"),
+                        AutonomyMode::Supervised,
+                        RunPreset::Coding,
+                        RunLaunchOptions {
+                            queued_item_id: Some(item),
+                            ..RunLaunchOptions::default()
+                        },
+                    ),
+                    Err(AgentRunError::ThreadSpawn(_))
+                ));
+                assert!(executor.captured.lock().unwrap().is_empty());
+                let emitted = collect_frames(&frames);
+                let RunFrame::Finished { run_id, event } = emitted.last().unwrap() else {
+                    panic!("committed worker failure must emit Finished");
+                };
+                assert_eq!(event.status, "error");
+                assert_eq!(event.error.as_deref(), Some(WORKER_START_ERROR));
+                assert!(matches!(
+                    &emitted[..],
+                    [
+                        RunFrame::Durable { .. },
+                        RunFrame::Durable { .. },
+                        RunFrame::Finished { .. }
+                    ]
+                ));
+                assert!(!registry.is_active(*run_id));
+                assert_eq!(
+                    registry
+                        .join_threads_until(std::time::Instant::now() + Duration::from_secs(10)),
+                    0
+                );
+                assert!(registry.claim_conversation(conversation)); // The failed admission released once.
+                assert!(!queue.revert_claim(item).unwrap());
+                assert!(queue.claim_next_queued(conversation).unwrap().is_none());
+                let history = ConversationService::new(&db).history(conversation).unwrap();
+                assert_eq!(history.len(), 1);
+                (conversation, item, *run_id, history[0].id)
+            };
+            {
+                let db = Database::new(open(&path).unwrap());
+                let lease = InstanceLease::acquire(&path).unwrap();
+                assert_eq!(sweep_orphans(&db, &lease).unwrap().runs, 0);
+                let runs = list_runs_for_conversation(&db, conversation).unwrap();
+                assert_eq!(runs.len(), 1);
+                assert_eq!(runs[0].id, run_id);
+                assert_eq!(runs[0].accepted_user_message_id, Some(message));
+                assert_eq!(runs[0].status, "error");
+                assert_eq!(runs[0].error.as_deref(), Some(WORKER_START_ERROR));
+                assert!(runs[0].finished_at.is_some());
+                let queue = WorkQueueRepository::new(&db);
+                assert_eq!(queue.read_by_id(item).unwrap().unwrap().status, "completed");
+                assert!(queue.claim_next_queued(conversation).unwrap().is_none());
+            }
+            std::fs::remove_dir_all(workspace).unwrap();
+        }
+    }
+
+    #[test]
+    fn queue_admission_atomically_consumes_exact_reservation_and_rolls_back_a_rejection() {
+        let (db, workspace, rx, host) = setup("durable-queue-admission");
+        let conversations = ConversationService::new(&db);
+        let conversation_id = conversations.create("Queue fixture").unwrap();
+        let prior = conversations
+            .persist_user_message(conversation_id, "Repeat")
+            .unwrap();
+        let queue = WorkQueueRepository::new(&db);
+        let item = queue
+            .enqueue(conversation_id, "Repeat", "openai", "test-model", None)
+            .unwrap();
+        let next = queue
+            .enqueue(conversation_id, "Repeat", "openai", "test-model", None)
+            .unwrap();
+        let registry = Arc::new(AgentRunRegistry::default());
+        let executor = Arc::new(ScriptedExecutor::new(vec![Ok(text_response("done"))]));
+        let start = |item_id| {
+            admit_run_with_options(
+                &db,
+                registry.clone(),
+                host.clone(),
+                executor.clone(),
+                workspace.clone(),
+                request(conversation_id, "Repeat"),
+                AutonomyMode::Supervised,
+                RunPreset::Coding,
+                RunLaunchOptions {
+                    queued_item_id: Some(item_id),
+                    ..RunLaunchOptions::default()
+                },
+            )
+        };
+
+        // A merely queued row cannot be consumed by a stale claimant.
+        assert!(start(next.id).is_err());
+        let claim = || {
+            queue
+                .claim_next_queued(conversation_id)
+                .unwrap()
+                .unwrap()
+                .id
+        };
+        assert_eq!(claim(), item.id);
+        db.lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER inject_queue_failure BEFORE UPDATE ON work_queue_items
+             WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'injected'); END;",
+            )
+            .unwrap();
+        assert!(start(item.id).is_err());
+        assert_eq!(conversations.history(conversation_id).unwrap().len(), 1);
+        assert!(list_runs_for_conversation(&db, conversation_id)
+            .unwrap()
+            .is_empty());
+        assert!(AgentRunRepository::new(&db)
+            .list_conversation_run_events(conversation_id, 0, 200)
+            .unwrap()
+            .events
+            .is_empty());
+        assert!(queue.revert_claim(item.id).unwrap()); // Same command-side compensation on rejection.
+        assert_eq!(executor.steps.lock().unwrap().len(), 1);
+        db.lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER inject_queue_failure")
+            .unwrap();
+
+        assert_eq!(claim(), item.id);
+        let accepted = start(item.id).unwrap();
+        assert!(matches!(
+            collect_frames(&rx).last(),
+            Some(RunFrame::Finished { .. })
+        ));
+        assert_eq!(
+            queue.read_by_id(item.id).unwrap().unwrap().status,
+            "completed"
+        );
+        assert!(!queue.revert_claim(item.id).unwrap()); // Late error cannot replay a committed item.
+        assert!(start(item.id).is_err());
+        let runs = list_runs_for_conversation_summary(&db, conversation_id, None, None).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].run.id, accepted.run_id);
+        let accepted_id = accepted.user_message_id.unwrap();
+        assert_ne!(accepted_id, prior);
+        assert_eq!(
+            serde_json::to_value(&runs[0]).unwrap()["accepted_user_message_id"],
+            accepted_id
+        );
+        let history = conversations.history(conversation_id).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .filter(|m| m.role == "user")
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            [prior, accepted_id]
+        );
+        assert_eq!(queue.list_queued(conversation_id).unwrap()[0].id, next.id);
+        drop(conversations);
+        drop(host);
+        drop(db);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
+    fn durable_admission_survives_cold_start_and_full_sqlite_snapshot() {
+        use crate::infrastructure::database::open;
+        use nexora_core::storage::lifecycle::{sweep_orphans, InstanceLease};
+        let workspace = temp_workspace("durable-cold-admission");
+        let db_path = workspace.join("original.db");
+        let (conversation_id, unbound, accepted_ids, origins, backup) = {
+            let db = Database::new(open(&db_path).unwrap());
+            let conversations = ConversationService::new(&db);
+            let conversation_id = conversations.create("Cold fixture").unwrap();
+            let first = persist_agent_admission(
+                &db,
+                &request(conversation_id, "Repeat"),
+                "supervised",
+                &RunLaunchOptions::default(),
+                false,
+            )
+            .unwrap();
+            let unbound = conversations
+                .persist_user_message(conversation_id, "Repeat")
+                .unwrap();
+            let queue = WorkQueueRepository::new(&db);
+            let item = queue
+                .enqueue(conversation_id, "Repeat", "openai", "test-model", None)
+                .unwrap();
+            assert_eq!(
+                queue
+                    .claim_next_queued(conversation_id)
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                item.id
+            );
+            let second = persist_agent_admission(
+                &db,
+                &request(conversation_id, "Repeat"),
+                "supervised",
+                &RunLaunchOptions {
+                    queued_item_id: Some(item.id),
+                    ..RunLaunchOptions::default()
+                },
+                false,
+            )
+            .unwrap();
+            // Simulate lost process after commit, before either worker dispatch.
+            // The real snapshot entry point sees one complete SQLite transaction.
+            let backup_dir = workspace.join("backup");
+            let snapshot = crate::application::system::snapshot_to(&db, &backup_dir).unwrap();
+            (
+                conversation_id,
+                unbound,
+                [
+                    first.user_message_id.unwrap(),
+                    second.user_message_id.unwrap(),
+                ],
+                [first.origin.run_id(), second.origin.run_id()],
+                backup_dir.join(snapshot.file_name),
+            )
+        };
+        for path in [&db_path, &backup] {
+            let db = Database::new(open(path).unwrap());
+            let lease = InstanceLease::acquire(path).unwrap();
+            assert_eq!(sweep_orphans(&db, &lease).unwrap().runs, 2);
+            let mut runs =
+                list_runs_for_conversation_summary(&db, conversation_id, None, None).unwrap();
+            runs.sort_by_key(|entry| entry.run.id);
+            for ((entry, run_id), message_id) in runs.iter().zip(origins).zip(accepted_ids) {
+                assert_eq!(entry.run.id, run_id);
+                assert!(entry.run.interrupted);
+                assert_eq!(entry.run.accepted_user_message_id, Some(message_id));
+            }
+            assert_eq!(runs.len(), 2);
+            let history = ConversationService::new(&db)
+                .history(conversation_id)
+                .unwrap();
+            assert_eq!(
+                history.iter().map(|row| row.id).collect::<Vec<_>>(),
+                [accepted_ids[0], unbound, accepted_ids[1]]
+            );
+            assert!(WorkQueueRepository::new(&db)
+                .claim_next_queued(conversation_id)
+                .unwrap()
+                .is_none());
+            let events = AgentRunRepository::new(&db)
+                .list_conversation_run_events(conversation_id, 0, 200)
+                .unwrap();
+            assert_eq!(
+                events
+                    .events
+                    .iter()
+                    .filter(|event| event.kind == "run_interrupted")
+                    .count(),
+                2
+            );
+        }
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
+    fn admission_reports_the_new_persisted_user_id_not_an_identical_prior_turn() {
+        let (db, workspace, rx, host) = setup("accepted-user-id");
+        let conversations = ConversationService::new(&db);
+        let conversation_id = conversations.create("Identical turns").unwrap();
+        let prior = conversations
+            .persist_user_message(conversation_id, "Repeat")
+            .unwrap();
+        let accepted = admit_run_with_options(
+            &db,
+            Arc::new(AgentRunRegistry::default()),
+            host,
+            Arc::new(CapturingScriptedExecutor::new(vec![Ok(text_response(
+                "Done",
+            ))])),
+            workspace.clone(),
+            request(conversation_id, "Repeat"),
+            AutonomyMode::Supervised,
+            RunPreset::Coding,
+            RunLaunchOptions::default(),
+        )
+        .unwrap();
+        collect_frames(&rx);
+        let history = conversations.history(conversation_id).unwrap();
+        let users: Vec<_> = history.iter().filter(|row| row.role == "user").collect();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].id, prior);
+        assert_eq!(accepted.user_message_id, Some(users[1].id));
+        assert_eq!(
+            list_runs_for_conversation(&db, conversation_id).unwrap()[0].id,
+            accepted.run_id
+        );
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
     fn prompt_context_is_current_turn_data_and_sets_the_document_ceiling() {
         let (db, workspace, rx, host) = setup("prompt-context-doc");
         let conversations = ConversationService::new(&db);
@@ -4992,6 +5526,221 @@ mod tests {
     }
 
     #[test]
+    fn plan_admission_decision_write_failure_rolls_back_before_dispatch_and_can_retry() {
+        use super::super::plan::{decide_run_plan, PlanDecision};
+        let (db, workspace, rx, host) = setup("plan-admission-write-failure");
+        let conversation = ConversationService::new(&db)
+            .create("Plan fixture")
+            .unwrap();
+        let registry = Arc::new(AgentRunRegistry::default());
+        let parent = launch_test_plan_run(
+            &db,
+            &registry,
+            &host,
+            &workspace,
+            conversation,
+            &rx,
+            "fixture plan",
+        );
+        let queue = WorkQueueRepository::new(&db);
+        let item = queue
+            .enqueue(conversation, "Leave queued", "openai", "test-model", None)
+            .unwrap()
+            .id;
+        let before = ConversationService::new(&db).history(conversation).unwrap();
+        let events = || {
+            AgentRunRepository::new(&db)
+                .list_conversation_run_events(conversation, 0, 200)
+                .unwrap()
+                .events
+        };
+        let original_events = events().len();
+        db.lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER inject_plan_admission_failure BEFORE UPDATE ON run_plans
+             WHEN NEW.implemented_run_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'injected'); END;",
+            )
+            .unwrap();
+        let executor = Arc::new(CapturingScriptedExecutor::new(vec![Ok(text_response(
+            "done",
+        ))]));
+        let decide = || {
+            decide_run_plan(
+                &db,
+                parent,
+                &PlanDecision::CustomReply("Use exact fixture".to_string()),
+                Some(test_plan_launch_target(
+                    &workspace,
+                    executor.clone(),
+                    &host,
+                    &registry,
+                )),
+            )
+        };
+        assert!(decide().is_err());
+        assert_eq!(
+            list_runs_for_conversation(&db, conversation).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            ConversationService::new(&db)
+                .history(conversation)
+                .unwrap()
+                .len(),
+            before.len()
+        );
+        assert_eq!(events().len(), original_events);
+        assert!(executor.captured.lock().unwrap().is_empty());
+        let pending = RunPlanRepository::new(&db)
+            .read_by_run(parent)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.decision_status, "pending");
+        assert!(pending.decision_reply.is_none() && pending.implemented_run_id.is_none());
+        assert_eq!(queue.list_queued(conversation).unwrap()[0].id, item);
+        db.lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER inject_plan_admission_failure;")
+            .unwrap();
+
+        let accepted = decide().unwrap();
+        collect_frames(&rx);
+        let child = accepted.launched_run_id.unwrap();
+        assert_eq!(accepted.plan.implemented_run_id, Some(child));
+        assert_eq!(
+            accepted.plan.decision_reply.as_deref(),
+            Some("Use exact fixture")
+        );
+        assert_eq!(executor.captured.lock().unwrap().len(), 1);
+        let runs = list_runs_for_conversation(&db, conversation).unwrap();
+        assert_eq!(runs.len(), 2);
+        let linked = runs
+            .iter()
+            .find(|run| run.id == child)
+            .unwrap()
+            .accepted_user_message_id;
+        let history = ConversationService::new(&db).history(conversation).unwrap();
+        assert_eq!(history.len(), before.len() + 1);
+        assert_eq!(history.last().unwrap().content, "Use exact fixture");
+        assert_eq!(linked, Some(history.last().unwrap().id));
+        assert_eq!(queue.list_queued(conversation).unwrap().len(), 1);
+        assert_eq!(queue.list_queued(conversation).unwrap()[0].id, item);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    fn persist_plan_before_exit(
+        db: &Database,
+        action: PlanImplementation,
+    ) -> (i64, i64, i64, Option<i64>) {
+        let conversation = ConversationService::new(db)
+            .create("Plan exit fixture")
+            .unwrap();
+        let repo = AgentRunRepository::new(db);
+        let parent = repo
+            .create_run(Some(conversation), "test-model", "supervised")
+            .unwrap();
+        repo.finalize_run(parent, "completed", Some("fixture"), None, None, None)
+            .unwrap();
+        let plans = RunPlanRepository::new(db);
+        plans.create(parent, conversation, "fixture").unwrap();
+        let (_, source) = plans.read_by_run_with_source(parent).unwrap().unwrap();
+        let queue = WorkQueueRepository::new(db);
+        queue
+            .enqueue(conversation, "Do not promote", "openai", "test-model", None)
+            .unwrap();
+        let child = persist_agent_admission(
+            db,
+            &request(conversation, "Repeat"),
+            "supervised",
+            &RunLaunchOptions {
+                source: Some(RunLaunchSource::Plan { source, action }),
+                persist_user_message: false,
+                ..RunLaunchOptions::default()
+            },
+            false,
+        )
+        .unwrap();
+        (
+            conversation,
+            parent,
+            child.origin.run_id(),
+            child.user_message_id,
+        )
+    }
+
+    #[test]
+    fn admitted_plan_cannot_dispatch_again_after_preworker_exit_and_cold_retry() {
+        use super::super::plan::{decide_run_plan, PlanDecision, PlanDecisionError};
+        use crate::infrastructure::database::open;
+        use nexora_core::storage::lifecycle::{sweep_orphans, InstanceLease};
+        for (tag, action, decision, expected) in [
+            (
+                "yes",
+                PlanImplementation::Approve,
+                PlanDecision::Accepted,
+                "accepted",
+            ),
+            (
+                "custom",
+                PlanImplementation::CustomReply,
+                PlanDecision::CustomReply("Repeat".into()),
+                "custom_reply",
+            ),
+        ] {
+            let workspace = temp_workspace(&format!("plan-cold-admission-{tag}"));
+            let path = workspace.join("nexora.db");
+            let (conversation, parent, child, accepted) =
+                persist_plan_before_exit(&Database::new(open(&path).unwrap()), action);
+            {
+                let db = Database::new(open(&path).unwrap());
+                let lease = InstanceLease::acquire(&path).unwrap();
+                assert_eq!(sweep_orphans(&db, &lease).unwrap().runs, 1);
+                let registry = Arc::new(AgentRunRegistry::default());
+                let executor = Arc::new(CapturingScriptedExecutor::new(Vec::new()));
+                let (frames_tx, frames) = std::sync::mpsc::channel();
+                let host = Arc::new(FakeHost {
+                    frames_tx,
+                    db: db.clone(),
+                    persisted: Mutex::new(Vec::new()),
+                });
+                assert!(matches!(
+                    decide_run_plan(&db, parent, &decision,
+                        Some(test_plan_launch_target(&workspace, executor.clone(), &host, &registry))),
+                    Err(PlanDecisionError::AlreadyDecided(status)) if status == expected
+                ));
+                assert!(executor.captured.lock().unwrap().is_empty());
+                assert!(frames.try_recv().is_err());
+                let source = RunPlanRepository::new(&db)
+                    .read_by_run(parent)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(source.decision_status, expected);
+                assert_eq!(source.implemented_run_id, Some(child));
+                assert_eq!(source.decision_reply.as_deref(), accepted.map(|_| "Repeat"));
+                let runs = list_runs_for_conversation(&db, conversation).unwrap();
+                assert_eq!(runs.len(), 2);
+                let child_row = runs.iter().find(|run| run.id == child).unwrap();
+                assert!(child_row.interrupted);
+                assert_eq!(child_row.accepted_user_message_id, accepted);
+                let input = ConversationService::new(&db).history(conversation).unwrap();
+                assert_eq!(
+                    input.iter().map(|m| m.id).collect::<Vec<_>>(),
+                    accepted.into_iter().collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    WorkQueueRepository::new(&db)
+                        .list_queued(conversation)
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+            std::fs::remove_dir_all(workspace).unwrap();
+        }
+    }
+
+    #[test]
     fn plan_decision_yes_starts_implementation_without_duplicate_user_msg() {
         use super::super::plan::{decide_run_plan, PlanDecision};
         let (db, workspace, rx, host) = setup("plan-decision-yes");
@@ -5196,6 +5945,7 @@ mod tests {
             .expect("summaries");
         let cont_summary = summaries.iter().find(|r| r.run.id == cont_id).unwrap();
         assert_eq!(cont_summary.continued_from_run_id, Some(parent_run_id));
+        assert_eq!(cont_summary.run.accepted_user_message_id, None);
         assert_eq!(
             AgentRunRepository::new(&db)
                 .list_steps(parent_run_id)
@@ -5245,7 +5995,7 @@ mod tests {
         let registry = Arc::new(AgentRunRegistry::default());
         let mut first = request(conversation, "inspect attached code");
         first.model = crate::infrastructure::providers::catalog::openai::SUPPORTED_MODELS[0].into();
-        start_run_with_options(
+        let admitted = admit_run_with_options(
             &db,
             Arc::clone(&registry),
             host.clone(),
@@ -5262,14 +6012,23 @@ mod tests {
         )
         .unwrap();
         collect_frames(&rx);
-        assert!(
+        assert_eq!(
             crate::infrastructure::repository::attachments::AttachmentRepository::new(&db)
                 .read(attachment.id)
                 .unwrap()
                 .unwrap()
-                .message_id
-                .is_some()
+                .message_id,
+            admitted.user_message_id
         );
+        assert_eq!(
+            AgentRunRepository::new(&db)
+                .read_run(admitted.run_id)
+                .unwrap()
+                .unwrap()
+                .accepted_user_message_id,
+            admitted.user_message_id
+        );
+        assert!(admitted.user_message_id.is_some());
         std::fs::remove_file(&source).unwrap();
         let mut second = request(conversation, "remember that file");
         second.model =

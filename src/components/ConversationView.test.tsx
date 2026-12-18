@@ -17,17 +17,20 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 
 import { tr } from "../lib/strings";
-import type { Attachment, CommandError, Message } from "../lib/tauri";
+import type { Attachment, CommandError, Message, WorkQueueItem } from "../lib/tauri";
 import type { ConversationStore } from "../lib/useConversation";
 import type { AgentRunView } from "../lib/useAgentRun";
+import { useWorkQueue } from "../lib/useWorkQueue";
 import type { AutonomyStore } from "../lib/useAutonomy";
 import type { ComposerPromptDraftStore } from "../lib/useComposerContext";
 import type { WorkspaceStore } from "../lib/useWorkspace";
@@ -91,6 +94,14 @@ const {
   })),
 }));
 
+vi.mock("@tauri-apps/api/event", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/event")>()),
+  listen: vi.fn(async (name: string) => {
+    if (name === "work-queue-updated") throw new Error("queue events not configured in this fixture");
+    return () => {};
+  }),
+}));
+
 vi.mock("../lib/tauri", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/tauri")>()),
   agentSetMode: agentSetModeMock,
@@ -110,6 +121,7 @@ vi.mock("../lib/tauri", async (importOriginal) => ({
 // (ADD-01) seed exactly the rows it pins without touching the others.
 let conversationMessages: Message[] = [];
 let draftAttachments: Attachment[] = [];
+const reloadConversationMock = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../lib/useConversation", () => ({
   useConversation: () => {
     const [error, setError] = useState<CommandError | null>(null);
@@ -119,7 +131,7 @@ vi.mock("../lib/useConversation", () => ({
       loading: false,
       error,
       sending,
-      reload: vi.fn(async () => {}),
+      reload: reloadConversationMock,
       send: async (...args: Parameters<ConversationStore["send"]>) => {
         setError(null);
         setSending(true);
@@ -191,11 +203,15 @@ function workspaceStub(): WorkspaceStore {
 }
 
 /** The pane wired the way App wires it, with a lifted test draft. */
-function pane(draft = "", setDraft: (value: string) => void = () => {}) {
+function pane(
+  draft = "",
+  setDraft: (value: string) => void = () => {},
+  conversationId = 1,
+) {
   return (
     <LocaleProvider>
       <ConversationView
-        conversationId={1}
+        conversationId={conversationId}
         selectedProvider="gemini"
         selectedModel="gemini-3.6-flash"
         models={["gemini-3.6-flash"]}
@@ -225,6 +241,7 @@ function switchModeViaSlash(command: "/chat" | "/agent") {
 }
 
 beforeEach(() => {
+  vi.mocked(listen).mockReset();
   conversationMessages = [];
   draftAttachments = [];
   agentRuns = [];
@@ -649,6 +666,25 @@ describe("Stage 6 PR 6B: Plan decision flow and safe Continue", () => {
     });
   });
 
+  it("reconciles a rejected custom launch without applying an invented Plan decision", async () => {
+    agentRuns = [{
+      run_id: 42, conversation_id: 1, status: "completed", model: "fixture",
+      started_at: 1000, finished_at: 1002, error: null, steps: [], steps_loaded: true,
+      total_steps: 1, pending_approval: null, is_plan: true, plan_content: "1. Plan step",
+      plan_decision_status: "pending",
+    }];
+    decideRunPlanMock.mockRejectedValueOnce({
+      kind: "request", message: "the agent worker could not start; check the conversation before retrying",
+    });
+    render(pane());
+    fireEvent.click(screen.getByRole("button", { name: "Custom reply" }));
+    fireEvent.change(screen.getByLabelText("Custom reply"), { target: { value: "Implement the first step" } });
+    fireEvent.click(within(screen.getByRole("region", { name: "Start implementation?" })).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(reloadAgentMock).toHaveBeenCalledTimes(1));
+    expect(applyPlanDecisionMock).not.toHaveBeenCalled();
+    expect(decideRunPlanMock).toHaveBeenCalledTimes(1);
+  });
+
   it("renders composer-adjacent Plan decision prompt on reload, exits Plan mode on Yes/Custom reply, and records No cleanly", async () => {
     agentRuns = [
       {
@@ -859,6 +895,585 @@ describe("Stage 12 PR 1: streaming Markdown, smart scroll, and IPC error formatt
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Provider timed out");
     expect(alert.textContent).not.toContain("[object Object]");
+  });
+});
+
+describe("agent admission and authoritative thread history", () => {
+  async function routeStoredHistory(stored: Message[]) {
+    const history = await vi.importActual<typeof import("../lib/useConversation")>("../lib/useConversation");
+    const hook = await import("../lib/useConversation");
+    vi.spyOn(hook, "useConversation").mockImplementation(history.useConversation);
+    const api = await import("../lib/tauri");
+    return vi.spyOn(api, "conversationHistory").mockImplementation(async () => [...stored]);
+  }
+
+  it("shows the stored user turn exactly once above its live run before finished", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    reloadAgentMock.mockRejectedValueOnce(new Error("run list temporarily unavailable"));
+    startAgentRunMock.mockImplementationOnce(async () => {
+      stored.push({ id: 53, conversation_id: 1, role: "user", content: "Keep working",
+        provider_id: null, model_name: null, created_at: 1000 });
+      agentRuns = [{ run_id: 99, conversation_id: 1, status: "running", model: "gemini-3.6-flash",
+        started_at: 1000, finished_at: null, error: null, steps: [], steps_loaded: true,
+        total_steps: 0, pending_approval: null }];
+      return { run_id: 99 }; // No terminal event is emitted.
+    });
+    function Editor() {
+      const [draft, setDraft] = useState("Keep working");
+      return pane(draft, setDraft);
+    }
+    render(<Editor />);
+    await waitFor(() => expect(history).toHaveBeenCalledWith(1));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    const thread = screen.getByRole("log");
+    const run = await within(thread).findByRole("region", { name: /99/ });
+    await waitFor(() => expect(thread.querySelectorAll('[data-message-id="53"]')).toHaveLength(1));
+    expect(thread.querySelector('[data-message-id="53"]')?.nextElementSibling).toBe(run);
+    expect(startAgentRunMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(thread).getAllByText("Keep working")).toHaveLength(1);
+  });
+
+  async function routePausedQueue() {
+    agentRuns = [{
+      run_id: 80, conversation_id: 1, status: "cancelled", model: "gemini-3.6-flash",
+      started_at: 990, finished_at: 991, error: null, steps: [], steps_loaded: true,
+      total_steps: 0, pending_approval: null,
+    }];
+    const item: WorkQueueItem = {
+      id: 7, conversation_id: 1, content: "Queued request", provider: "gemini",
+      model: "gemini-3.6-flash", effort: null, position: 0, status: "queued",
+      created_at: 992, updated_at: 992,
+    };
+    const api = await import("../lib/tauri");
+    const list = vi.spyOn(api, "listWorkQueue")
+      .mockImplementation(async (id) => id === 1 ? [item] : []);
+    return { list, start: vi.spyOn(api, "runNextWorkItem") };
+  }
+
+  it("reads an automatic rejection after the preceding Finished read, without guessing a run link", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    await routePausedQueue();
+    const events = await captureThreadEvents();
+    const setDraft = vi.fn();
+    render(pane("Unsent", setDraft));
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      events.get("agent-run-event")!({ type: "finished", run_id: 80, event: {
+        conversation_id: 1, status: "completed", final_content: "Done", error: null,
+      } });
+    });
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(3));
+    stored.push({ id: 76, conversation_id: 1, role: "user", content: "Written before rejection",
+      provider_id: null, model_name: null, created_at: 1000 });
+    const queueEvent = events.get("work-queue-updated")!;
+    await act(async () => {
+      queueEvent({ conversation_id: 1 }); // Ordinary update: no history read.
+      queueEvent({ conversation_id: 2, auto_admission_failed: true });
+    });
+    expect(history).toHaveBeenCalledTimes(3);
+    await act(async () => { queueEvent({ conversation_id: 1, auto_admission_failed: true }); });
+    const thread = screen.getByRole("log");
+    await within(thread).findByText("Written before rejection");
+    expect(history).toHaveBeenCalledTimes(4);
+    expect(thread.querySelectorAll('[data-message-id="76"]')).toHaveLength(1);
+    expect(within(thread).getAllByRole("region")).toHaveLength(1); // Only the pre-existing run.
+    expect(setDraft).not.toHaveBeenCalled();
+  });
+
+  it("reads a live run with no queue notice and links only when a receipt arrives", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    await routePausedQueue();
+    const events = await captureThreadEvents();
+    const view = render(pane("Unsent"));
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2));
+    const previous = agentRuns[0];
+    stored.push(...[77, 78].map((id): Message => ({ id, conversation_id: 1, role: "user", content: "Repeat",
+      provider_id: null, model_name: null, created_at: 1000 })));
+    const live = { ...previous, run_id: 108, started_at: 1000, finished_at: null, status: "running" };
+    agentRuns = [previous, live]; // Run projection arrived, but no queue notice.
+    view.rerender(pane("Unsent"));
+    const thread = screen.getByRole("log");
+    const run = await within(thread).findByRole("region", { name: "Agent run 108" });
+    await waitFor(() => expect(within(thread).getAllByText("Repeat")).toHaveLength(2));
+    expect(thread.querySelector('[data-message-id="77"]')?.nextElementSibling).not.toBe(run);
+    expect(history).toHaveBeenCalledTimes(3);
+    agentRuns = [previous, { ...live, steps_loaded: false }];
+    view.rerender(pane("Unsent"));
+    expect(history).toHaveBeenCalledTimes(3);
+    await act(async () => { events.get("work-queue-updated")!({
+      conversation_id: 1, auto_started_run_id: 108, user_message_id: 77,
+    }); });
+    expect(history).toHaveBeenCalledTimes(4);
+    expect(thread.querySelector('[data-message-id="77"]')?.nextElementSibling).toBe(run);
+  });
+
+  it("orders two same-second automatic admissions from real live run frames", async () => {
+    const stored: Message[] = [];
+    await routeStoredHistory(stored);
+    const actualRunHook = await vi.importActual<typeof import("../lib/useAgentRun")>("../lib/useAgentRun");
+    const runHook = await import("../lib/useAgentRun");
+    vi.spyOn(runHook, "useAgentRun").mockImplementation(actualRunHook.useAgentRun);
+    const api = await import("../lib/tauri");
+    vi.spyOn(api, "listAgentRuns").mockResolvedValue([]);
+    vi.spyOn(api, "listConversationRunEvents").mockResolvedValue({
+      events: [], next_cursor: 0, high_water_event_id: 0, has_more: false,
+    });
+    vi.spyOn(api, "listWorkQueue").mockResolvedValue([]);
+    const events = await captureThreadEvents();
+    let now = 1_000_100;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    render(pane("Unsent"));
+    const thread = screen.getByRole("log");
+    const runEvent = events.get("agent-run-event")!;
+    const queueEvent = events.get("work-queue-updated")!;
+
+    function promote(runId: number, messageId: number) {
+      // Both SQLite rows use second 1000; network delivery creates distinct
+      // fractional clock estimates in real useAgentRun placeholders.
+      stored.push({ id: messageId, conversation_id: 1, role: "user", content: "Repeat",
+        provider_id: null, model_name: null, created_at: 1000 });
+      runEvent({ type: "step", conversation_id: 1, run_id: runId, event: {
+        step_id: runId * 10, seq: 1, kind: "tool_call", status: "running",
+        tool_name: "read_file", arguments: "{}", observation: null,
+        observation_len: null, observation_truncated: false, duration_ms: null,
+      } });
+      queueEvent({ conversation_id: 1, auto_started_run_id: runId, user_message_id: messageId });
+    }
+    await act(async () => { promote(19, 71); });
+    await within(thread).findByRole("region", { name: "Agent run 19" });
+    await act(async () => {
+      runEvent({ type: "finished", run_id: 19, event: {
+        conversation_id: 1, status: "completed", final_content: null, error: null,
+      } });
+    });
+    now = 1_000_200;
+    await act(async () => { promote(20, 72); });
+    const completed = within(thread).getByRole("region", { name: "Agent run 19" });
+    const held = await within(thread).findByRole("region", { name: "Agent run 20" });
+    expect(within(thread).getAllByText("Repeat")).toHaveLength(2);
+    expect(thread.querySelector('[data-message-id="71"]')?.nextElementSibling).toBe(completed);
+    expect(thread.querySelector('[data-message-id="72"]')?.nextElementSibling).toBe(held);
+    expect(api.listAgentRuns).toHaveBeenCalledTimes(1); // No persisted metadata replaced the live runs.
+    expect(startAgentRunMock).not.toHaveBeenCalled();
+  });
+
+  it("reconciles a frame-first held run to its durable input with no queue notice", async () => {
+    const stored: Message[] = [];
+    await routeStoredHistory(stored);
+    const actualRunHook = await vi.importActual<typeof import("../lib/useAgentRun")>("../lib/useAgentRun");
+    const hook = await import("../lib/useAgentRun");
+    vi.spyOn(hook, "useAgentRun").mockImplementation(actualRunHook.useAgentRun);
+    const api = await import("../lib/tauri");
+    const listRuns = vi.spyOn(api, "listAgentRuns").mockResolvedValue([]);
+    vi.spyOn(api, "listConversationRunEvents").mockResolvedValue({
+      events: [], next_cursor: 0, high_water_event_id: 0, has_more: false,
+    });
+    vi.spyOn(api, "listWorkQueue").mockResolvedValue([]);
+    const events = await captureThreadEvents();
+    render(pane("Unsent"));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(1));
+    stored.push(...[71, 72].map((id): Message => ({
+      id, conversation_id: 1, role: "user", content: "Repeat",
+      provider_id: null, model_name: null, created_at: 1000,
+    })));
+    listRuns.mockResolvedValue([{
+      id: 20, accepted_user_message_id: 71, status: "running", finished_at: null,
+      conversation_id: 1, model: "fixture", mode: "supervised", started_at: 1000,
+      total_steps: 0, interrupted: false, final_content: null, error: null,
+      spent_micro_usd: null, limit_micro_usd: null,
+    }]);
+    await act(async () => {
+      events.get("agent-run-event")!({ type: "step", conversation_id: 1, run_id: 20, event: {
+        step_id: 200, seq: 1, kind: "tool_call", status: "running", tool_name: "read_file",
+        arguments: "{}", observation: null, observation_len: null,
+        observation_truncated: false, duration_ms: null,
+      } });
+    });
+    const thread = screen.getByRole("log");
+    const held = await within(thread).findByRole("region", { name: "Agent run 20" });
+    await waitFor(() => expect(thread.querySelector('[data-message-id="71"]')?.nextElementSibling).toBe(held));
+    expect(within(thread).getAllByText("Repeat")).toHaveLength(2);
+    expect(listRuns).toHaveBeenCalledTimes(2);
+    expect(startAgentRunMock).not.toHaveBeenCalled();
+  });
+
+  it("cold reopens exact same-second pairs without queue events or a live receipt", async () => {
+    const stored = [71, 72, 73, 74].map((id): Message => ({
+      id, conversation_id: 1, role: "user", content: "Repeat",
+      provider_id: null, model_name: null, created_at: 1000,
+    }));
+    await routeStoredHistory(stored);
+    const actualRunHook = await vi.importActual<typeof import("../lib/useAgentRun")>("../lib/useAgentRun");
+    const hook = await import("../lib/useAgentRun");
+    vi.spyOn(hook, "useAgentRun").mockImplementation(actualRunHook.useAgentRun);
+    const api = await import("../lib/tauri");
+    vi.spyOn(api, "listAgentRuns").mockResolvedValue(
+      [
+        { id: 20, accepted_user_message_id: 73, status: "running", finished_at: null },
+        { id: 19, accepted_user_message_id: 71, status: "error", finished_at: 1000 },
+        { id: 18, accepted_user_message_id: null, status: "cancelled", finished_at: 1000 },
+      ].map(row => ({
+        ...row, conversation_id: 1, model: "fixture", mode: "supervised", started_at: 1000,
+        total_steps: 0, interrupted: row.id === 19, final_content: null, error: null,
+        spent_micro_usd: null, limit_micro_usd: null,
+      }))
+    );
+    vi.spyOn(api, "listConversationRunEvents").mockResolvedValue({
+      events: [], next_cursor: 0, high_water_event_id: 0, has_more: false,
+    });
+    vi.spyOn(api, "listWorkQueue").mockResolvedValue([]);
+    await captureThreadEvents(); // Register listeners; none deliver an event.
+    function verify(thread: HTMLElement) {
+      const accepted = within(thread).getByRole("region", { name: "Agent run 19" });
+      const held = within(thread).getByRole("region", { name: "Agent run 20" });
+      const unknown = within(thread).getByRole("region", { name: "Agent run 18" });
+      expect(thread.querySelector('[data-message-id="71"]')?.nextElementSibling).toBe(accepted);
+      expect(thread.querySelector('[data-message-id="72"]')?.nextElementSibling).toBe(thread.querySelector('[data-message-id="73"]'));
+      expect(thread.querySelector('[data-message-id="73"]')?.nextElementSibling).toBe(held);
+      expect(thread.querySelector('[data-message-id="74"]')?.nextElementSibling).toBe(unknown);
+      expect(within(thread).getAllByText("Repeat")).toHaveLength(4);
+    }
+    const first = render(pane("Unsent"));
+    await waitFor(() => verify(screen.getByRole("log")));
+    first.unmount();
+    render(pane("Unsent"));
+    await waitFor(() => verify(screen.getByRole("log")));
+    expect(startAgentRunMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps two identical same-second inputs with the runs identified by direct and automatic receipts", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    const events = await captureThreadEvents();
+    const first: Message = { id: 201, conversation_id: 1, role: "user", content: "Repeat",
+      created_at: 1000, provider_id: null, model_name: null };
+    const previous: AgentRunView = { run_id: 14, conversation_id: 1, status: "completed", model: "test",
+      started_at: 1000, finished_at: 1000, error: null, steps: [], steps_loaded: true,
+      total_steps: 0, pending_approval: null };
+    startAgentRunMock.mockImplementationOnce(async () => {
+      stored.push(first);
+      agentRuns = [previous]; // This run finished before its admission response arrived.
+      return { run_id: 14, user_message_id: 201 };
+    });
+    render(pane("Repeat"));
+    await waitFor(() => expect(history).toHaveBeenCalledWith(1));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    const thread = screen.getByRole("log");
+    await within(thread).findByRole("region", { name: "Agent run 14" });
+
+    stored.push({ ...first, id: 205 });
+    agentRuns = [{ ...previous, run_id: 17, status: "running", finished_at: null }, previous];
+    const notice = { conversation_id: 1, auto_started_run_id: 17, user_message_id: 205 };
+    await act(async () => {
+      events.get("work-queue-updated")!(notice);
+      events.get("work-queue-updated")!(notice);
+    });
+    const firstRun = within(thread).getByRole("region", { name: "Agent run 14" });
+    const secondRun = await within(thread).findByRole("region", { name: "Agent run 17" });
+    expect(thread.querySelector('[data-message-id="201"]')?.nextElementSibling).toBe(firstRun);
+    expect(thread.querySelector('[data-message-id="205"]')?.nextElementSibling).toBe(secondRun);
+    expect(within(thread).getAllByText("Repeat")).toHaveLength(2);
+  });
+
+  it("shows one persisted queued turn before its run finishes, without waiting for the queue refresh", async () => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    const { list, start } = await routePausedQueue();
+    let finishQueueRead!: (items: WorkQueueItem[]) => void;
+    const queuedListRefresh = new Promise<WorkQueueItem[]>((resolve) => { finishQueueRead = resolve; });
+    let accept!: () => void;
+    const acceptance = new Promise<void>((resolve) => { accept = resolve; });
+    start.mockImplementationOnce(async () => {
+      await acceptance;
+      stored.push({
+        id: 62, conversation_id: 1, role: "user", content: "Queued request",
+        provider_id: null, model_name: null, created_at: 1000,
+      });
+      stored.push({ ...stored[0], id: 63 });
+      agentRuns = [...agentRuns, {
+        ...agentRuns[0], run_id: 102, started_at: 1000, finished_at: null, status: "running",
+      }];
+      list.mockReturnValueOnce(queuedListRefresh);
+      return { run_id: 102, user_message_id: 62 };
+    });
+    const setDraft = vi.fn();
+    render(pane("Unrelated draft", setDraft));
+    const button = await screen.findByRole("button", { name: "Run next" });
+    const thread = screen.getByRole("log");
+    expect(thread.querySelector('[data-message-id="62"]')).toBeNull();
+
+    fireEvent.click(button);
+    try {
+      expect(within(thread).queryByText("Queued request")).not.toBeInTheDocument();
+      await act(async () => { accept(); });
+      const run = await within(thread).findByRole("region", { name: "Agent run 102" });
+      await waitFor(() => expect(thread.querySelectorAll('[data-message-id="62"]')).toHaveLength(1));
+      expect(thread.querySelector('[data-message-id="62"]')?.nextElementSibling).toBe(run);
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenCalledExactlyOnceWith(1);
+      expect(startAgentRunMock).not.toHaveBeenCalled();
+      expect(setDraft).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => { finishQueueRead([]); });
+    }
+  });
+
+  it("reconciles persisted history after a rejected queue claim without clearing the draft", async () => {
+    const stored: Message[] = [];
+    await routeStoredHistory(stored);
+    const { start } = await routePausedQueue();
+    start.mockImplementationOnce(async () => {
+      stored.push({ id: 64, conversation_id: 1, role: "user", content: "Written before rejection",
+        provider_id: null, model_name: null, created_at: 1000 });
+      throw { kind: "request", message: "Queue admission rejected" };
+    });
+    const setDraft = vi.fn();
+    render(pane("Unsent", setDraft));
+    fireEvent.click(await screen.findByRole("button", { name: "Run next" }));
+    const thread = screen.getByRole("log");
+    expect(await within(thread).findByText("Written before rejection")).toBeInTheDocument();
+    expect(thread.querySelectorAll('[data-message-id="64"]')).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Queue admission rejected");
+    expect(setDraft).not.toHaveBeenCalled();
+  });
+
+  async function captureThreadEvents(firstQueueReady?: Promise<void>, disposeFirst = vi.fn()) {
+    const events = await import("@tauri-apps/api/event");
+    const handlers = new Map<string, (payload: unknown) => void>();
+    const subscribers = new Map<string, Set<(payload: unknown) => void>>();
+    let held = false;
+    vi.spyOn(events, "listen").mockReset().mockImplementation(async (name, handler) => {
+      const relay = (payload: unknown) => handler({ event: name, id: 0, payload: payload as never });
+      const install = () => {
+        let group = subscribers.get(name);
+        if (!group) {
+          group = new Set();
+          subscribers.set(name, group);
+        }
+        const listeners = group;
+        listeners.add(relay);
+        // A saved emitter represents the subscriptions of that visit. Old
+        // emitters must not deliver to a newer A → B → A subscription.
+        handlers.set(name, (payload) => {
+          for (const subscriber of listeners) subscriber(payload);
+        });
+        return () => {
+          listeners.delete(relay);
+          if (listeners.size === 0 && subscribers.get(name) === listeners) {
+            subscribers.delete(name);
+          }
+        };
+      };
+      if (name === "work-queue-updated" && firstQueueReady && !held) {
+        held = true;
+        await firstQueueReady;
+        const stop = install();
+        return () => { stop(); disposeFirst(); };
+      }
+      return install();
+    });
+    return handlers;
+  }
+
+  async function delayFirstQueueRegistration() {
+    let register!: () => void;
+    const ready = new Promise<void>((resolve) => { register = resolve; });
+    const dispose = vi.fn();
+    const handlers = await captureThreadEvents(ready, dispose);
+    return { handlers, register, dispose };
+  }
+
+  it("catches up once when a held run was promoted before the queue listener registered", async () => {
+    const previous: Message = {
+      id: 74, conversation_id: 1, role: "assistant", content: "Last answer",
+      provider_id: null, model_name: null, created_at: 998,
+    };
+    const stored = [previous];
+    const history = await routeStoredHistory(stored);
+    await routePausedQueue();
+    const { handlers, register } = await delayFirstQueueRegistration();
+    const setDraft = vi.fn();
+    const { rerender } = render(pane("Unrelated draft", setDraft));
+    const thread = screen.getByRole("log");
+    await within(thread).findByText("Last answer");
+    expect(history).toHaveBeenCalledTimes(1);
+
+    // The listener isn't installed yet: the promotion event isn't buffered.
+    stored.push({ ...previous, id: 75, role: "user", content: "Promoted during registration", created_at: 1000 });
+    agentRuns = [{ ...agentRuns[0], run_id: 107, started_at: 1000, finished_at: null, status: "running" }];
+    expect(handlers.has("work-queue-updated")).toBe(false);
+    handlers.get("work-queue-updated")?.({ conversation_id: 1, auto_started_run_id: 107 });
+    expect(thread.querySelector('[data-message-id="75"]')).toBeNull();
+    await act(async () => { register(); });
+    expect(thread.querySelectorAll('[data-message-id="75"]')).toHaveLength(1);
+    expect(history).toHaveBeenCalledTimes(2);
+
+    rerender(pane("Unrelated draft", setDraft));
+    const run = await within(thread).findByRole("region", { name: "Agent run 107" });
+    expect(thread.querySelector('[data-message-id="75"]')?.nextElementSibling).toBe(run);
+    expect(setDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("disposes a late registration without reading history (return to A: %s)", async (returnToA) => {
+    const history = await routeStoredHistory([]);
+    await routePausedQueue();
+    const { register, dispose } = await delayFirstQueueRegistration();
+    const { unmount, rerender } = render(pane("A draft"));
+    await waitFor(() => expect(history).toHaveBeenCalledExactlyOnceWith(1));
+    if (returnToA) {
+      rerender(pane("B draft", undefined, 2));
+      rerender(pane("A draft"));
+      await act(async () => {});
+    } else {
+      unmount();
+    }
+    const reads = history.mock.calls.length;
+    await act(async () => { register(); });
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(history).toHaveBeenCalledTimes(reads);
+  });
+
+  it("keeps one subscription and initial catch-up when the history callback changes", async () => {
+    await routePausedQueue();
+    const { handlers, register } = await delayFirstQueueRegistration();
+    const before = vi.fn();
+    const after = vi.fn();
+    const { rerender } = renderHook(
+      ({ refresh }) => useWorkQueue(1, () => refresh()),
+      { initialProps: { refresh: before } },
+    );
+    rerender({ refresh: after });
+    expect(before).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
+    await act(async () => { register(); });
+    expect(before).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
+    const listen = (await import("@tauri-apps/api/event")).listen;
+    expect(vi.mocked(listen).mock.calls.filter(([name]) => name === "work-queue-updated")).toHaveLength(1);
+    await act(async () => {
+      handlers.get("work-queue-updated")?.({ conversation_id: 1, auto_started_run_id: 108 });
+    });
+    expect(after).toHaveBeenCalledTimes(2);
+  });
+
+  it("reconciles a promoted user turn after the prior Finished read has already completed", async () => {
+    const user: Message = {
+      id: 71, conversation_id: 1, role: "user", content: "Previous request",
+      provider_id: null, model_name: null, created_at: 990,
+    };
+    const stored: Message[] = [user];
+    const history = await routeStoredHistory(stored);
+    const { list, start } = await routePausedQueue();
+    const events = await captureThreadEvents();
+    const setDraft = vi.fn();
+    render(pane("Unrelated draft", setDraft));
+    const thread = screen.getByRole("log");
+    await within(thread).findByText("Previous request");
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2)); // Initial plus registration catch-up.
+    const before = history.mock.calls.length;
+    const queueEvent = events.get("work-queue-updated")!;
+    const finishedEvent = events.get("agent-run-event")!;
+
+    // Ordinary queue edits/cancellations don't announce an accepted run.
+    await act(async () => { queueEvent({ conversation_id: 1 }); });
+    expect(history).toHaveBeenCalledTimes(before);
+    stored.push({ ...user, id: 72, role: "assistant", content: "Previous answer", created_at: 998 });
+    await act(async () => {
+      finishedEvent({ type: "finished", run_id: 80, event: {
+        conversation_id: 1, status: "completed", final_content: "Previous answer", error: null,
+      } });
+    });
+    await within(thread).findByText("Previous answer");
+    expect(history).toHaveBeenCalledTimes(before + 1);
+
+    stored.push({ ...user, id: 73, content: "Auto-promoted request", created_at: 1000 });
+    agentRuns = [{ ...agentRuns[0], run_id: 103, started_at: 1000, finished_at: null, status: "running" }];
+    list.mockResolvedValue([]);
+    await act(async () => {
+      queueEvent({ conversation_id: 1, auto_started_run_id: 103 });
+      queueEvent({ conversation_id: 1, auto_started_run_id: 103 });
+      queueEvent({ conversation_id: 2, auto_started_run_id: 104 });
+    });
+    const run = await within(thread).findByRole("region", { name: "Agent run 103" });
+    expect(thread.querySelectorAll('[data-message-id="73"]')).toHaveLength(1);
+    expect(thread.querySelector('[data-message-id="73"]')?.nextElementSibling).toBe(run);
+    expect(history).toHaveBeenCalledTimes(before + 2);
+    expect(start).not.toHaveBeenCalled();
+    expect(startAgentRunMock).not.toHaveBeenCalled();
+    expect(setDraft).not.toHaveBeenCalled();
+  });
+
+  it("drops a late automatic promotion notification from the first A visit after A → B → A", async () => {
+    const history = await routeStoredHistory([]);
+    await routePausedQueue();
+    const events = await captureThreadEvents();
+    const { rerender } = render(pane("A draft"));
+    await waitFor(() => expect(history).toHaveBeenCalledWith(1));
+    const oldQueueEvent = events.get("work-queue-updated")!;
+    rerender(pane("B draft", undefined, 2));
+    rerender(pane("A draft"));
+    await act(async () => {});
+    const before = history.mock.calls.length;
+    const currentQueueEvent = events.get("work-queue-updated")!;
+    expect(currentQueueEvent).not.toBe(oldQueueEvent);
+    await act(async () => {
+      oldQueueEvent({ conversation_id: 1, auto_started_run_id: 105 });
+      currentQueueEvent({ conversation_id: 2, auto_started_run_id: 106 });
+    });
+    expect(history).toHaveBeenCalledTimes(before);
+    expect(screen.getByRole("log").querySelector("[data-message-id]")).toBeNull();
+  });
+
+  it.each([false, true])("ignores queue acceptance from an old conversation visit (return to A: %s)", async (returnToA) => {
+    const current: Message = {
+      id: 63, conversation_id: returnToA ? 1 : 2, role: "user", content: "Current turn",
+      provider_id: null, model_name: null, created_at: 1000,
+    };
+    const history = await routeStoredHistory([]);
+    const { start } = await routePausedQueue();
+    let accept!: (value: { run_id: number }) => void;
+    const acceptance = new Promise<{ run_id: number }>((resolve) => { accept = resolve; });
+    start.mockReturnValueOnce(acceptance);
+    const setDraft = vi.fn();
+    const { rerender } = render(pane("Original draft", setDraft));
+    fireEvent.click(await screen.findByRole("button", { name: "Run next" }));
+    history.mockImplementation(async (id) => id === current.conversation_id ? [current] : []);
+    rerender(pane("Current draft", setDraft, 2));
+    if (returnToA) rerender(pane("Current draft", setDraft, 1));
+    const thread = screen.getByRole("log");
+    await within(thread).findByText("Current turn");
+    const reads = history.mock.calls.length;
+    await act(async () => { accept({ run_id: 102 }); });
+    expect(history).toHaveBeenCalledTimes(reads);
+    expect(thread.querySelectorAll("[data-message-id]")).toHaveLength(1);
+    expect(thread.querySelector('[data-message-id="63"]')).toBeInTheDocument();
+    expect(setDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("preserves an unaccepted draft and reads only what was persisted (write: %s)", async (persisted) => {
+    const stored: Message[] = [];
+    const history = await routeStoredHistory(stored);
+    startAgentRunMock.mockImplementationOnce(async () => {
+      if (persisted) stored.push({ id: 61, conversation_id: 1, role: "user", content: "Try again",
+        provider_id: null, model_name: null, created_at: 1000 });
+      throw { kind: "request", message: "Start rejected" };
+    });
+    const setDraft = vi.fn();
+    render(pane("Try again", setDraft));
+    await waitFor(() => expect(history).toHaveBeenCalledWith(1));
+    await act(async () => {});
+    const before = history.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Start rejected");
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(before + 1));
+    const thread = screen.getByRole("log");
+    expect(thread.querySelectorAll('[data-message-id="61"]')).toHaveLength(persisted ? 1 : 0);
+    expect(setDraft).not.toHaveBeenCalledWith("");
+    expect(startAgentRunMock).toHaveBeenCalledTimes(1);
   });
 });
 

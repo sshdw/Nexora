@@ -2141,7 +2141,7 @@ async function invoke(
           }, 600) as unknown as number
         );
         void provider;
-        return { run_id: runId };
+        return { run_id: runId, user_message_id: userId };
       }
 
       // Synthetic stream: terminal (execute_command) + diff (write_file) + approval park
@@ -2285,7 +2285,7 @@ async function invoke(
       // For mock simplicity, provider/model args already captured
       void provider;
 
-      return { run_id: runId };
+      return { run_id: runId, user_message_id: userId };
     }
     case "kill_subagent": {
       const runId = Number(requireArg(args, "kill_subagent", "runId"));
@@ -3269,9 +3269,22 @@ async function invoke(
         )
         .sort((a, b) => a.position - b.position || a.id - b.id)[0];
       if (!next) return null;
-      next.status = "completed";
-      emitWorkQueueUpdated(conversationId);
-      return { run_id: Date.now() };
+      next.status = "running";
+      try {
+        // Exercise the same synthetic persistence and admission receipt as
+        // direct submission rather than presenting a fabricated run ID.
+        const receipt = await invoke("start_agent_run", {
+          conversationId, content: next.content, provider: next.provider,
+          model: next.model, effort: next.effort,
+        });
+        next.status = "completed";
+        return receipt;
+      } catch (err) {
+        next.status = "queued";
+        throw err;
+      } finally {
+        emitWorkQueueUpdated(conversationId);
+      }
     }
     // The visual mock predates the journal; its existing run/step history
     // stays readable through the legacy APIs without inventing chronology.

@@ -44,6 +44,7 @@ import {
   resumeAgentRun,
   startAgentRun,
   type AccessProfile,
+  type AcceptedRun,
   type CompactionResult,
   type ConnectionModelCapabilities,
   type PlanDecisionKind,
@@ -56,6 +57,7 @@ import { useAttachments } from "../lib/useAttachments";
 import { useComposerContext, type ComposerPromptDraftStore } from "../lib/useComposerContext";
 import { useConversation } from "../lib/useConversation";
 import { useReducedMotion } from "../lib/useReducedMotion";
+import { orderThread, useAcceptedTurnLinks } from "../lib/acceptedTurnOrder";
 import { useWorkQueue } from "../lib/useWorkQueue";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import AgentRunSteps from "./AgentRunSteps";
@@ -236,6 +238,37 @@ export default function ConversationView({
     applyPlanDecision,
     killSubagent,
   } = useAgentRun(conversationId);
+  const { links: acceptedLinks, remember: rememberAccepted } = useAcceptedTurnLinks(conversationId);
+  const reconciledRuns = useMemo(() => new Set<number>(), [conversationId]);
+  const reconcileQueueHistory = useCallback((receipt?: AcceptedRun) => {
+    rememberAccepted(receipt);
+    // A real notice may follow the live-run fallback. Honor the latter read
+    // independently so an earlier transient history failure can recover.
+    if (receipt) reconciledRuns.add(receipt.run_id);
+    void reloadChat({ silent: true });
+  }, [reloadChat, rememberAccepted, reconciledRuns]);
+
+  // A live run may arrive before its queue notice or with no notice at all.
+  // In that case read both sides of the committed turn independently of
+  // event delivery; a frame alone supplies neither the association nor a clock.
+  useEffect(() => {
+    let needsHistory = false;
+    let needsRunMetadata = false;
+    for (const run of runs) {
+      const provisional = run.started_at_provisional === true;
+      if (
+        run.conversation_id !== conversationId ||
+        (!provisional && !["running", "paused", "budget_exhausted", "spend_limit_exceeded"].includes(run.status)) ||
+        reconciledRuns.has(run.run_id)
+      ) continue;
+      reconciledRuns.add(run.run_id);
+      needsHistory = true;
+      needsRunMetadata ||= provisional;
+    }
+    if (needsHistory) void reloadChat({ silent: true });
+    if (needsRunMetadata) void reloadAgent();
+  }, [conversationId, reconciledRuns, reloadAgent, reloadChat, runs]);
+
   const {
     items: queueItems,
     enqueue: enqueueQueueItem,
@@ -243,7 +276,7 @@ export default function ConversationView({
     moveItem: moveQueueItem,
     cancelItem: cancelQueueItem,
     runNext: runNextQueueItem,
-  } = useWorkQueue(conversationId);
+  } = useWorkQueue(conversationId, reconcileQueueHistory);
   // R4-02: the pane opens in Agent mode. Chat is still one click away on
   // the composer's pills, and the choice is pane state for the session.
   const [agentMode, setAgentMode] = useState<boolean>(true);
@@ -701,25 +734,34 @@ export default function ConversationView({
       setAgentError(null);
       const wantsImplementation =
         decision === "accepted" || decision === "custom_reply";
-      const res = await decideRunPlan(
-        runId,
-        decision,
-        reply ?? null,
-        wantsImplementation ? selectedProvider : null,
-        wantsImplementation ? selectedModel : null,
-        wantsImplementation ? effectiveEffort : null
-      );
-      applyPlanDecision?.(runId, res.plan);
-      if (wantsImplementation) {
-        setPlanMode(false);
+      try {
+        const res = await decideRunPlan(
+          runId,
+          decision,
+          reply ?? null,
+          wantsImplementation ? selectedProvider : null,
+          wantsImplementation ? selectedModel : null,
+          wantsImplementation ? effectiveEffort : null
+        );
+        applyPlanDecision?.(runId, res.plan);
+        if (wantsImplementation) {
+          setPlanMode(false);
+        }
+      } finally {
+        // A worker can fail after the Plan action committed; reconcile the
+        // actual source and child rather than leaving a stale pending action.
+        await Promise.allSettled([
+          reloadAgent(),
+          ...(decision === "custom_reply" ? [reloadChat({ silent: true })] : []),
+        ]);
       }
-      await reloadAgent();
     },
     [
       selectedProvider,
       selectedModel,
       effectiveEffort,
       applyPlanDecision,
+      reloadChat,
       reloadAgent,
     ]
   );
@@ -890,8 +932,12 @@ export default function ConversationView({
     ) => {
       if (!content || !selectedProvider || !selectedModel) return;
       setCompactNotice(null);
-      shouldAutoScrollRef.current = true;
-      setShowScrollDown(false);
+      // An accepted agent turn refreshes history in place. Respect readers
+      // anchored above the bottom; plain chat retains its send-time jump.
+      if (!useAgentMode) {
+        shouldAutoScrollRef.current = true;
+        setShowScrollDown(false);
+      }
       const preserveDraft = options?.preserveDraft === true;
       const attachmentIds =
         overrideAttachmentIds ?? attachments.map((attachment) => attachment.id);
@@ -904,8 +950,9 @@ export default function ConversationView({
         setAgentError(null);
         setAgentBusy(true);
         const submittedDraft = chatDraftRef.current;
+        let accepted = false;
         try {
-          await startAgentRun(
+          const receipt = await startAgentRun(
             conversationId,
             content,
             selectedProvider,
@@ -915,24 +962,29 @@ export default function ConversationView({
             attachmentIds,
             ...(references ? [references] : [])
           );
+          accepted = true;
+          rememberAccepted(receipt);
+          if (receipt) reconciledRuns.add(receipt.run_id);
           if (!preserveDraft) {
             clearAcceptedDraft(submittedDraft);
             promptContext.consumeSelection();
           }
-          // User message persisted before spawn; refresh both histories.
-          await Promise.all([refreshAttachments(), reloadAgent()]);
-          onMessageSent?.();
         } catch (e) {
-          // Start failed: surface error, restore draft, and reload to show persisted state.
+          // Admission can fail either side of persistence. Never reconstruct
+          // a turn from the draft, even if admission committed before the error.
           setAgentError(formatIpcError(e));
-          await Promise.all([
-            refreshAttachments(),
-            reloadAgent(),
-            ...(hasAutomaticSkills ? [promptContext.refresh()] : []),
-          ]);
         } finally {
+          // A read error can't turn a saved prompt into a failed send. Each
+          // store owns its read error; don't wait for one to start the others.
+          await Promise.allSettled([
+            reloadChat({ silent: true }),
+            reloadAgent(),
+            refreshAttachments(),
+            ...(!accepted && hasAutomaticSkills ? [promptContext.refresh()] : []),
+          ]);
           setAgentBusy(false);
         }
+        if (accepted) onMessageSent?.();
         return;
       }
       const submittedDraft = chatDraftRef.current;
@@ -968,6 +1020,9 @@ export default function ConversationView({
       promptContext,
       refreshAttachments,
       reloadAgent,
+      reloadChat,
+      rememberAccepted,
+      reconciledRuns,
       selectedModel,
       selectedProvider,
       send,
@@ -1075,35 +1130,27 @@ export default function ConversationView({
   const handleRunNextQueued = useCallback(async () => {
     setAgentError(null);
     try {
-      await runNextQueueItem();
-      await reloadAgent();
+      await runNextQueueItem(async (receipt) => {
+        rememberAccepted(receipt);
+        reconciledRuns.add(receipt.run_id);
+        // The promoted item is now a persisted user turn, not a draft.
+        await Promise.allSettled([reloadChat({ silent: true }), reloadAgent()]);
+      });
     } catch (e) {
       setAgentError(formatIpcError(e));
+      // As for a direct start, rejection can follow persistence. Recover
+      // only the turns the backend actually wrote, without inventing a link.
+      await Promise.allSettled([reloadChat({ silent: true }), reloadAgent()]);
     }
-  }, [runNextQueueItem, reloadAgent]);
+  }, [runNextQueueItem, reloadAgent, reloadChat, rememberAccepted, reconciledRuns]);
 
   // Chronological thread: messages and agent runs interleaved by timestamp
   // (Task 5.1 DP-6). Memoized per AC-203 (review 03 §2): the array identity
   // is stable across renders that touch neither `messages` nor `runs`, so a
   // keystroke in the composer no longer rebuilds the whole thread.
-  const threadItems: Array<
-    | { kind: "message"; ts: number; message: (typeof messages)[number] }
-    | { kind: "run"; ts: number; run: (typeof runs)[number] }
-  > = useMemo(
-    () =>
-      [
-        ...messages.map((m) => ({
-          kind: "message" as const,
-          ts: m.created_at,
-          message: m,
-        })),
-        ...runs.map((r) => ({
-          kind: "run" as const,
-          ts: r.started_at,
-          run: r,
-        })),
-      ].sort((a, b) => a.ts - b.ts),
-    [messages, runs]
+  const threadItems = useMemo(
+    () => orderThread(messages, runs, acceptedLinks),
+    [messages, runs, acceptedLinks]
   );
 
   // Stagger order for the spatial slide-in: genuinely inserted messages

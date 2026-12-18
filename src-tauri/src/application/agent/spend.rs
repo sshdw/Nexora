@@ -212,6 +212,7 @@ mod tests {
         AgentRun {
             id,
             conversation_id: None,
+            accepted_user_message_id: None,
             model: "gpt-test".to_string(),
             mode: "supervised".to_string(),
             status: "completed".to_string(),

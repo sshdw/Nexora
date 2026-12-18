@@ -44,6 +44,8 @@ pub struct AgentRun {
     /// Owning conversation (`conversation_id`), `None` until the Task 5.1
     /// IPC layer wires runs to conversations (D50).
     pub conversation_id: Option<i64>,
+    /// Exact user message committed with admission; unknown for legacy or unbound runs.
+    pub accepted_user_message_id: Option<i64>,
     /// Provider model name for the run (`model`). Never a credential.
     pub model: String,
     /// Autonomy mode at run start (`mode`), stored as the column value.
@@ -383,7 +385,7 @@ impl AgentRunRepository<'_> {
                 if let Some(run_id) = event.run_id {
                     let (run, snapshots) = tx.query_row(
                         "SELECT id,conversation_id,model,mode,status,started_at,finished_at,total_steps,
-                         final_content,error,spent_micro_usd,limit_micro_usd,interrupted,subagent_snapshots
+                         final_content,error,spent_micro_usd,limit_micro_usd,interrupted,accepted_user_message_id,subagent_snapshots
                          FROM agent_runs WHERE id=?1",
                         [run_id], row_to_run_with_snapshots)?;
                     event.terminal = Some(run);
@@ -597,7 +599,7 @@ impl AgentRunRepository<'_> {
     /// `conversation_id` (foreign-key violation) or a `model` / `mode` value
     /// rejected by the table CHECK constraints.
     pub fn create_run(&self, conversation_id: Option<i64>, model: &str, mode: &str) -> Result<i64> {
-        self.transaction(|tx| Self::insert_run(tx, conversation_id, model, mode))
+        self.transaction(|tx| Self::insert_run(tx, conversation_id, model, mode, None))
     }
 
     /// Insert a new run and its caller-owned state in a single transaction.
@@ -612,7 +614,7 @@ impl AgentRunRepository<'_> {
         persist: impl FnOnce(&rusqlite::Transaction<'_>, i64) -> Result<()>,
     ) -> Result<i64> {
         self.transaction(|tx| {
-            let run_id = Self::insert_run(tx, conversation_id, model, mode)?;
+            let run_id = Self::insert_run(tx, conversation_id, model, mode, None)?;
             persist(tx, run_id)?;
             Ok(run_id)
         })
@@ -631,13 +633,39 @@ impl AgentRunRepository<'_> {
         persist: impl FnOnce(&rusqlite::Transaction<'_>, i64) -> Result<()>,
     ) -> Result<RunIncarnation> {
         self.transaction(|tx| {
-            let run_id = Self::insert_run(tx, Some(conversation_id), model, mode)?;
-            let start_event_id = tx.query_row(
-                "SELECT event_id FROM durable_run_events WHERE run_id = ?1 AND kind = 'run_started'",
-                [run_id], |r| r.get(0),
-            )?;
-            persist(tx, run_id)?;
-            Ok(RunIncarnation { run_id, start_event_id })
+            let origin = Self::create_owned_run_in(tx, conversation_id, model, mode, None)?;
+            persist(tx, origin.run_id())?;
+            Ok(origin)
+        })
+    }
+
+    /// Create a conversation-owned run in an existing admission transaction.
+    /// The optional message must already be a user row in this conversation.
+    ///
+    /// # Errors
+    /// Returns an error if the insert, association or start journal fails.
+    pub fn create_owned_run_in(
+        tx: &rusqlite::Transaction<'_>,
+        conversation_id: i64,
+        model: &str,
+        mode: &str,
+        accepted_user_message_id: Option<i64>,
+    ) -> Result<RunIncarnation> {
+        let run_id = Self::insert_run(
+            tx,
+            Some(conversation_id),
+            model,
+            mode,
+            accepted_user_message_id,
+        )?;
+        let start_event_id = tx.query_row(
+            "SELECT event_id FROM durable_run_events WHERE run_id = ?1 AND kind = 'run_started'",
+            [run_id],
+            |r| r.get(0),
+        )?;
+        Ok(RunIncarnation {
+            run_id,
+            start_event_id,
         })
     }
 
@@ -646,11 +674,22 @@ impl AgentRunRepository<'_> {
         conversation_id: Option<i64>,
         model: &str,
         mode: &str,
+        accepted_user_message_id: Option<i64>,
     ) -> Result<i64> {
-        conn.execute(
-            "INSERT INTO agent_runs (conversation_id, model, mode) VALUES (?1, ?2, ?3)",
-            params![conversation_id, model, mode],
-        )?;
+        if let Some(message_id) = accepted_user_message_id {
+            conn.execute(
+                "INSERT INTO agent_runs (conversation_id, model, mode, accepted_user_message_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![conversation_id, model, mode, message_id],
+            )?;
+        } else {
+            // Unlinked runs require no v23-specific write. The new nullable
+            // column defaults to unknown without changing this insertion path.
+            conn.execute(
+                "INSERT INTO agent_runs (conversation_id, model, mode) VALUES (?1, ?2, ?3)",
+                params![conversation_id, model, mode],
+            )?;
+        }
         let run_id = conn.last_insert_rowid();
         // Older draft builds keyed this setting to a reusable run ID. An
         // orphaned key must never apply to the fresh owner of that ID.
@@ -864,6 +903,34 @@ impl AgentRunRepository<'_> {
         Ok(())
     }
 
+    /// Publish a terminal failure when no worker could start for this incarnation.
+    ///
+    /// Returns the committed terminal journal ID, or `None` if this incarnation
+    /// is already terminal, deleted or replaced. Never changes another run.
+    ///
+    /// # Errors
+    /// Returns an error if terminal state or its journal event cannot commit.
+    pub fn fail_unstarted_run(&self, origin: RunIncarnation, error: &str) -> Result<Option<i64>> {
+        self.transaction(|tx| {
+            let changed = tx.execute(
+                "UPDATE agent_runs SET status='error', finished_at=max(unixepoch(), started_at),
+                 total_steps=(SELECT COUNT(*) FROM agent_steps WHERE run_id=?1), error=?3
+                 WHERE id=?1 AND status='running' AND EXISTS (
+                    SELECT 1 FROM durable_run_events WHERE event_id=?2 AND run_id=?1 AND kind='run_started'
+                 )",
+                params![origin.run_id, origin.start_event_id, error],
+            )?;
+            if changed == 0 {
+                return Ok(None);
+            }
+            let event_id = tx.query_row(
+                "SELECT event_id FROM durable_run_events WHERE run_id=?1 AND kind='run_finished'",
+                [origin.run_id], |row| row.get(0),
+            )?;
+            Ok(Some(event_id))
+        })
+    }
+
     /// Read one run by `id`.
     ///
     /// Returns `Ok(None)` when no run with `id` exists.
@@ -898,7 +965,7 @@ impl AgentRunRepository<'_> {
     fn read_run_from(conn: &rusqlite::Connection, id: i64) -> Result<Option<AgentRun>> {
         Ok(conn.query_row(
             "SELECT id, conversation_id, model, mode, status, started_at, finished_at, \
-             total_steps, final_content, error, spent_micro_usd, limit_micro_usd, interrupted FROM agent_runs WHERE id = ?1",
+             total_steps, final_content, error, spent_micro_usd, limit_micro_usd, interrupted, accepted_user_message_id FROM agent_runs WHERE id = ?1",
             [id],
             row_to_agent_run,
         ).optional()?)
@@ -914,7 +981,7 @@ impl AgentRunRepository<'_> {
         let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, conversation_id, model, mode, status, started_at, finished_at, \
-             total_steps, final_content, error, spent_micro_usd, limit_micro_usd, interrupted FROM agent_runs ORDER BY started_at DESC",
+             total_steps, final_content, error, spent_micro_usd, limit_micro_usd, interrupted, accepted_user_message_id FROM agent_runs ORDER BY started_at DESC",
         )?;
         let rows = stmt.query_map([], row_to_agent_run)?;
         let mut runs = Vec::new();
@@ -997,7 +1064,7 @@ impl AgentRunRepository<'_> {
         let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, conversation_id, model, mode, status, started_at, finished_at, \
-             total_steps, final_content, error, spent_micro_usd, limit_micro_usd, interrupted, subagent_snapshots FROM agent_runs \
+             total_steps, final_content, error, spent_micro_usd, limit_micro_usd, interrupted, accepted_user_message_id, subagent_snapshots FROM agent_runs \
              WHERE conversation_id = ?1 AND id < ?2 ORDER BY started_at DESC, id DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![conversation_id, cursor, limit], project)?;
@@ -1266,6 +1333,7 @@ fn row_to_agent_run(row: &rusqlite::Row<'_>) -> std::result::Result<AgentRun, Sq
     Ok(AgentRun {
         id: row.get(0)?,
         conversation_id: row.get(1)?,
+        accepted_user_message_id: row.get(13)?,
         model: row.get(2)?,
         mode: row.get(3)?,
         status: row.get(4)?,
@@ -1282,7 +1350,7 @@ fn row_to_agent_run(row: &rusqlite::Row<'_>) -> std::result::Result<AgentRun, Sq
 fn row_to_run_with_snapshots(
     row: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<(AgentRun, Option<String>)> {
-    Ok((row_to_agent_run(row)?, row.get(13)?))
+    Ok((row_to_agent_run(row)?, row.get(14)?))
 }
 
 #[cfg(test)]
@@ -1292,6 +1360,54 @@ mod tests {
 
     fn repo(db: &Database) -> AgentRunRepository<'_> {
         AgentRunRepository::new(db)
+    }
+
+    #[test]
+    fn unstarted_terminal_write_is_incarnation_bound_and_never_repeated() {
+        let db = in_memory_database();
+        let repo = repo(&db);
+        db.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO conversations(id,title) VALUES(7,'Fixture')",
+                [],
+            )
+            .unwrap();
+        let origin = repo
+            .create_owned_run_with(7, "m", "supervised", |_, _| Ok(()))
+            .unwrap();
+        db.lock()
+            .unwrap()
+            .execute("DELETE FROM agent_runs WHERE id=?1", [origin.run_id()])
+            .unwrap();
+        let current = repo
+            .create_owned_run_with(7, "m", "supervised", |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(current.run_id(), origin.run_id());
+        assert_ne!(current, origin);
+        assert_eq!(
+            repo.fail_unstarted_run(origin, "earlier failed").unwrap(),
+            None
+        );
+        assert_eq!(
+            repo.read_run(current.run_id()).unwrap().unwrap().status,
+            "running"
+        );
+        let terminal = repo
+            .fail_unstarted_run(current, "worker unavailable")
+            .unwrap()
+            .unwrap();
+        let events = repo.list_conversation_run_events(7, 0, 200).unwrap().events;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events.last().unwrap().event_id, terminal);
+        assert_eq!(events.last().unwrap().kind, "run_finished");
+        assert_eq!(
+            repo.fail_unstarted_run(current, "do not overwrite")
+                .unwrap(),
+            None
+        );
+        let row = repo.read_run(current.run_id()).unwrap().unwrap();
+        assert_eq!(row.error.as_deref(), Some("worker unavailable"));
     }
 
     #[test]
@@ -2244,11 +2360,19 @@ mod journal_tests {
                 VALUES(?1,'m','supervised',?2,CASE WHEN ?2='running' THEN NULL ELSE unixepoch() END,'retained','legacy error',10,20,0)",params![c,status]).unwrap();
             let id = conn.last_insert_rowid();
             conn.execute("INSERT INTO agent_steps(run_id,seq,kind,observation,input_tokens,output_tokens) VALUES(?1,1,'model_turn','original',11,4)",[id]).unwrap();
+            // The v15 fixture does not have the v23 D06 column. Assert
+            // against its original row with an explicitly unknown relation.
+            let run = conn
+                .query_row(
+                    "SELECT id, conversation_id, model, mode, status, started_at, finished_at,
+                 total_steps, final_content, error, spent_micro_usd, limit_micro_usd, interrupted,
+                 NULL FROM agent_runs WHERE id = ?1",
+                    [id],
+                    row_to_agent_run,
+                )
+                .unwrap();
             drop(conn);
-            legacy.push((
-                repo.read_run(id).unwrap().unwrap(),
-                repo.list_steps(id).unwrap(),
-            ));
+            legacy.push((run, repo.list_steps(id).unwrap()));
         }
         migrate(&mut db.lock().unwrap()).unwrap();
         assert_eq!(count(&db), 0);

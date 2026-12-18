@@ -277,6 +277,26 @@ impl<'a> WorkQueueRepository<'a> {
         })
     }
 
+    /// Consume this conversation's reservation inside the run admission
+    /// transaction. "Completed" is the existing queue state for an admitted
+    /// prompt, not a claim that its provider run has finished.
+    ///
+    /// # Errors
+    /// Returns an error if the reservation is absent, stale or cannot be written.
+    pub fn complete_admission_in(
+        tx: &rusqlite::Transaction<'_>,
+        item_id: i64,
+        conversation_id: i64,
+    ) -> Result<()> {
+        tx.query_row(
+            "UPDATE work_queue_items SET status = 'completed', updated_at = ?3
+             WHERE id = ?1 AND conversation_id = ?2 AND status = 'running' RETURNING id",
+            params![item_id, conversation_id, now_secs()],
+            |_| Ok(()),
+        )?;
+        Ok(())
+    }
+
     /// Restore a claimed `'running'` item back to `'queued'` if starting the run failed.
     ///
     /// # Errors
