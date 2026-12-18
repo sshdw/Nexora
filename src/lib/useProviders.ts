@@ -51,10 +51,22 @@ import { getLocale, tr } from "./strings";
 /** Setting keys backing the persisted selection (FR-012). */
 const SELECTED_PROVIDER_KEY = "provider.selected";
 const SELECTED_MODEL_KEY = "provider.model";
+const SAVED_PROVIDER_MODELS_KEY = "provider.saved_models";
 const SELECTED_EFFORT_KEY = "provider.effort";
 const VALID_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export const OPENAI_COMPAT_PROVIDER = "openai_compat";
 export const CHATGPT_PLAN_PROVIDER = "chatgpt_subscription";
+
+/** Lifecycle guard for new choices on the given route, not historical reads. */
+export function isModelBlockedForNewSelection(
+  definition: SupportedProvider | null | undefined,
+  model: string
+): boolean {
+  return Boolean(
+    definition?.retired_models?.includes(model) ||
+    definition?.redirected_models?.includes(model)
+  );
+}
 
 /** Dedicated local model runtime identities (Stage 12). */
 export const LOCAL_PROVIDER_IDS = [
@@ -427,6 +439,7 @@ export function useProviders(): ProvidersStore {
   const coherentCompatStatus = useRef<{ request: number; status: CompatStatus } | null>(null);
   const setupWrites = useRef(0);
   const selectedModelWrite = useRef(Promise.resolve());
+  const routeSelectionWrite = useRef(Promise.resolve());
   const compatFormSequence = useRef(0);
   const activeCompatForm = useRef<CompatFormScope | null>(null);
   const compatFormHydrated = useRef(false);
@@ -872,38 +885,68 @@ export function useProviders(): ProvidersStore {
     [chatgptOAuth]
   );
 
+  const serializeRouteSelection = useCallback((action: () => Promise<void>): Promise<void> => {
+    const result = routeSelectionWrite.current.then(action);
+    routeSelectionWrite.current = result.then(() => undefined, () => undefined);
+    return result;
+  }, []);
+
+  // Recoverable history is separate from the active pair. This map never
+  // authorizes a request and is not consulted for defaulting after a switch.
+  const retainPreviousModel = useCallback(async (request: number): Promise<boolean> => {
+    const [previousProvider, previousModel, archived] = await Promise.all([
+      getSetting(SELECTED_PROVIDER_KEY),
+      getSetting(SELECTED_MODEL_KEY),
+      getSetting(SAVED_PROVIDER_MODELS_KEY),
+    ]);
+    if (request !== providerSelectionSequence.current) return false;
+    if (!previousProvider || !previousModel || !isCustomModelId(previousModel)) return true;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(previousProvider)) return true;
+    const existing = archived === null ? {} : JSON.parse(archived);
+    if (existing[previousProvider] !== previousModel) {
+      await setSetting(SAVED_PROVIDER_MODELS_KEY, JSON.stringify({
+        ...existing, [previousProvider]: previousModel,
+      }));
+    }
+    return request === providerSelectionSequence.current;
+  }, []);
+
   const selectProvider = useCallback(
-    async (name: string): Promise<void> => {
-      providerSelectionSequence.current += 1;
+    (name: string): Promise<void> => {
+      const request = ++providerSelectionSequence.current;
       setError(null);
-      try {
-        // Keep the persisted model valid: clear it when the newly selected
-        // provider does not support the previously selected model — except a
-        // valid custom model ID on non-plan providers. For ChatGPT
-        // subscription, only the visible account catalog is authoritative.
-        const def = supported.find((provider) => provider.name === name);
-        const allowedModels =
-          name === CHATGPT_PLAN_PROVIDER
-            ? planCatalogSlugs
-            : (def?.models ?? []);
-        const nextModel =
-          def &&
-          selectedModel &&
-          (allowedModels.includes(selectedModel) ||
-            (name !== CHATGPT_PLAN_PROVIDER && isCustomModelId(selectedModel)))
-            ? selectedModel
-            : null;
-        if (nextModel !== selectedModel) {
-          await persistSelectedModel(nextModel);
-          setSelectedModel(nextModel);
+      return serializeRouteSelection(async () => {
+        if (request !== providerSelectionSequence.current) return;
+        const definition = supported.find((provider) => provider.name === name);
+        if (!definition) return;
+        try {
+          const previous = await getSetting(SELECTED_PROVIDER_KEY);
+          if (request !== providerSelectionSequence.current) return;
+          if (name === previous) {
+            setSelectedProvider(name);
+            return;
+          }
+          // Clear the active model before switching; a slug on A is not
+          // authority to send it to B. A legacy choice remains recoverable.
+          if (!(await retainPreviousModel(request))) return;
+          if (!(await persistSelectedModel(null, request))) return;
+          if (request !== providerSelectionSequence.current) return;
+          setSelectedModel(null);
+          await setSetting(SELECTED_PROVIDER_KEY, name);
+          if (request !== providerSelectionSequence.current) return;
+          setSelectedProvider(name);
+          const model = previous === null ? definition.default_model : null;
+          if (model && definition.models.includes(model) &&
+            await persistSelectedModel(model, request) &&
+            request === providerSelectionSequence.current) {
+            setSelectedModel(model);
+          }
+        } catch (e) {
+          if (request === providerSelectionSequence.current) setError(toCommandError(e));
         }
-        await setSetting(SELECTED_PROVIDER_KEY, name);
-        setSelectedProvider(name);
-      } catch (e) {
-        setError(toCommandError(e));
-      }
+      });
     },
-    [supported, selectedModel, planCatalogSlugs, persistSelectedModel]
+    [supported, persistSelectedModel, retainPreviousModel, serializeRouteSelection]
   );
 
   const loadModelCapabilitiesIfMissing = useCallback(
@@ -934,52 +977,60 @@ export function useProviders(): ProvidersStore {
   );
 
   const selectModel = useCallback(
-    async (model: string, providerId?: string): Promise<void> => {
-      providerSelectionSequence.current += 1;
+    (model: string, providerId?: string): Promise<void> => {
+      const request = ++providerSelectionSequence.current;
+      const target = providerId ?? selectedProvider;
       setError(null);
-      try {
-        const targetProvider = providerId ?? selectedProvider;
-        if (
-          targetProvider === CHATGPT_PLAN_PROVIDER &&
-          !planCatalogSlugs.includes(model)
-        ) {
-          return;
+      return serializeRouteSelection(async () => {
+        if (request !== providerSelectionSequence.current) return;
+        const definition = supported.find((provider) => provider.name === target);
+        if (isModelBlockedForNewSelection(definition, model) ||
+          (target === CHATGPT_PLAN_PROVIDER && !planCatalogSlugs.includes(model))) return;
+        try {
+          if (target !== await getSetting(SELECTED_PROVIDER_KEY)) return;
+          if (!(await persistSelectedModel(model, request))) return;
+          if (request !== providerSelectionSequence.current) return;
+          setSelectedModel(model);
+          if (target) await loadModelCapabilitiesIfMissing(target, model);
+        } catch (e) {
+          if (request === providerSelectionSequence.current) setError(toCommandError(e));
         }
-        await persistSelectedModel(model);
-        setSelectedModel(model);
-        if (targetProvider) {
-          await loadModelCapabilitiesIfMissing(targetProvider, model);
-        }
-      } catch (e) {
-        setError(toCommandError(e));
-      }
+      });
     },
-    [selectedProvider, planCatalogSlugs, loadModelCapabilitiesIfMissing, persistSelectedModel]
+    [selectedProvider, supported, planCatalogSlugs, loadModelCapabilitiesIfMissing,
+      persistSelectedModel, serializeRouteSelection]
   );
 
   const selectProviderAndModel = useCallback(
-    async (providerId: string, model: string): Promise<void> => {
-      providerSelectionSequence.current += 1;
+    (providerId: string, model: string): Promise<void> => {
+      const request = ++providerSelectionSequence.current;
       setError(null);
-      try {
-        if (
-          providerId === CHATGPT_PLAN_PROVIDER &&
-          !planCatalogSlugs.includes(model)
-        ) {
-          return;
-        }
-        if (providerId !== selectedProvider) {
-          await setSetting(SELECTED_PROVIDER_KEY, providerId);
+      return serializeRouteSelection(async () => {
+        if (request !== providerSelectionSequence.current) return;
+        const definition = supported.find((provider) => provider.name === providerId);
+        if (isModelBlockedForNewSelection(definition, model) ||
+          (providerId === CHATGPT_PLAN_PROVIDER && !planCatalogSlugs.includes(model))) return;
+        try {
+          if (providerId !== await getSetting(SELECTED_PROVIDER_KEY)) {
+            if (!(await retainPreviousModel(request))) return;
+            if (!(await persistSelectedModel(null, request))) return;
+            if (request !== providerSelectionSequence.current) return;
+            setSelectedModel(null);
+            await setSetting(SELECTED_PROVIDER_KEY, providerId);
+          }
+          if (request !== providerSelectionSequence.current) return;
           setSelectedProvider(providerId);
+          if (!(await persistSelectedModel(model, request))) return;
+          if (request !== providerSelectionSequence.current) return;
+          setSelectedModel(model);
+          await loadModelCapabilitiesIfMissing(providerId, model);
+        } catch (e) {
+          if (request === providerSelectionSequence.current) setError(toCommandError(e));
         }
-        await persistSelectedModel(model);
-        setSelectedModel(model);
-        await loadModelCapabilitiesIfMissing(providerId, model);
-      } catch (e) {
-        setError(toCommandError(e));
-      }
+      });
     },
-    [selectedProvider, planCatalogSlugs, loadModelCapabilitiesIfMissing, persistSelectedModel]
+    [supported, planCatalogSlugs, loadModelCapabilitiesIfMissing, persistSelectedModel,
+      retainPreviousModel, serializeRouteSelection]
   );
 
   const selectEffort = useCallback(
@@ -1404,6 +1455,15 @@ export function useProviders(): ProvidersStore {
     );
   }, [capabilities, selectedProvider, selectedModel]);
 
+  const selectableCapabilities = useMemo(() => {
+    const savedOnly = new Map(supported.map((def) => [def.name, new Set([
+      ...(def.retired_models ?? []),
+      ...(def.redirected_models ?? []),
+      ...(def.grandfathered_models ?? []),
+    ])]));
+    return capabilities.filter((cap) => !savedOnly.get(cap.connection_id)?.has(cap.model_id));
+  }, [capabilities, supported]);
+
   // Memoized store identity (NEX-FE-002 audit).
   return useMemo(
     () => ({
@@ -1411,7 +1471,7 @@ export function useProviders(): ProvidersStore {
       selectedProvider,
       selectedModel,
       selectedEffort,
-      capabilities,
+      capabilities: selectableCapabilities,
       selectedCapabilities,
       localEndpoints,
       compatConfig,
@@ -1452,7 +1512,7 @@ export function useProviders(): ProvidersStore {
       selectedProvider,
       selectedModel,
       selectedEffort,
-      capabilities,
+      selectableCapabilities,
       selectedCapabilities,
       localEndpoints,
       compatConfig,

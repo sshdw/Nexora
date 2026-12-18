@@ -6,8 +6,8 @@
 //! the keyring), and the persisted selection, with stale or hand-edited
 //! selection values falling back to no selection while a syntactically valid
 //! custom model ID persists. Writes: `selectProvider` persists the provider
-//! and drops a model the new provider cannot serve unless it is custom-ID
-//! valid, `connect` registers the provider only when needed and picks
+//! and clears a model when switching connections, `connect` registers the
+//! provider only when needed and picks
 //! add vs update from credential presence, and `disconnect` clears the
 //! selection it is removing before removing credential + provider row.
 //! `isCustomModelId` mirrors the backend rule exactly.
@@ -704,7 +704,7 @@ describe("useProviders — load", () => {
 });
 
 describe("useProviders — select", () => {
-  it("persists the selected provider and keeps a custom-valid model", async () => {
+  it("never transfers even a valid custom slug to a different connection", async () => {
     state.settings.set("provider.model", "team/custom-model:v2");
     const { result } = renderHook(() => useProviders());
     await waitFor(() =>
@@ -718,16 +718,94 @@ describe("useProviders — select", () => {
       key: "provider.selected",
       value: "anthropic",
     });
-    // The custom id is provider-independent: never dropped by a switch.
-    expect(
-      mockInvoke.mock.calls.some(
-        ([command, args]) =>
-          command === "set_setting" &&
-          (args as { key: string }).key === "provider.model"
-      )
-    ).toBe(false);
+    const writes = mockInvoke.mock.calls
+      .filter(([command]) => command === "set_setting")
+      .map(([, args]) => args);
+    expect(writes).toEqual([
+      { key: "provider.saved_models", value: '{"openai":"team/custom-model:v2"}' },
+      { key: "provider.model", value: null },
+      { key: "provider.selected", value: "anthropic" },
+    ]);
     expect(result.current.selectedProvider).toBe("anthropic");
-    expect(result.current.selectedModel).toBe("team/custom-model:v2");
+    expect(result.current.selectedModel).toBeNull();
+  });
+
+  it("keeps a saved retired identity without reoffering discovered or overridden rows", async () => {
+    Object.assign(state.supported[0], {
+      models: ["gpt-5.2-mini"],
+      default_model: null,
+      retired_models: ["gpt-5.2"],
+    });
+    state.capabilities.push({
+      connection_id: "openai",
+      model_id: "gpt-5.2",
+      context_window: 128_000,
+      max_output_tokens: 16_000,
+      supported_efforts: [],
+      supports_thinking: true,
+      supports_attachments: true,
+      supports_tools: true,
+      provenance: "manual_override",
+      has_manual_override: true,
+    });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.selectedModel).toBe("gpt-5.2"));
+    expect(result.current.selectedCapabilities?.model_id).toBe("gpt-5.2");
+    expect(result.current.capabilities.some((cap) => cap.model_id === "gpt-5.2")).toBe(false);
+    await act(async () => result.current.selectProvider("openai"));
+    expect(state.settings.get("provider.model")).toBe("gpt-5.2");
+    expect(mockInvoke.mock.calls.filter(([command]) => command === "set_setting")).toEqual([]);
+  });
+
+  it("fresh activation uses only an explicit compatible default, not list position", async () => {
+    state.settings.delete("provider.selected");
+    state.settings.delete("provider.model");
+    Object.assign(state.supported[1], { default_model: null });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => result.current.selectProvider("anthropic"));
+    expect(result.current.selectedProvider).toBe("anthropic");
+    expect(result.current.selectedModel).toBeNull();
+    expect(state.settings.has("provider.model")).toBe(false);
+  });
+
+  it("applies an explicitly mapped compatible model only on fresh activation", async () => {
+    state.settings.delete("provider.selected");
+    state.settings.delete("provider.model");
+    state.supported.push(Object.assign({
+      name: "groq", display_name: "Groq", models: ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
+    }, { default_model: "openai/gpt-oss-120b" }));
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => result.current.selectProvider("groq"));
+    expect(result.current.selectedModel).toBe("openai/gpt-oss-120b");
+    expect(state.settings.get("provider.selected")).toBe("groq");
+    expect(state.settings.get("provider.model")).toBe("openai/gpt-oss-120b");
+  });
+
+  it.each(["success", "failure"])("serializes route writes after stale late %s", async (outcome) => {
+    state.supported.push({ name: "groq", display_name: "Groq", models: ["same-slug"] });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let finishOld!: () => void;
+    state.nextSelectedProviderWrite = new Promise((resolve, reject) => {
+      finishOld = outcome === "success" ? resolve : () => reject({ kind: "db", message: "older write failed" });
+    });
+    let old!: Promise<void>;
+    let next!: Promise<void>;
+    act(() => { old = result.current.selectProviderAndModel("anthropic", "claude-sonnet-4"); });
+    await waitFor(() => expect(state.nextSelectedProviderWrite).toBeNull());
+    act(() => { next = result.current.selectProviderAndModel("groq", "same-slug"); });
+    expect(state.settings.has("provider.model")).toBe(false);
+    await act(async () => { finishOld(); await Promise.all([old, next]); });
+    expect(state.settings.get("provider.selected")).toBe("groq");
+    expect(state.settings.get("provider.model")).toBe("same-slug");
+    expect(result.current.selectedProvider).toBe("groq");
+    expect(result.current.selectedModel).toBe("same-slug");
+    expect(result.current.error).toBeNull();
+    expect(mockInvoke).not.toHaveBeenCalledWith("set_setting", {
+      key: "provider.model", value: "claude-sonnet-4",
+    });
   });
 
   it("drops a model the newly selected provider cannot serve", async () => {
@@ -1159,7 +1237,10 @@ describe("useProviders — connect / disconnect (credential lifecycle)", () => {
     await act(async () => { finishStart(); expect(await start).toBe(true); });
 
     expect(result.current.selectedModel).toBeNull();
-    expect(state.settings.get("provider.model")).toBe("saved-plan-model");
+    expect(state.settings.has("provider.model")).toBe(false);
+    expect(JSON.parse(state.settings.get("provider.saved_models") ?? "{}")).toEqual({
+      chatgpt_subscription: "saved-plan-model",
+    });
   });
 
   it.each([

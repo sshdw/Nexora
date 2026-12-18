@@ -1062,6 +1062,58 @@ mod tests {
     }
 
     #[test]
+    fn explicit_gemini_ceiling_resolution_stays_scoped_to_connection() {
+        use crate::application::routing::{resolve_route, RouteEntry};
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = in_memory_db();
+        for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"] {
+            let native = resolve_model_capabilities(&db, "gemini", model);
+            assert_eq!(
+                (native.context_window, native.max_output_tokens),
+                (Some(1_048_576), Some(65_536)),
+                "{model} on native Gemini",
+            );
+            assert_eq!(native.provenance, CapabilityProvenance::BuiltInCatalog);
+
+            let local = resolve_model_capabilities(&db, "lmstudio", model);
+            assert_eq!(
+                (local.context_window, local.max_output_tokens),
+                (None, None)
+            );
+            assert_eq!(local.provenance, CapabilityProvenance::Unknown);
+            let local = set_manual_override(
+                &db,
+                "lmstudio",
+                model,
+                Some(ModelCapabilityOverride {
+                    context_window: Some(8_192),
+                    max_output_tokens: Some(1_024),
+                    ..ModelCapabilityOverride::default()
+                }),
+            )
+            .expect("set same-slug local override");
+            assert_eq!(
+                (local.context_window, local.max_output_tokens),
+                (Some(8_192), Some(1_024)),
+            );
+            assert_eq!(local.provenance, CapabilityProvenance::ManualOverride);
+            assert_eq!(resolve_model_capabilities(&db, "gemini", model), native);
+
+            // Descriptive model capabilities are not admission to an agent
+            // route. These exact-ID specifications are not selectable offers.
+            let entries = [RouteEntry {
+                provider: String::from("gemini"),
+                model: model.to_string(),
+            }];
+            assert_eq!(resolve_route(&entries, false), Some(&entries[0]));
+            assert_eq!(resolve_route(&entries, true), None);
+        }
+    }
+
+    #[test]
     fn capability_precedence_is_manual_override_gt_api_metadata_gt_builtin_gt_unknown() {
         // Keep the cache write separate from the model used by context statistics tests.
         let model_id = "gpt-5";
@@ -1084,7 +1136,7 @@ mod tests {
         assert_eq!(builtin.provenance, CapabilityProvenance::BuiltInCatalog);
         assert_eq!(builtin.max_output_tokens, Some(65_536));
         assert!(builtin.supported_efforts.is_empty());
-        assert!(!builtin.supports_thinking);
+        assert!(builtin.supports_thinking);
 
         let builtin_thinking = resolve_model_capabilities(&db, "openai", model_id);
         assert_eq!(
@@ -1334,7 +1386,7 @@ mod tests {
             "deepseek-flash",
             128_000,
             8_192,
-            false,
+            true,
             false,
             true,
         ),
@@ -1445,9 +1497,19 @@ mod tests {
             assert_eq!(resolved.supports_thinking, thinking, "{conn}/{model}");
             assert_eq!(resolved.supports_attachments, attachments, "{conn}/{model}");
             assert_eq!(resolved.supports_tools, tools, "{conn}/{model}");
+            let expected_efforts: &[&str] = match (conn, model) {
+                ("qwen", "qwq-plus")
+                | ("zai", "glm-4.5")
+                | ("minimax", "MiniMax-M1")
+                | ("moonshot", "kimi-thinking-preview")
+                | ("groq", "openai/gpt-oss-120b")
+                | ("mistral", "magistral-medium-latest") => &["low", "medium", "high"],
+                ("xai", "grok-4.7") => &["low", "medium", "high", "xhigh"],
+                ("deepseek", "deepseek-v4-pro") | ("xai", "grok-3-mini") => &["low", "high"],
+                _ => &[],
+            };
             assert_eq!(
-                resolved.supported_efforts.is_empty(),
-                !thinking,
+                resolved.supported_efforts, expected_efforts,
                 "{conn}/{model} efforts"
             );
         }

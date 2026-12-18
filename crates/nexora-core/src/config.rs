@@ -47,6 +47,9 @@ pub const APPEARANCE_THEME_KEY: &str = "appearance.theme";
 pub const SELECTED_PROVIDER_KEY: &str = "provider.selected";
 /// Settings key holding the selected model identifier.
 pub const SELECTED_MODEL_KEY: &str = "provider.model";
+/// Last explicitly chosen models keyed by personal connection, for recovery
+/// only. No runtime route is selected from this archive.
+pub const SAVED_PROVIDER_MODELS_KEY: &str = "provider.saved_models";
 /// Settings key holding the selected reasoning/thinking effort (`low`, `medium`, `high`, `xhigh`).
 pub const SELECTED_EFFORT_KEY: &str = "provider.effort";
 /// Settings key holding per-`(connection_id, model_id)` manual capability overrides (JSON object).
@@ -160,10 +163,11 @@ pub const MAX_SEARXNG_URL_LEN: usize = 2048;
 pub const MAX_MODEL_LEN: usize = 200;
 
 /// Every writable setting key that is not a `flags.*` flag.
-pub const BASE_KEYS: [&str; 26] = [
+pub const BASE_KEYS: [&str; 27] = [
     APPEARANCE_THEME_KEY,
     SELECTED_PROVIDER_KEY,
     SELECTED_MODEL_KEY,
+    SAVED_PROVIDER_MODELS_KEY,
     SELECTED_EFFORT_KEY,
     MODEL_CAPABILITY_OVERRIDES_KEY,
     AUTONOMY_KEY,
@@ -213,6 +217,8 @@ pub enum ConfigKey {
     SelectedProvider,
     /// [`SELECTED_MODEL_KEY`]
     SelectedModel,
+    /// [`SAVED_PROVIDER_MODELS_KEY`] (personal-only recovery).
+    SavedProviderModels,
     /// [`SELECTED_EFFORT_KEY`]
     SelectedEffort,
     /// [`MODEL_CAPABILITY_OVERRIDES_KEY`]
@@ -279,6 +285,7 @@ impl ConfigKey {
             Self::Theme => Some(APPEARANCE_THEME_KEY),
             Self::SelectedProvider => Some(SELECTED_PROVIDER_KEY),
             Self::SelectedModel => Some(SELECTED_MODEL_KEY),
+            Self::SavedProviderModels => Some(SAVED_PROVIDER_MODELS_KEY),
             Self::SelectedEffort => Some(SELECTED_EFFORT_KEY),
             Self::ModelCapabilityOverrides => Some(MODEL_CAPABILITY_OVERRIDES_KEY),
             Self::AccessProfile => Some(ACCESS_PROFILE_KEY),
@@ -343,6 +350,7 @@ pub fn classify_key(key: &str) -> Option<ConfigKey> {
         APPEARANCE_THEME_KEY => Some(ConfigKey::Theme),
         SELECTED_PROVIDER_KEY => Some(ConfigKey::SelectedProvider),
         SELECTED_MODEL_KEY => Some(ConfigKey::SelectedModel),
+        SAVED_PROVIDER_MODELS_KEY => Some(ConfigKey::SavedProviderModels),
         SELECTED_EFFORT_KEY => Some(ConfigKey::SelectedEffort),
         MODEL_CAPABILITY_OVERRIDES_KEY => Some(ConfigKey::ModelCapabilityOverrides),
         ACCESS_PROFILE_KEY => Some(ConfigKey::AccessProfile),
@@ -771,6 +779,24 @@ pub fn validate_setting(
                 Err(invalid_value(key, value))
             }
         }
+        Some(ConfigKey::SavedProviderModels) => {
+            let valid = value.len() <= 20_000
+                && serde_json::from_str::<std::collections::BTreeMap<String, String>>(value)
+                    .is_ok_and(|models| {
+                        models.len() <= 64
+                            && models.iter().all(|(connection, model)| {
+                                !connection.is_empty()
+                                    && connection.len() <= 64
+                                    && connection.bytes().all(|c| {
+                                        c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')
+                                    })
+                                    && is_valid_custom_model_id(model)
+                            })
+                    });
+            valid
+                .then_some(())
+                .ok_or_else(|| invalid_value(key, "[invalid saved-model map]"))
+        }
         Some(ConfigKey::SelectedEffort) => is_valid_effort(value)
             .then_some(())
             .ok_or_else(|| invalid_value(key, value)),
@@ -937,11 +963,85 @@ mod tests {
             assert!(is_supported_key(key), "'{key}' must be allow-listed");
             assert_eq!(classify_key(key).and_then(ConfigKey::as_str), Some(key));
         }
+        // Pin the public names, not just the size. A substitution or
+        // accidental new writable key must be reviewed, even at the same count.
         assert_eq!(
-            BASE_KEYS.len(),
-            26,
-            "the allowlist is closed; keep it in sync"
+            BASE_KEYS,
+            [
+                "appearance.theme",
+                "provider.selected",
+                "provider.model",
+                "provider.saved_models",
+                "provider.effort",
+                "provider.capability_overrides",
+                "agent.autonomy",
+                "agent.access_profile",
+                "agent.full_access_acknowledged",
+                "agent.spend_limit_micro_usd",
+                "agent.approval_timeout_secs",
+                "agent.subagent_max_concurrency",
+                "agent.web.enabled",
+                "agent.web.search_backend",
+                "agent.web.searxng_url",
+                "agent.web.max_results",
+                "agent.web.max_chars",
+                "local.ollama.base_url",
+                "local.lmstudio.base_url",
+                "local.llama_cpp.base_url",
+                "local.local_openai_compatible.base_url",
+                "agent.workspace_root",
+                "agent.workspace_recent",
+                "agent.workspace_roots",
+                "routing.profile.chat",
+                "routing.profile.agent",
+                "mcp.servers",
+            ],
+            "only the approved settings are writable"
         );
+    }
+
+    #[test]
+    fn saved_provider_model_archive_has_a_bounded_exact_domain() {
+        assert_accepted(
+            SAVED_PROVIDER_MODELS_KEY,
+            r#"{"openai":"o3","openai_compat":"team/custom-model:v2","personal-example":"same-slug"}"#,
+        );
+        assert_accepted(SAVED_PROVIDER_MODELS_KEY, "{}");
+        assert!(validate(SAVED_PROVIDER_MODELS_KEY, None).is_ok());
+
+        for invalid in [
+            "null",
+            "[]",
+            r#"{"":"fixture-model"}"#,
+            r#"{"some/route":"fixture-model"}"#,
+            r#"{"openai":"../model"}"#,
+            r#"{"openai":{"model":"fixture-model"}}"#,
+            r#"{"openai":"invalid model sentinel"}"#,
+        ] {
+            let err = validate(SAVED_PROVIDER_MODELS_KEY, Some(invalid)).unwrap_err();
+            assert_eq!(err.kind(), CoreErrorKind::InvalidInput);
+            assert!(err.message().contains("[invalid saved-model map]"));
+            if invalid.starts_with('{') {
+                assert!(!err.message().contains(invalid));
+            }
+        }
+        let max_rows: std::collections::BTreeMap<_, _> =
+            (0..64).map(|n| (format!("fixture-{n}"), "model")).collect();
+        assert_accepted(
+            SAVED_PROVIDER_MODELS_KEY,
+            &serde_json::to_string(&max_rows).unwrap(),
+        );
+        let too_many: std::collections::BTreeMap<_, _> =
+            (0..65).map(|n| (format!("fixture-{n}"), "model")).collect();
+        assert_rejected(
+            SAVED_PROVIDER_MODELS_KEY,
+            &serde_json::to_string(&too_many).unwrap(),
+        );
+        assert_rejected(
+            SAVED_PROVIDER_MODELS_KEY,
+            &format!("{}{{}}", " ".repeat(20_000)),
+        );
+        assert_rejected("provider.saved_models.extra", "{}");
     }
 
     #[test]

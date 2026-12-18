@@ -730,6 +730,8 @@ export const en = {
   "settings.customModelPh": "e.g. vendor/model-variant",
   "settings.customModelHint":
     "Listed ID or custom: 1–200 chars of A–Z a–z 0–9 . _ / : - +. Use the exact model ID from your provider's model list or dashboard.",
+  "settings.modelSelectionUnavailable": "This model can no longer be selected on this connection.",
+  "settings.capabilitiesUnknown": "Capabilities for this connection and model are unknown.",
   "settings.capabilitiesHeading": "Model capabilities & overrides",
   "settings.capabilitiesProvenance": "Source: {source}",
   "settings.capabilitiesContext": "Context window (tokens)",

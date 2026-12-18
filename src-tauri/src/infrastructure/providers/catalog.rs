@@ -32,6 +32,59 @@ pub(crate) struct BaselineModelSpec {
     pub supports_tools: bool,
 }
 
+/// Official shutdowns for the exact direct routes. The runtime tables retain
+/// these IDs for saved routes, historical pricing and capability lookups.
+pub(crate) fn retired_models(connection: &str) -> &'static [&'static str] {
+    match connection {
+        "openai" => &["gpt-5", "o3", "o4-mini"],
+        "anthropic" => &["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
+        "qwen" => &["qwq-plus", "qwen-vl-max"],
+        "mistral" => &["magistral-medium-latest", "pixtral-large-latest"],
+        _ => &[],
+    }
+}
+
+/// Provider redirects are not Nexora replacements. Accept existing saved IDs
+/// as written, but do not offer redirects as if they were the original model.
+pub(crate) fn redirected_models(connection: &str) -> &'static [&'static str] {
+    match connection {
+        "gemini" => &["gemini-2.5-flash", "gemini-2.5-pro"],
+        "xai" => &["grok-3"],
+        _ => &[],
+    }
+}
+
+/// Scope-specific legacy access is not a global shutdown. Keep these IDs
+/// usable as deliberate saved choices, never as fresh curated recommendations.
+pub(crate) fn grandfathered_models(connection: &str) -> &'static [&'static str] {
+    match connection {
+        "gemini" => &["gemini-2.5-flash-lite"],
+        "groq" => &[
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen/qwen3-32b",
+        ],
+        _ => &[],
+    }
+}
+
+/// Only independently supported replacements become new-configuration
+/// defaults. The other connections require an explicit scoped choice.
+pub(crate) fn new_configuration_default(connection: &str) -> Option<&'static str> {
+    match connection {
+        // Groq recommends this exact standard Chat Completions route as the
+        // successor to its free/developer-tier Llama 3.3 shutdown.
+        "groq" => Some("openai/gpt-oss-120b"),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_saved_only_model(connection: &str, model: &str) -> bool {
+    retired_models(connection).contains(&model)
+        || redirected_models(connection).contains(&model)
+        || grandfathered_models(connection).contains(&model)
+}
+
 /// Anthropic baseline specs (model list and rate table remain in `anthropic.rs`).
 pub(crate) mod anthropic {
     use super::BaselineModelSpec;
@@ -50,7 +103,7 @@ pub(crate) mod anthropic {
             model: "claude-haiku-4-5-20251001",
             context_window: 200_000,
             max_output_tokens: 64_000,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &[],
             supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
@@ -95,7 +148,7 @@ pub(crate) mod gemini {
         "gemini-2.5-flash",
         // Flagship reasoning/coding model.
         "gemini-2.5-pro",
-        // Lightweight non-thinking tier.
+        // Lightweight tier; optional thinking is off by default.
         "gemini-2.5-flash-lite",
         // Rolling lite alias.
         "gemini-flash-lite-latest",
@@ -109,6 +162,33 @@ pub(crate) mod gemini {
     /// (see the `gemini_lite_subset_of_supported` test).
     pub(crate) const GEMINI_LITE_MODELS: &[&str] =
         &["gemini-2.5-flash-lite", "gemini-flash-lite-latest"];
+
+    /// Exact direct-route baselines for explicitly configured Gemini IDs.
+    /// Not part of the automatically selectable registry. Keep these out of
+    /// the legacy model-only rate and context lookups: a
+    /// custom route using the same slug does not inherit Google's limits or
+    /// tariff. The input and output limits below retain the existing native
+    /// Gemini 3 safety budgets. Minimal is not an encodable explicit effort.
+    pub(crate) const EXPLICIT_MODEL_SPECS: &[BaselineModelSpec] = &[
+        BaselineModelSpec {
+            model: "gemini-3.5-flash-lite",
+            context_window: 1_048_576,
+            max_output_tokens: 65_536,
+            supported_efforts: &["low", "medium", "high"],
+            supports_thinking: true,
+            supports_attachments: true,
+            supports_tools: true,
+        },
+        BaselineModelSpec {
+            model: "gemini-3.8-flash",
+            context_window: 1_048_576,
+            max_output_tokens: 65_536,
+            supported_efforts: &["low", "medium", "high"],
+            supports_thinking: true,
+            supports_attachments: true,
+            supports_tools: true,
+        },
+    ];
 
     /// Baseline capability specifications for native Gemini models.
     pub(crate) const GEMINI_SPECS: &[BaselineModelSpec] = &[
@@ -135,7 +215,7 @@ pub(crate) mod gemini {
             context_window: 1_048_576,
             max_output_tokens: 65_536,
             supported_efforts: &[],
-            supports_thinking: false,
+            supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
         },
@@ -358,7 +438,7 @@ pub(crate) mod openai {
             model: "nvidia/nemotron-3-ultra-550b-a55b",
             context_window: 131_072,
             max_output_tokens: 16_384,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &["medium", "high"],
             supports_thinking: true,
             supports_attachments: false,
             supports_tools: true,
@@ -376,7 +456,7 @@ pub(crate) mod openai {
             model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
             context_window: 131_072,
             max_output_tokens: 16_384,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &[],
             supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
@@ -412,7 +492,7 @@ pub(crate) mod openai {
             context_window: 128_000,
             max_output_tokens: 8_192,
             supported_efforts: &[],
-            supports_thinking: false,
+            supports_thinking: true,
             supports_attachments: false,
             supports_tools: true,
         },
@@ -420,7 +500,7 @@ pub(crate) mod openai {
             model: "deepseek-v4-pro",
             context_window: 128_000,
             max_output_tokens: 64_000,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &["low", "high"],
             supports_thinking: true,
             supports_attachments: false,
             supports_tools: true,
@@ -663,7 +743,7 @@ pub(crate) mod openai {
             model: "grok-4.7",
             context_window: 256_000,
             max_output_tokens: 65_536,
-            supported_efforts: &["low", "medium", "high"],
+            supported_efforts: &["low", "medium", "high", "xhigh"],
             supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
@@ -876,6 +956,7 @@ pub(crate) mod openai {
                 .find(|spec| spec.model == model_id),
             super::gemini::PROVIDER_NAME => super::gemini::GEMINI_SPECS
                 .iter()
+                .chain(super::gemini::EXPLICIT_MODEL_SPECS)
                 .find(|spec| spec.model == model_id),
             other => find_preset_model_spec(other, model_id),
         }
@@ -984,5 +1065,86 @@ pub(crate) mod local {
     #[must_use]
     pub(crate) fn is_local_provider(name: &str) -> bool {
         find_local_provider(name).is_some_and(|descriptor| descriptor.is_local)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gemini, openai};
+
+    #[test]
+    fn explicit_gemini_specs_do_not_change_default_selection_or_foreign_routes() {
+        for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"] {
+            let spec = openai::find_builtin_model_spec("gemini", model).unwrap();
+            assert!(spec.supports_thinking && spec.supports_tools && spec.supports_attachments);
+            assert_eq!(spec.supported_efforts, &["low", "medium", "high"]);
+            assert_eq!(
+                (spec.context_window, spec.max_output_tokens),
+                (1_048_576, 65_536)
+            );
+            assert!(!gemini::SUPPORTED_MODELS.contains(&model));
+            assert!(openai::find_builtin_model_spec("openai", model).is_none());
+            assert!(openai::find_builtin_model_spec("openai_compat", model).is_none());
+            assert!(openai::preset_model_context_limit(model).is_none());
+            assert!(!gemini::MODEL_RATES.iter().any(|(id, _, _)| *id == model));
+        }
+    }
+
+    #[test]
+    fn effort_controls_are_specific_to_the_hosted_protocol() {
+        for (host, model, efforts) in [
+            ("xai", "grok-4.7", &["low", "medium", "high", "xhigh"][..]),
+            ("anthropic", "claude-haiku-4-5-20251001", &[][..]),
+            (
+                "nvidia",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+                &["medium", "high"],
+            ),
+            (
+                "nvidia",
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+                &[],
+            ),
+            ("deepseek", "deepseek-v4-pro", &["low", "high"]),
+        ] {
+            let spec = openai::find_builtin_model_spec(host, model).unwrap();
+            assert!(spec.supports_thinking);
+            assert_eq!(spec.supported_efforts, efforts, "{host}/{model}");
+        }
+    }
+
+    #[test]
+    fn catalog_delta_preserves_saved_identity_and_dynamic_policies() {
+        // These lists are also used to choose a default on new connections.
+        assert_eq!(
+            openai::DEEPSEEK_MODELS,
+            &["deepseek-flash", "deepseek-v4-pro"]
+        );
+        assert_eq!(
+            gemini::SUPPORTED_MODELS,
+            &[
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-2.5-flash-lite",
+                "gemini-flash-lite-latest",
+                "gemini-pro-latest",
+            ]
+        );
+
+        for (connection, model, context, output) in [
+            ("deepseek", "deepseek-flash", 128_000, 8_192),
+            ("gemini", "gemini-2.5-flash-lite", 1_048_576, 65_536),
+        ] {
+            let spec = openai::find_builtin_model_spec(connection, model).unwrap();
+            assert!(spec.supports_thinking);
+            assert!(spec.supported_efforts.is_empty());
+            assert_eq!(
+                (spec.context_window, spec.max_output_tokens),
+                (context, output)
+            );
+            for other in ["openai_compat", "ollama", "chatgpt_subscription"] {
+                assert!(openai::find_builtin_model_spec(other, model).is_none());
+            }
+        }
     }
 }
