@@ -666,6 +666,25 @@ describe("Stage 6 PR 6B: Plan decision flow and safe Continue", () => {
     });
   });
 
+  it("reconciles a rejected custom launch without applying an invented Plan decision", async () => {
+    agentRuns = [{
+      run_id: 42, conversation_id: 1, status: "completed", model: "fixture",
+      started_at: 1000, finished_at: 1002, error: null, steps: [], steps_loaded: true,
+      total_steps: 1, pending_approval: null, is_plan: true, plan_content: "1. Plan step",
+      plan_decision_status: "pending",
+    }];
+    decideRunPlanMock.mockRejectedValueOnce({
+      kind: "request", message: "the agent worker could not start; check the conversation before retrying",
+    });
+    render(pane());
+    fireEvent.click(screen.getByRole("button", { name: "Custom reply" }));
+    fireEvent.change(screen.getByLabelText("Custom reply"), { target: { value: "Implement the first step" } });
+    fireEvent.click(within(screen.getByRole("region", { name: "Start implementation?" })).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(reloadAgentMock).toHaveBeenCalledTimes(1));
+    expect(applyPlanDecisionMock).not.toHaveBeenCalled();
+    expect(decideRunPlanMock).toHaveBeenCalledTimes(1);
+  });
+
   it("renders composer-adjacent Plan decision prompt on reload, exits Plan mode on Yes/Custom reply, and records No cleanly", async () => {
     agentRuns = [
       {
@@ -1039,6 +1058,90 @@ describe("agent admission and authoritative thread history", () => {
     expect(thread.querySelector('[data-message-id="71"]')?.nextElementSibling).toBe(completed);
     expect(thread.querySelector('[data-message-id="72"]')?.nextElementSibling).toBe(held);
     expect(api.listAgentRuns).toHaveBeenCalledTimes(1); // No persisted metadata replaced the live runs.
+    expect(startAgentRunMock).not.toHaveBeenCalled();
+  });
+
+  it("reconciles a frame-first held run to its durable input with no queue notice", async () => {
+    const stored: Message[] = [];
+    await routeStoredHistory(stored);
+    const actualRunHook = await vi.importActual<typeof import("../lib/useAgentRun")>("../lib/useAgentRun");
+    const hook = await import("../lib/useAgentRun");
+    vi.spyOn(hook, "useAgentRun").mockImplementation(actualRunHook.useAgentRun);
+    const api = await import("../lib/tauri");
+    const listRuns = vi.spyOn(api, "listAgentRuns").mockResolvedValue([]);
+    vi.spyOn(api, "listConversationRunEvents").mockResolvedValue({
+      events: [], next_cursor: 0, high_water_event_id: 0, has_more: false,
+    });
+    vi.spyOn(api, "listWorkQueue").mockResolvedValue([]);
+    const events = await captureThreadEvents();
+    render(pane("Unsent"));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(1));
+    stored.push(...[71, 72].map((id): Message => ({
+      id, conversation_id: 1, role: "user", content: "Repeat",
+      provider_id: null, model_name: null, created_at: 1000,
+    })));
+    listRuns.mockResolvedValue([{
+      id: 20, accepted_user_message_id: 71, status: "running", finished_at: null,
+      conversation_id: 1, model: "fixture", mode: "supervised", started_at: 1000,
+      total_steps: 0, interrupted: false, final_content: null, error: null,
+      spent_micro_usd: null, limit_micro_usd: null,
+    }]);
+    await act(async () => {
+      events.get("agent-run-event")!({ type: "step", conversation_id: 1, run_id: 20, event: {
+        step_id: 200, seq: 1, kind: "tool_call", status: "running", tool_name: "read_file",
+        arguments: "{}", observation: null, observation_len: null,
+        observation_truncated: false, duration_ms: null,
+      } });
+    });
+    const thread = screen.getByRole("log");
+    const held = await within(thread).findByRole("region", { name: "Agent run 20" });
+    await waitFor(() => expect(thread.querySelector('[data-message-id="71"]')?.nextElementSibling).toBe(held));
+    expect(within(thread).getAllByText("Repeat")).toHaveLength(2);
+    expect(listRuns).toHaveBeenCalledTimes(2);
+    expect(startAgentRunMock).not.toHaveBeenCalled();
+  });
+
+  it("cold reopens exact same-second pairs without queue events or a live receipt", async () => {
+    const stored = [71, 72, 73, 74].map((id): Message => ({
+      id, conversation_id: 1, role: "user", content: "Repeat",
+      provider_id: null, model_name: null, created_at: 1000,
+    }));
+    await routeStoredHistory(stored);
+    const actualRunHook = await vi.importActual<typeof import("../lib/useAgentRun")>("../lib/useAgentRun");
+    const hook = await import("../lib/useAgentRun");
+    vi.spyOn(hook, "useAgentRun").mockImplementation(actualRunHook.useAgentRun);
+    const api = await import("../lib/tauri");
+    vi.spyOn(api, "listAgentRuns").mockResolvedValue(
+      [
+        { id: 20, accepted_user_message_id: 73, status: "running", finished_at: null },
+        { id: 19, accepted_user_message_id: 71, status: "error", finished_at: 1000 },
+        { id: 18, accepted_user_message_id: null, status: "cancelled", finished_at: 1000 },
+      ].map(row => ({
+        ...row, conversation_id: 1, model: "fixture", mode: "supervised", started_at: 1000,
+        total_steps: 0, interrupted: row.id === 19, final_content: null, error: null,
+        spent_micro_usd: null, limit_micro_usd: null,
+      }))
+    );
+    vi.spyOn(api, "listConversationRunEvents").mockResolvedValue({
+      events: [], next_cursor: 0, high_water_event_id: 0, has_more: false,
+    });
+    vi.spyOn(api, "listWorkQueue").mockResolvedValue([]);
+    await captureThreadEvents(); // Register listeners; none deliver an event.
+    function verify(thread: HTMLElement) {
+      const accepted = within(thread).getByRole("region", { name: "Agent run 19" });
+      const held = within(thread).getByRole("region", { name: "Agent run 20" });
+      const unknown = within(thread).getByRole("region", { name: "Agent run 18" });
+      expect(thread.querySelector('[data-message-id="71"]')?.nextElementSibling).toBe(accepted);
+      expect(thread.querySelector('[data-message-id="72"]')?.nextElementSibling).toBe(thread.querySelector('[data-message-id="73"]'));
+      expect(thread.querySelector('[data-message-id="73"]')?.nextElementSibling).toBe(held);
+      expect(thread.querySelector('[data-message-id="74"]')?.nextElementSibling).toBe(unknown);
+      expect(within(thread).getAllByText("Repeat")).toHaveLength(4);
+    }
+    const first = render(pane("Unsent"));
+    await waitFor(() => verify(screen.getByRole("log")));
+    first.unmount();
+    render(pane("Unsent"));
+    await waitFor(() => verify(screen.getByRole("log")));
     expect(startAgentRunMock).not.toHaveBeenCalled();
   });
 

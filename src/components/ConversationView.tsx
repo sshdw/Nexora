@@ -248,22 +248,26 @@ export default function ConversationView({
     void reloadChat({ silent: true });
   }, [reloadChat, rememberAccepted, reconciledRuns]);
 
-  // A live run may appear through run events even when the queue notice was
-  // missed. Its input was persisted before the run became visible. Read it
-  // without linking anything: only a real admission receipt can do that.
+  // A live run may arrive before its queue notice or with no notice at all.
+  // In that case read both sides of the committed turn independently of
+  // event delivery; a frame alone supplies neither the association nor a clock.
   useEffect(() => {
     let needsHistory = false;
+    let needsRunMetadata = false;
     for (const run of runs) {
+      const provisional = run.started_at_provisional === true;
       if (
         run.conversation_id !== conversationId ||
-        !["running", "paused", "budget_exhausted", "spend_limit_exceeded"].includes(run.status) ||
+        (!provisional && !["running", "paused", "budget_exhausted", "spend_limit_exceeded"].includes(run.status)) ||
         reconciledRuns.has(run.run_id)
       ) continue;
       reconciledRuns.add(run.run_id);
       needsHistory = true;
+      needsRunMetadata ||= provisional;
     }
     if (needsHistory) void reloadChat({ silent: true });
-  }, [conversationId, reconciledRuns, reloadChat, runs]);
+    if (needsRunMetadata) void reloadAgent();
+  }, [conversationId, reconciledRuns, reloadAgent, reloadChat, runs]);
 
   const {
     items: queueItems,
@@ -730,25 +734,34 @@ export default function ConversationView({
       setAgentError(null);
       const wantsImplementation =
         decision === "accepted" || decision === "custom_reply";
-      const res = await decideRunPlan(
-        runId,
-        decision,
-        reply ?? null,
-        wantsImplementation ? selectedProvider : null,
-        wantsImplementation ? selectedModel : null,
-        wantsImplementation ? effectiveEffort : null
-      );
-      applyPlanDecision?.(runId, res.plan);
-      if (wantsImplementation) {
-        setPlanMode(false);
+      try {
+        const res = await decideRunPlan(
+          runId,
+          decision,
+          reply ?? null,
+          wantsImplementation ? selectedProvider : null,
+          wantsImplementation ? selectedModel : null,
+          wantsImplementation ? effectiveEffort : null
+        );
+        applyPlanDecision?.(runId, res.plan);
+        if (wantsImplementation) {
+          setPlanMode(false);
+        }
+      } finally {
+        // A worker can fail after the Plan action committed; reconcile the
+        // actual source and child rather than leaving a stale pending action.
+        await Promise.allSettled([
+          reloadAgent(),
+          ...(decision === "custom_reply" ? [reloadChat({ silent: true })] : []),
+        ]);
       }
-      await reloadAgent();
     },
     [
       selectedProvider,
       selectedModel,
       effectiveEffort,
       applyPlanDecision,
+      reloadChat,
       reloadAgent,
     ]
   );
@@ -958,7 +971,7 @@ export default function ConversationView({
           }
         } catch (e) {
           // Admission can fail either side of persistence. Never reconstruct
-          // a turn from the draft, even when the backend has partially written it.
+          // a turn from the draft, even if admission committed before the error.
           setAgentError(formatIpcError(e));
         } finally {
           // A read error can't turn a saved prompt into a failed send. Each

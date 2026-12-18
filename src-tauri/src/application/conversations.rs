@@ -437,6 +437,31 @@ impl<'a> ConversationService<'a> {
         model: &str,
         ids: &[i64],
     ) -> Result<(i64, Vec<AiAttachment>)> {
+        let (id, prepared, ()) = self.persist_user_message_with_attachments_then(
+            conversation_id,
+            content,
+            provider,
+            model,
+            ids,
+            |_, _| Ok(()),
+        )?;
+        Ok((id, prepared))
+    }
+
+    /// Prepare draft files before acquiring the DB writer, then commit the
+    /// user row and caller-owned admission state together.
+    pub(crate) fn persist_user_message_with_attachments_then<T>(
+        &self,
+        conversation_id: i64,
+        content: &str,
+        provider: &str,
+        model: &str,
+        ids: &[i64],
+        admit: impl FnOnce(
+            &rusqlite::Transaction<'_>,
+            i64,
+        ) -> crate::infrastructure::repository::Result<T>,
+    ) -> Result<(i64, Vec<AiAttachment>, T)> {
         let _lifecycle = super::managed_attachments::lifecycle(self.db)?;
         if !self.conversations.exists(conversation_id)? {
             return Err(ConversationError::NotFound {
@@ -483,7 +508,7 @@ impl<'a> ConversationService<'a> {
             rows.push(attachment);
             prepared.push(payload);
         }
-        let id = self.conversations.transaction(|tx| {
+        let (id, admitted) = self.conversations.transaction(|tx| {
             let id = MessageRepository::create_in_transaction(
                 tx,
                 conversation_id,
@@ -496,9 +521,9 @@ impl<'a> ConversationService<'a> {
                 AttachmentRepository::link_draft(tx, row, id)?;
             }
             ConversationRepository::touch_updated_at(tx, conversation_id)?;
-            Ok(id)
+            Ok((id, admit(tx, id)?))
         })?;
-        Ok((id, prepared))
+        Ok((id, prepared, admitted))
     }
 
     /// Persist the final assistant message of a completed turn (Task 5.1,

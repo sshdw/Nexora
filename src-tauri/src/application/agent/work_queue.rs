@@ -108,15 +108,6 @@ pub(crate) fn claim_next(
     Ok(WorkQueueRepository::new(db).claim_next_queued(conversation_id)?)
 }
 
-/// Finalize a claimed `'running'` item to `'completed'` or `'cancelled'`.
-pub(crate) fn finish_claimed(
-    db: &Database,
-    item_id: i64,
-    completed: bool,
-) -> Result<bool, WorkQueueError> {
-    Ok(WorkQueueRepository::new(db).finish_claimed(item_id, completed)?)
-}
-
 /// Restore a claimed `'running'` item back to `'queued'` if starting the run failed.
 pub(crate) fn revert_claim(db: &Database, item_id: i64) -> Result<bool, WorkQueueError> {
     Ok(WorkQueueRepository::new(db).revert_claim(item_id)?)
@@ -126,6 +117,7 @@ pub(crate) fn revert_claim(db: &Database, item_id: i64) -> Result<bool, WorkQueu
 mod tests {
     use super::*;
     use crate::infrastructure::database::in_memory_database;
+    use crate::infrastructure::repository::Repository;
 
     #[test]
     fn enqueue_reorder_edit_and_cancel_fifo_items() {
@@ -180,7 +172,9 @@ mod tests {
         let reclaimed = claim_next(&db, conv_id)
             .expect("reclaim")
             .expect("reclaimed item");
-        assert!(finish_claimed(&db, reclaimed.id, true).expect("finish claimed"));
+        WorkQueueRepository::new(&db)
+            .transaction(|tx| WorkQueueRepository::complete_admission_in(tx, reclaimed.id, conv_id))
+            .expect("finish claimed");
         assert!(list(&db, conv_id).expect("list after finish").is_empty());
         assert!(claim_next(&db, conv_id).expect("empty claim").is_none());
     }

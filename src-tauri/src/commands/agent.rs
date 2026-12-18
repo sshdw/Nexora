@@ -173,6 +173,7 @@ struct ShellLaunchParams {
     is_plan: bool,
     attachment_ids: Vec<i64>,
     prompt_references: Option<crate::application::prompt_context::TurnReferences>,
+    queued_item_id: Option<i64>,
 }
 
 struct ResolvedShellTarget {
@@ -238,6 +239,7 @@ fn launch_run_from_shell(
         is_plan,
         attachment_ids,
         prompt_references,
+        queued_item_id,
     } = params;
     if content.trim().is_empty() {
         return Err(CommandError::new(
@@ -286,6 +288,7 @@ fn launch_run_from_shell(
             is_plan,
             attachment_ids,
             prompt_context,
+            queued_item_id,
             ..RunLaunchOptions::default()
         },
     )
@@ -323,12 +326,10 @@ fn advance_work_queue_on_completion(
             is_plan: false,
             attachment_ids: Vec::new(),
             prompt_references: None,
+            queued_item_id: Some(item.id),
         },
     ) {
-        Ok(accepted) => {
-            let _ = work_queue::finish_claimed(db, item.id, true);
-            WorkQueueUpdate::AutoAccepted(accepted)
-        }
+        Ok(accepted) => WorkQueueUpdate::AutoAccepted(accepted),
         Err(err) => {
             log::warn!("work queue auto-advance failed to launch run: {err:?}");
             let _ = work_queue::revert_claim(db, item.id);
@@ -429,6 +430,7 @@ pub(crate) async fn start_agent_run(
                 is_plan: is_plan.unwrap_or(false),
                 attachment_ids: attachment_ids.unwrap_or_default(),
                 prompt_references,
+                queued_item_id: None,
             },
         )
     })
@@ -1349,10 +1351,10 @@ pub(crate) async fn run_next_work_item(
                 is_plan: false,
                 attachment_ids: Vec::new(),
                 prompt_references: None,
+                queued_item_id: Some(item.id),
             },
         ) {
             Ok(accepted) => {
-                let _ = work_queue::finish_claimed(&db_client, item.id, true);
                 emit_work_queue_updated(&handle, conversation_id, WorkQueueUpdate::Changed);
                 Ok(Some(accepted))
             }
@@ -1405,9 +1407,10 @@ impl From<AgentRunError> for CommandError {
             AgentRunError::RunNotPersisted => {
                 Self::new(ErrorKind::Database, "the agent run could not be persisted")
             }
-            AgentRunError::ThreadSpawn(_) => {
-                Self::new(ErrorKind::Request, "the agent run could not be started")
-            }
+            AgentRunError::ThreadSpawn(_) => Self::new(
+                ErrorKind::Request,
+                "the agent worker could not start; check the conversation before retrying",
+            ),
             AgentRunError::Database(inner) => Self::from(inner),
         }
     }

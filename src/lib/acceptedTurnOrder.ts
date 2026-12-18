@@ -1,5 +1,5 @@
-// An admission receipt links two existing records. No draft text, clock value
-// or ordering of IDs across tables is sufficient to reconstruct a missing link.
+// Only a durable relation or a witnessed admission receipt can link these rows.
+// Clocks control placement, never identity.
 import type { AcceptedRun, Message } from "./tauri";
 import type { AgentRunView } from "./useAgentRun";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -54,18 +54,23 @@ export function orderThread(
     message,
   }));
   for (const run of runs) {
-    const id = links.get(run.run_id);
-    const message = id === undefined ? undefined : byMessage.get(id);
+    // A hydrated null is authoritative (e.g. the accepted message was deleted).
+    const durable = run.accepted_user_message_id;
+    const id = durable === undefined ? links.get(run.run_id) : durable;
+    const message = id == null ? undefined : byMessage.get(id);
     const item: Item = { kind: "run", ts: run.started_at, run };
     if (
       message?.role === "user" &&
       message.conversation_id === run.conversation_id &&
       (run.started_at_provisional === true ||
-        message.created_at === run.started_at)
+        message.created_at === run.started_at ||
+        (durable != null && message.created_at > run.started_at))
     ) {
       // For an actual receipt, the persisted prompt is a better position
       // than a frame's local receive clock (which can drift by seconds).
-      // After hydration only true database-time ties use this placement.
+      // Hydrated pairs keep strict chronological order when it already
+      // puts the message first. A durable pair also corrects a backwards
+      // clock; a legacy/live receipt never moves other database-time rows.
       const group = attached.get(message.id) ?? [];
       group.push(item);
       attached.set(message.id, group);

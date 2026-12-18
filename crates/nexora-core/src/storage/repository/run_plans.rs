@@ -226,15 +226,36 @@ impl<'a> RunPlanRepository<'a> {
         implemented_run_id: Option<i64>,
     ) -> Result<Option<RunPlan>> {
         self.transaction(|tx| {
-            source.verify_in(tx, source.conversation_id)?;
-            Self::decide_in(
+            Self::decide_for_source_in(
                 tx,
-                source.run_id,
+                source,
                 decision_status,
                 decision_reply,
                 implemented_run_id,
             )
         })
+    }
+
+    /// Consume a decision inside the child run's admission transaction.
+    ///
+    /// # Errors
+    /// Returns an error when the source changed or persistence failed. A plan
+    /// that is no longer pending returns `None`; the caller must abort the child.
+    pub fn decide_for_source_in(
+        tx: &Transaction<'_>,
+        source: RunSource,
+        decision_status: &str,
+        decision_reply: Option<&str>,
+        implemented_run_id: Option<i64>,
+    ) -> Result<Option<RunPlan>> {
+        source.verify_in(tx, source.conversation_id)?;
+        Self::decide_in(
+            tx,
+            source.run_id,
+            decision_status,
+            decision_reply,
+            implemented_run_id,
+        )
     }
 
     /// Check Plan eligibility inside the implementation run's start transaction.

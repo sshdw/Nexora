@@ -98,6 +98,26 @@ describe("admitted turn order", () => {
     ]);
   });
 
+  it("prefers persisted identity to a visit receipt, including authoritative null", () => {
+    const runs = [
+      { ...run(19), accepted_user_message_id: 71 },
+      { ...run(20), accepted_user_message_id: null },
+    ];
+    const staleReceipts = new Map([[19, 73], [20, 72]]);
+    expect(ids(orderThread([prompt(71), prompt(72), prompt(73)], runs, staleReceipts)))
+      .toEqual(["m71", "r19", "m72", "m73", "r20"]);
+  });
+
+  it("keeps known turns causal across a backwards clock without reordering later runs", () => {
+    const messages = [prompt(71), { ...prompt(72), created_at: 1001 }, { ...prompt(73), created_at: 1002 }];
+    const runs = [
+      { ...run(19), accepted_user_message_id: 72 },
+      { ...run(20), accepted_user_message_id: 71, started_at: 1003 },
+    ];
+    expect(ids(orderThread(messages, runs, new Map())))
+      .toEqual(["m71", "m72", "r19", "m73", "r20"]);
+  });
+
   it("does not synthesize an input, link a foreign or assistant row, or move a run across a clock boundary", () => {
     const messages = [
       prompt(71),

@@ -48,6 +48,8 @@ export function setAccessProfile(profile: AccessProfile): Promise<void> {
 export interface AgentRun {
   id: number;
   conversation_id: number | null;
+  /** Persisted acceptance identity. Null means no known association. */
+  accepted_user_message_id?: number | null;
   model: string;
   mode: string;
   status: string;
