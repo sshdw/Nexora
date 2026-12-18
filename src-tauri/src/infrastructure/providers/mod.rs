@@ -42,6 +42,7 @@ pub(crate) struct SupportedProvider {
     pub display_name: String,
     /// Model identifiers supported by this provider, in display order.
     pub models: Vec<String>,
+    pub fixed_catalog_route: bool,
 }
 
 /// Return every provider supported by this build, with its supported models.
@@ -55,6 +56,7 @@ pub(crate) fn supported_providers() -> Vec<SupportedProvider> {
         .into_iter()
         .map(|(name, display_name, models)| SupportedProvider {
             name: name.to_string(),
+            fixed_catalog_route: metadata::fixed_catalog_route(name),
             display_name: display_name.to_string(),
             models: models.iter().copied().map(ToString::to_string).collect(),
         })
@@ -69,6 +71,7 @@ pub(crate) struct SelectableProvider {
     pub display_name: String,
     pub models: Vec<String>,
     pub default_model: Option<String>,
+    pub fixed_catalog_route: bool,
     pub retired_models: &'static [&'static str],
     pub redirected_models: &'static [&'static str],
     pub grandfathered_models: &'static [&'static str],
@@ -96,6 +99,7 @@ pub(crate) fn selectable_providers() -> Vec<SelectableProvider> {
                 display_name: display_name.to_string(),
                 models,
                 default_model,
+                fixed_catalog_route: metadata::fixed_catalog_route(name),
                 retired_models: catalog::retired_models(name),
                 redirected_models: catalog::redirected_models(name),
                 grandfathered_models: catalog::grandfathered_models(name),
@@ -189,6 +193,21 @@ fn provider_schemas() -> Vec<(&'static str, &'static str, &'static [&'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn d02_selectable_provider_projection_keeps_fixed_discovery_only() {
+        let recognized = selectable_providers();
+        for route in ["openai", "anthropic", "gemini", "xai"] {
+            assert!(recognized
+                .iter()
+                .any(|row| row.name == route && row.fixed_catalog_route));
+        }
+        for route in ["openai_compat", "lmstudio", "chatgpt_subscription"] {
+            assert!(recognized
+                .iter()
+                .any(|row| row.name == route && !row.fixed_catalog_route));
+        }
+    }
 
     #[test]
     fn supported_providers_list() {

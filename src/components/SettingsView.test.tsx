@@ -633,7 +633,7 @@ describe("SettingsView — credential add/remove", () => {
     await waitFor(() => expect(keyInput).toHaveValue(""));
     // The store reloaded, so the provider now reads as usable.
     await waitFor(() =>
-      expect(screen.getAllByText("Connected").length).toBeGreaterThan(0)
+      expect(screen.getAllByText("Credential saved").length).toBeGreaterThan(0)
     );
   });
 

@@ -228,6 +228,15 @@ pub(crate) async fn refresh_provider_model_metadata(
     }
 }
 
+/// Return current fixed-route model listing observations without networking.
+#[tauri::command]
+pub(crate) fn list_catalog_observations() -> std::collections::BTreeMap<
+    String,
+    crate::application::capabilities::discovery::CatalogObservation,
+> {
+    crate::application::capabilities::discovery::observations()
+}
+
 /// Run a bounded (10s) zero-token connectivity & `/models` discovery diagnostic
 /// for `connection_id` (optionally overriding `compat_url` for `openai_compat`).
 ///

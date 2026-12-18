@@ -365,7 +365,7 @@ fn classify_local_discovery_error(
             ConnectionTestCategory::HttpError,
             "Local runtime returned an unexpected HTTP error status.",
         ),
-        LocalDiscoveryError::UnexpectedResponse => (
+        LocalDiscoveryError::UnexpectedResponse | LocalDiscoveryError::Transport(TransportProbeError::ResponseTooLarge) => (
             ConnectionTestCategory::HttpError,
             "Local runtime responded, but the model listing payload was invalid JSON.",
         ),

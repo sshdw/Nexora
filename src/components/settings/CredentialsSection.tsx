@@ -7,8 +7,6 @@ import { useEffect, useState } from "react";
 
 import {
   openExternalUrl,
-  testProviderConnection,
-  type ConnectionTestResult,
   type SupportedProvider,
 } from "../../lib/tauri";
 import {
@@ -21,6 +19,7 @@ import Button from "../Button";
 import IconButton from "../IconButton";
 import { ChatGptMarkIcon, TrashIcon } from "../icons";
 import { Checkbox } from "../ui/checkbox";
+import CatalogCheckFeedback from "./CatalogCheckFeedback";
 
 const CHATGPT_MANAGE_USAGE_URL = "https://chatgpt.com/#settings";
 
@@ -41,11 +40,6 @@ export default function CredentialsSection({
 }: CredentialsSectionProps) {
   const { t } = useStrings();
   const [oauthOptInAck, setOauthOptInAck] = useState(false);
-  const [testingId, setTestingId] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<
-    Record<string, ConnectionTestResult>
-  >({});
-
   // Clear scoped ChatGPT OAuth errors when leaving the Credentials section so
   // they never linger across tab/modal switches.
   const clearOAuthError = store.clearChatGptOAuthError;
@@ -68,27 +62,6 @@ export default function CredentialsSection({
   const oauthOtherInstance = store.chatgptOAuth?.problem === "other_instance";
   const oauthHasRefresh = Boolean(store.chatgptOAuth?.has_refresh_token);
   const oauthBusy = Boolean(store.chatgptOAuthWorking) || store.working;
-
-  const handleTestProvider = async (name: string) => {
-    setTestingId(name);
-    try {
-      const result = await testProviderConnection(name, null);
-      setTestResults((prev) => ({ ...prev, [name]: result }));
-    } catch {
-      setTestResults((prev) => ({
-        ...prev,
-        [name]: {
-          ok: false,
-          latency_ms: 0,
-          discovered_count: 0,
-          category: "http_error",
-          hint: t("common.backendUnreachable"),
-        },
-      }));
-    } finally {
-      setTestingId((current) => (current === name ? null : current));
-    }
-  };
 
   return (
     <section
@@ -253,25 +226,23 @@ export default function CredentialsSection({
       )}
 
       <ul className="nex-provider-list">
-        {apiProviders.map(({ supported, credentialed, available }) => {
-          const testRes = testResults[supported.name] ?? null;
-          const isTesting = testingId === supported.name;
+        {apiProviders.map(({ supported, credentialed }) => {
+          const check = credentialed ? store.catalogChecks?.[supported.name] : undefined;
+          const isTesting = check === "pending";
           return (
             <li key={supported.name} className="nex-provider-row">
               <div className="nex-provider-meta">
                 <span className="nex-provider-name">
                   {supported.display_name}
                 </span>
-                {(available || credentialed) && (
+                {credentialed && (
                   <>
                     <span
                       className="nex-provider-dot is-ok"
                       aria-hidden="true"
                     />
-                    <span className="sr-only">
-                      {available
-                        ? t("settings.connected")
-                        : t("settings.credentialSaved")}
+                    <span className="nex-provider-meta-sub">
+                      {t("settings.credentialSaved")}
                     </span>
                   </>
                 )}
@@ -315,7 +286,7 @@ export default function CredentialsSection({
                       size="sm"
                       disabled={store.working || isTesting}
                       aria-label={t("settings.localTestConnection")}
-                      onClick={() => void handleTestProvider(supported.name)}
+                      onClick={() => void store.checkCatalog?.(supported.name)}
                     >
                       {isTesting ? "…" : t("settings.localTestConnection").split(" ")[0]}
                     </Button>
@@ -333,19 +304,7 @@ export default function CredentialsSection({
                 )}
               </div>
 
-              {testRes && (
-                <p
-                  className={
-                    "nex-provider-test-result" +
-                    (testRes.ok ? " is-ok" : " is-error")
-                  }
-                  role={testRes.ok ? "status" : "alert"}
-                >
-                  {testRes.ok
-                    ? `${testRes.latency_ms} ms · ${testRes.hint}`
-                    : testRes.hint}
-                </p>
-              )}
+              <CatalogCheckFeedback check={check} fixedRoute={Boolean(supported.fixed_catalog_route)} />
             </li>
           );
         })}

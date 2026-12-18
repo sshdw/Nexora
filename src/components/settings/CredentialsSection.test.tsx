@@ -67,6 +67,71 @@ function makeStore(overrides: Partial<ProvidersStore> = {}): ProvidersStore {
 }
 
 describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => {
+  it("shows a retained key as saved, and a public catalog receipt as reachability only", () => {
+    const store = makeStore();
+    store.providers[0] = {
+      ...store.providers[0], credentialed: true, configured: true, available: true,
+    };
+    const props = { draftKeys: {}, onDraftChange: vi.fn(), onConnect: vi.fn(), onDisconnect: vi.fn() };
+    const section = (model: ProvidersStore) => (
+      <LocaleProvider><CredentialsSection {...props} store={model} /></LocaleProvider>
+    );
+    const view = render(section(store));
+    expect(screen.getByText("Credential saved")).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.queryByText(/Model list reachable/)).toBeNull();
+    view.rerender(section({ ...store, catalogChecks: { openai: {
+      ok: true, discovered_count: 3, latency_ms: 9, category: "ok", hint: "fixture",
+    } } }));
+    expect(screen.getByText("Model list reachable: 3 entries (9 ms). Model access not tested.")).toBeTruthy();
+    expect(screen.getByText("Credential saved")).toBeTruthy();
+  });
+
+  it("announces failed manual refresh next to existing Provider metadata without granting access", () => {
+    const store = makeStore();
+    const definition = { ...store.providers[0]!.supported, fixed_catalog_route: true };
+    const existing = {
+      connection_id: "openai", model_id: definition.models[0]!,
+      context_window: 123456, max_output_tokens: null, supported_efforts: [],
+      supports_thinking: false, supports_attachments: false, supports_tools: false,
+      provenance: "api_metadata" as const, has_manual_override: false,
+    };
+    const section = (patch: Partial<ProvidersStore> = {}) => (
+      <LocaleProvider>
+        <ProviderSection store={{ ...store, capabilities: [existing], ...patch }}
+          selectedDefinition={definition} selectedModels={definition.models}
+          effectiveModel={existing.model_id} selectedModelId={existing.model_id}
+          showCompatEndpointEditor={false} providerEditorKey="personal" selectionSaving={false}
+          customActive={false} customValue=""
+          onProviderChange={vi.fn()} onModelSelect={vi.fn()} onCustomDraftChange={vi.fn()}
+          onCustomCommit={vi.fn()} />
+      </LocaleProvider>
+    );
+    const view = render(section());
+    fireEvent.click(screen.getByText("Model capabilities & overrides"));
+    const refresh = () => screen.getByRole("button", { name: "Refresh API metadata" });
+    fireEvent.click(refresh());
+    expect(store.refreshModelMetadata).toHaveBeenCalledWith("openai");
+    view.rerender(section({ catalogChecks: { openai: "pending" } }));
+    expect(screen.getByRole("status").textContent).toContain("Checking the model list");
+    expect((refresh() as HTMLButtonElement).disabled).toBe(true);
+    view.rerender(section({ catalogChecks: { openai: {
+      ok: false, discovered_count: 0, latency_ms: 10, category: "timeout", hint: "fixture",
+    } } }));
+    expect(screen.getByRole("alert").textContent).toContain("Any previous results may be out of date");
+    expect((screen.getByLabelText("Context window (tokens)") as HTMLInputElement).value).toBe("123456");
+    expect(screen.queryByText(/Model list reachable/)).toBeNull();
+    view.rerender(section({ catalogObservations: { openai: {
+      freshness: "partial", observed_at: 1700000000, current_models: ["other"],
+    } } }));
+    expect(screen.getByText(/Partial listing. Missing entries are not ruled out/)).toBeTruthy();
+    expect((screen.getByLabelText("Context window (tokens)") as HTMLInputElement).value).toBe("123456");
+    view.rerender(section({ catalogObservations: { openai: {
+      freshness: "invalidated", observed_at: null, current_models: [],
+    } } }));
+    expect(screen.getByText("The previous listing no longer applies to this connection.")).toBeTruthy();
+  });
+
   it("gates ChatGPT OAuth sign-in behind explicit experimental/ToS acknowledgment and gives the subscription no API-key input", () => {
     const store = makeStore();
     render(

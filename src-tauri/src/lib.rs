@@ -95,6 +95,7 @@ pub fn run() {
             commands::providers::clear_model_capability_override,
             commands::providers::refresh_provider_model_metadata,
             commands::providers::test_provider_connection,
+            commands::providers::list_catalog_observations,
             commands::credentials::add_provider_credential,
             commands::credentials::update_provider_credential,
             commands::credentials::remove_provider_credential,

@@ -14,7 +14,7 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatGptOAuthStatus, CompatStatus } from "./tauri";
+import type { CatalogObservation, ChatGptOAuthStatus, CompatStatus } from "./tauri";
 
 import {
   formatLocalGroupName,
@@ -28,6 +28,9 @@ import {
 const { mockInvoke, failNext, state } = vi.hoisted(() => {
   const failNext = { command: "" };
   const state = {
+    nextCatalogRead: null as Promise<unknown> | null,
+    observations: {} as Record<string, CatalogObservation>,
+    nextObservationRead: null as Promise<Record<string, CatalogObservation>> | null,
     supported: [
       {
         name: "openai",
@@ -216,6 +219,11 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
           };
           return null;
         }
+        case "list_catalog_observations": {
+          const pending = state.nextObservationRead;
+          state.nextObservationRead = null;
+          return pending ?? JSON.parse(JSON.stringify(state.observations));
+        }
         case "list_model_capabilities":
           return JSON.parse(JSON.stringify(state.capabilities));
         case "get_model_capabilities": {
@@ -247,6 +255,11 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
           );
         }
         case "test_provider_connection": {
+          if (state.nextCatalogRead) {
+            const receipt = state.nextCatalogRead;
+            state.nextCatalogRead = null;
+            return receipt;
+          }
           if (state.localConnectionFails) {
             return {
               ok: false,
@@ -373,6 +386,9 @@ beforeEach(() => {
     ["provider.model", "gpt-5.2"],
   ]);
   state.capabilities = [];
+  state.observations = {};
+  state.nextCatalogRead = null;
+  state.nextObservationRead = null;
   state.chatgptOAuth = {
     connected: false,
     has_refresh_token: false,
@@ -936,7 +952,110 @@ describe("useProviders — select", () => {
   });
 });
 
+describe("D02 owned listing authority", () => {
+  const complete = (model: string, at = 100): CatalogObservation => ({
+    freshness: "complete", observed_at: at, current_models: [model],
+  });
+  const fixture = (connection: string, model: string) => ({
+    connection_id: connection, model_id: model, context_window: 120_000,
+    max_output_tokens: null, supported_efforts: [], supports_thinking: false,
+    supports_tools: true, supports_attachments: false, provenance: "api_metadata",
+    has_manual_override: false,
+  });
+
+  it.each([
+    ["auth_failed", "invalidated"],
+    ["forbidden", "invalidated"],
+    ["http_error", "stale"],
+    ["timeout", "stale"],
+  ] as const)("does not report an old listing as complete after %s plus unavailable observation IPC", async (category, freshness) => {
+    state.observations = { openai: complete("gpt-5.2"), anthropic: complete("gpt-5.2") };
+    state.capabilities = [fixture("openai", "gpt-5.2"), fixture("anthropic", "gpt-5.2")];
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.catalogObservations?.openai).toEqual(complete("gpt-5.2")));
+    state.nextCatalogRead = Promise.resolve({
+      ok: false, latency_ms: 1, discovered_count: 0, category, hint: "synthetic probe",
+    });
+    if (freshness === "invalidated") {
+      state.capabilities = state.capabilities.filter((row) => row.connection_id !== "openai");
+    } else {
+      // The display rows already present locally should survive both read failures.
+      failNext.command = "list_model_capabilities";
+    }
+    let reject!: (reason: unknown) => void;
+    state.nextObservationRead = new Promise((_resolve, fail) => { reject = fail; });
+    let active!: Promise<void>;
+    act(() => { active = result.current.checkCatalog!("openai"); });
+    await waitFor(() => expect(state.nextObservationRead).toBeNull());
+    await act(async () => { reject({ kind: "db", message: "observation unavailable" }); await active; });
+
+    expect(result.current.catalogObservations?.openai).toEqual({
+      freshness, observed_at: freshness === "stale" ? 100 : null, current_models: [],
+    });
+    expect(result.current.catalogObservations?.anthropic).toEqual(complete("gpt-5.2"));
+    expect(result.current.capabilities.some((row) => row.connection_id === "openai")).toBe(freshness === "stale");
+    expect(result.current.capabilities.some((row) => row.connection_id === "anthropic")).toBe(true);
+    expect(result.current.selectedProvider).toBe("openai");
+    expect(state.settings.get("provider.model")).toBe("gpt-5.2");
+  });
+
+  it("treats a rejected probe IPC as stale, not as proof of revocation", async () => {
+    state.observations = { openai: complete("gpt-5.2") };
+    state.capabilities = [fixture("openai", "gpt-5.2")];
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.catalogObservations?.openai?.freshness).toBe("complete"));
+    failNext.command = "test_provider_connection";
+    await act(async () => result.current.checkCatalog!("openai"));
+    expect(result.current.catalogObservations?.openai).toEqual({
+      freshness: "stale", observed_at: 100, current_models: [],
+    });
+    expect(result.current.capabilities).toContainEqual(fixture("openai", "gpt-5.2"));
+  });
+
+  it("ignores a failed older observation read after a replacement credential publishes a newer listing", async () => {
+    Object.assign(state.supported[0], { fixed_catalog_route: true });
+    state.observations = { openai: complete("old"), anthropic: complete("shared") };
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.catalogObservations?.openai).toEqual(complete("old")));
+    state.nextCatalogRead = Promise.resolve({
+      ok: false, latency_ms: 1, discovered_count: 0, category: "auth_failed", hint: "old credential",
+    });
+    let reject!: (reason: unknown) => void;
+    state.nextObservationRead = new Promise((_resolve, fail) => { reject = fail; });
+    let old!: Promise<void>;
+    act(() => { old = result.current.checkCatalog!("openai"); });
+    await waitFor(() => expect(state.nextObservationRead).toBeNull());
+
+    state.observations = { ...state.observations, openai: complete("new", 200) };
+    state.refreshedByConnection.set("openai", [fixture("openai", "new")]);
+    await act(async () => { expect(await result.current.connect("openai", "OpenAI", "synthetic")).toBe(true); });
+    await waitFor(() => expect(result.current.catalogObservations?.openai).toEqual(complete("new", 200)));
+    await act(async () => { reject({ kind: "db", message: "late old failure" }); await old; });
+    expect(result.current.catalogObservations?.openai).toEqual(complete("new", 200));
+    expect(result.current.catalogObservations?.anthropic).toEqual(complete("shared"));
+    expect(result.current.capabilities).toContainEqual(fixture("openai", "new"));
+  });
+});
+
 describe("useProviders — connect / disconnect (credential lifecycle)", () => {
+  it("schedules one fixed-route list read after save, never on mount, and ignores it after disconnect", async () => {
+    Object.assign(state.supported[0], { fixed_catalog_route: true });
+    const { result } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const probes = () => mockInvoke.mock.calls.filter(([cmd]) => cmd === "test_provider_connection");
+    expect(probes()).toHaveLength(0);
+    let resolve!: (receipt: unknown) => void;
+    state.nextCatalogRead = new Promise((done) => { resolve = done; });
+    await act(async () => { expect(await result.current.connect("openai", "OpenAI", "fixture")).toBe(true); });
+    expect(result.current.catalogChecks?.openai).toBe("pending");
+    await act(async () => { await result.current.checkCatalog?.("openai"); });
+    expect(probes()).toHaveLength(1);
+    await act(async () => { await result.current.disconnect("openai"); });
+    await act(async () => { resolve({ ok: true, discovered_count: 1, category: "ok", hint: "", latency_ms: 2 }); });
+    expect(result.current.catalogChecks?.openai).toBeUndefined();
+    expect(probes()).toHaveLength(1);
+  });
+
   it("registers an unconfigured provider then adds its first credential", async () => {
     const { result } = renderHook(() => useProviders());
     await waitFor(() => expect(result.current.loading).toBe(false));
