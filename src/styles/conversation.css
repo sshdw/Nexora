@@ -1234,27 +1234,42 @@
   font-weight: var(--type-weight-medium);
   overflow-wrap: anywhere;
 }
+.nex-agent-run-outcome {
+  color: var(--muted-foreground);
+  font-weight: var(--type-weight-regular);
+}
 .nex-agent-run-status.is-live {
-  background: linear-gradient(
-    90deg,
-    var(--muted-foreground) 0%,
-    var(--foreground) 40%,
-    var(--muted-foreground) 80%
-  );
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: nex-text-shimmer var(--motion-loop-skeleton) linear infinite;
+  color: var(--foreground);
+  font-weight: var(--type-weight-semibold);
 }
-@keyframes nex-text-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: -100% 0;
+/* Dec 18 Stage 16 owner approval, #90: text-only state indication.
+   An oversize, opaque gradient covers all glyphs at both endpoints while
+   the narrow highlight itself travels fully beyond the text. A second
+   clipped paint layer would double the antialiasing at overlapping edges. */
+@supports (background-clip: text) and (color: color-mix(in srgb, black, white)) {
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    .nex-agent-run-status.is-live {
+      --run-status-ink: color-mix(in srgb, var(--foreground) 66%, var(--background));
+      background-image: linear-gradient(
+        90deg,
+        var(--run-status-ink) 45%,
+        var(--foreground) 50%,
+        var(--run-status-ink) 55%
+      );
+      background-size: 300% 100%;
+      background-repeat: no-repeat;
+      background-clip: text;
+      color: transparent;
+      animation: nex-run-status-sweep var(--motion-loop-skeleton) linear infinite;
+    }
   }
 }
+
+@keyframes nex-run-status-sweep {
+  from { background-position: 83% 0; }
+  to { background-position: 17% 0; }
+}
+
 .nex-agent-run-state-paused .nex-agent-run-status,
 .nex-agent-run-parked .nex-agent-run-status {
   color: var(--state-warn);
@@ -2430,6 +2445,11 @@
 .nex-agent-checkpoint-conflict-title {
   font-size: var(--type-size-body-small);
   font-weight: var(--type-weight-medium);
+  color: var(--color-on-surface);
+}
+
+.nex-agent-checkpoint-conflict-target {
+  overflow-wrap: anywhere;
   color: var(--color-on-surface);
 }
 

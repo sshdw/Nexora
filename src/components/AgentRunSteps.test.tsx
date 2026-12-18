@@ -22,6 +22,7 @@
 //! live in conversation.css + the global motion.css gate.
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -239,7 +240,7 @@ describe("Agent Activity Spine", () => {
     // Stage 13 UI-PR 4 (#9): noisy vertical spine bars are removed.
     expect(rail(container)).toBeNull();
     expect(pulse(container)).toBeNull();
-    // A working run shows live shimmer text on the one-line header.
+    // A working run uses static emphasis on the one-line header.
     expect(container.querySelector(".nex-spinner")).toBeNull();
     expect(
       container.querySelector(".nex-agent-run-status.is-live")
@@ -1248,7 +1249,7 @@ describe("unloaded rehydrated runs (AC-102/ADD-08 lazy steps)", () => {
     expect(screen.getByRole("status").textContent).not.toContain("Starting…");
   });
 
-  it("shows Thinking… when latest live step is model_turn and Working… otherwise", () => {
+  it("shows working status without inferring thinking from a recorded model turn", () => {
     const { rerenderRun } = renderRun(
       runView({
         status: "running",
@@ -1264,7 +1265,7 @@ describe("unloaded rehydrated runs (AC-102/ADD-08 lazy steps)", () => {
         ],
       })
     );
-    expect(screen.getByRole("status")).toHaveTextContent("Thinking…");
+    expect(screen.getByRole("status")).toHaveTextContent("Working…");
 
     rerenderRun(
       runView({
@@ -2160,7 +2161,7 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     fireEvent.click(screen.getByRole("button", { name: /Show full output/ }));
     expect(onExpandStep).toHaveBeenCalledWith(7, 1);
     rerenderRun(runWithStep({ observation_loading: true }));
-    expect(screen.getByRole("button", { name: "Loading full output…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Loading full output…" })).toHaveAttribute("aria-disabled", "true");
     expect(output()).not.toBeInTheDocument();
     rerenderRun(runWithStep({ observation_error: "load failed" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Could not load the full output.");
@@ -2227,5 +2228,492 @@ describe("AgentRunSteps — Stage 5 PR 5B: Thinking, Plan/Result cards, Diffs & 
     expect(
       screen.getByRole("button", { name: "Hide raw output" })
     ).toBeInTheDocument();
+  });
+});
+
+describe("recorded activity hierarchy", () => {
+  const read = (seq: number) =>
+    stepView({ seq, id: seq, arguments: '{"path":"src/work.ts"}' });
+
+  it("grouping_preserves_approval_failure_and_interruption", () => {
+    const failed = {
+      ...read(3),
+      status: "failed",
+      observation: "File unavailable",
+    };
+    const run = runView({ steps: [read(1), read(2), failed] });
+    const ui = renderRun(run);
+    fireEvent.click(disclosure(ui.container)!);
+    const failure = screen.getByRole("button", { name: /Read.*failed/ });
+    fireEvent.click(failure);
+    expect(screen.getByText("File unavailable")).toBeVisible();
+    const park = {
+      name: "write_file",
+      arguments: "{}",
+      call_id: "approval",
+      timeout_secs: 0,
+      requested_at: 1000,
+    };
+    ui.rerenderRun({ ...run, pending_approval: park });
+    expect(screen.getByRole("button", { name: /Deny/i })).toBeEnabled();
+    ui.rerenderRun({ ...run, status: "interrupted", interrupted: true });
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+  });
+
+  it("highlight_only_for_active_nonparked_run", () => {
+    const run = runView({ steps: [read(1)] });
+    const ui = renderRun(run);
+    expect(
+      ui.container.querySelector(".nex-agent-run-status.is-live")
+    ).toBeVisible();
+    ui.rerenderRun({
+      ...run,
+      pending_question: {
+        question_id: 1, run_id: run.run_id, conversation_id: 1,
+        call_id: "user-question", question: "Which option?", options: ["A", "B"],
+        multi_select: false, allow_free_text: false, created_at: 1000,
+      },
+    });
+    expect(ui.container.querySelector(".nex-agent-run-status.is-live")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/question/i);
+    ui.rerenderRun({ ...run, status: "paused" });
+    expect(ui.container.querySelector(".nex-agent-run-status.is-live")).toBeNull();
+    ui.rerenderRun({ ...run, interrupted: true });
+    expect(
+      ui.container.querySelector(".nex-agent-run-status.is-live")
+    ).toBeNull();
+    expect(disclosure(ui.container)).toHaveTextContent("Interrupted");
+  });
+
+  it("keeps a selected single disclosure intact as neighboring repeats arrive", () => {
+    const ui = renderRun(runView({ steps: [read(1)] }));
+    const row = screen.getByRole("button", { name: /Read.*work.ts/ });
+    act(() => row.focus());
+    fireEvent.click(row);
+    ui.rerenderRun(runView({ steps: [read(1), read(2), read(3)] }));
+    expect(screen.getByRole("button", { name: /^Read.*work.ts/ })).toBe(row);
+    expect(row).toHaveFocus();
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByRole("button", { name: /Show 2 tool calls/ })
+    ).toBeVisible();
+  });
+
+  it("does not fold reads across a filtered model event", () => {
+    renderRun(
+      runView({
+        final_content: "Synthetic result",
+        steps: [
+          read(1),
+          stepView({
+            seq: 2,
+            kind: "model_turn",
+            tool_name: null,
+            observation: "Synthetic result",
+          }),
+          read(3),
+        ],
+      })
+    );
+    expect(
+      screen.getAllByRole("button", { name: /^Read.*work.ts/ })
+    ).toHaveLength(2);
+    expect(
+      screen.queryByRole("button", { name: /Show 2 tool calls/ })
+    ).toBeNull();
+  });
+
+  it("leaves manually reopened command output open across later steps", () => {
+    const command = stepView({
+      tool_name: "execute_command",
+      arguments: '{"command":"echo fixture"}',
+    });
+    const ui = renderRun(runView({ steps: [command] }));
+    const row = screen.getByRole("button", { name: /Ran.*echo fixture/ });
+    fireEvent.click(row);
+    fireEvent.click(row);
+    ui.rerenderRun(runView({ steps: [command, read(2)] }));
+    expect(row).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("keeps the recorded thinking and identical model event inside one fold, not twice", () => {
+    const ui = renderRun(
+      runView({
+        thinking: "Fixture summary",
+        steps: [
+          stepView({
+            seq: 1,
+            kind: "model_turn",
+            tool_name: null,
+            observation: "Fixture summary",
+          }),
+        ],
+      })
+    );
+    const line = disclosure(ui.container)!;
+    expect(screen.queryByRole("button", { name: /Thought/ })).toBeNull();
+    fireEvent.click(line);
+    expect(screen.queryByRole("button", { name: "Thinking" })).toBeNull();
+    fireEvent.click(line);
+    expect(screen.getByRole("button", { name: "Thinking" })).toBeVisible();
+  });
+
+  it("leads completed activity with measured time only, outside the final reply", () => {
+    const run = runView({
+      status: "completed",
+      steps: [read(1)],
+      finished_at: 1063,
+      final_content: "Fixture result",
+    });
+    const ui = renderRun(run);
+    const line = disclosure(ui.container)!;
+    expect(line.textContent).toMatch(/^Worked for 1m 3s/);
+    fireEvent.click(line);
+    expect(screen.getByText("Fixture result")).toBeVisible();
+    for (const end of [null, NaN, Infinity, 999]) {
+      ui.rerenderRun({ ...run, finished_at: end });
+      expect(line.textContent).not.toMatch(/Worked for|NaN|Infinity/);
+    }
+  });
+});
+
+describe("folded activity recovery", () => {
+  it("keeps the focused Retry control and the output through loading, rejection and success", () => {
+    const step = stepView({
+      observation_error: "failed fetch",
+      observation_truncated: true,
+    });
+    const onExpandStep = vi.fn();
+    const onCollapseStep = vi.fn();
+    const ui = renderRun(runView({ steps: [step] }), {
+      onExpandStep,
+      onCollapseStep,
+    });
+    fireEvent.click(disclosure(ui.container)!);
+    const row = screen.getByRole("button", { name: /^Read/ });
+    fireEvent.click(row);
+    const action = screen.getByRole("button", { name: "Try again" });
+    act(() => action.focus());
+    fireEvent.click(action);
+    expect(onExpandStep).toHaveBeenCalledWith(7, 1);
+
+    const loading = {
+      ...step,
+      observation_loading: true,
+      observation_error: null,
+    };
+    ui.rerenderRun(runView({ steps: [loading] }));
+    expect(row).toBeVisible();
+    expect(screen.getByRole("button", { name: "Loading full output…" })).toBe(
+      action
+    );
+    expect(action).toHaveFocus();
+    fireEvent.click(action);
+    expect(onExpandStep).toHaveBeenCalledTimes(1);
+
+    ui.rerenderRun(runView({ steps: [step] }));
+    expect(screen.getByRole("button", { name: "Try again" })).toBe(action);
+    fireEvent.click(action);
+    expect(onExpandStep).toHaveBeenCalledTimes(2);
+    ui.rerenderRun(
+      runView({
+        steps: [
+          {
+            ...step,
+            observation_error: null,
+            observation_full: "Complete fixture output",
+          },
+        ],
+      })
+    );
+    expect(disclosure(ui.container)).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Complete fixture output")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Show less" })).toBe(action);
+    expect(action).toHaveFocus();
+    fireEvent.click(action);
+    expect(onCollapseStep).toHaveBeenCalledWith(7, 1);
+  });
+
+  function foldedEdit() {
+    const step = stepView({
+      tool_name: "edit_file",
+      arguments: '{"path":"src/work.ts"}',
+      status: "failed",
+    });
+    return runView({
+      steps: [step],
+      checkpoints_loaded: true,
+      checkpoints: [
+        checkpointRow({
+          id: 77,
+          step_id: step.step_id,
+          relative_path: "src/work.ts",
+          tool_name: "edit_file",
+        }),
+      ],
+    });
+  }
+
+  it("offers a visible separate Force decision, starts on Cancel, and restores focus", async () => {
+    const onRevertCheckpoint = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "conflict",
+        message: "External fixture change",
+      })
+      .mockResolvedValueOnce({
+        status: "conflict",
+        message: "External fixture change",
+      })
+      .mockResolvedValueOnce({ status: "reverted" });
+    const ui = renderRun(foldedEdit(), { onRevertCheckpoint });
+    fireEvent.click(disclosure(ui.container)!);
+    fireEvent.click(screen.getByRole("button", { name: /Edited.*work.ts/ }));
+    const trigger = screen.getByRole("button", { name: "Revert" });
+    act(() => trigger.focus());
+    fireEvent.click(trigger);
+    const conflict = await screen.findByRole("alertdialog");
+    expect(conflict.closest("[inert]")).toBeNull();
+    expect(disclosure(ui.container)).toHaveAttribute("aria-expanded", "false");
+    const cancel = within(conflict).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    expect(onRevertCheckpoint.mock.calls).toEqual([[7, 77, false]]);
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(trigger).toHaveFocus();
+    expect(onRevertCheckpoint.mock.calls).toEqual([[7, 77, false]]);
+
+    fireEvent.click(trigger);
+    const secondConflict = await screen.findByRole("alertdialog");
+    fireEvent.click(
+      within(secondConflict).getByRole("button", { name: "Force revert" })
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(onRevertCheckpoint.mock.calls).toEqual([
+      [7, 77, false],
+      [7, 77, false],
+      [7, 77, true],
+    ]);
+  });
+
+  it.each(["error outcome", "rejected promise"])(
+    "surfaces a folded revert %s without Force",
+    async (mode) => {
+      const message = "Fixture could not be reverted";
+      const onRevertCheckpoint =
+        mode === "error outcome"
+          ? vi.fn().mockResolvedValue({ status: "error", message })
+          : vi.fn().mockRejectedValue(new Error(message));
+      const ui = renderRun(foldedEdit(), { onRevertCheckpoint });
+      fireEvent.click(disclosure(ui.container)!);
+      fireEvent.click(screen.getByRole("button", { name: /Edited.*work.ts/ }));
+      const trigger = screen.getByRole("button", { name: "Revert" });
+      act(() => trigger.focus());
+      fireEvent.click(trigger);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(message);
+      expect(alert.closest("[inert]")).toBeNull();
+      expect(alert).toHaveFocus();
+      expect(trigger).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Force revert" })).toBeNull();
+      expect(onRevertCheckpoint.mock.calls).toEqual([[7, 77, false]]);
+    }
+  );
+});
+
+describe("scoped revert decisions", () => {
+  function runWithEdits(overrides: Partial<AgentRunView> = {}) {
+    const steps = [1, 2].map((id) =>
+      stepView({
+        id,
+        step_id: id,
+        seq: id,
+        tool_name: "edit_file",
+        arguments: JSON.stringify({ path: `src/file${id}.ts` }),
+        status: "failed",
+      })
+    );
+    return runView({
+      steps,
+      checkpoints_loaded: true,
+      checkpoints: steps.map(({ id }) =>
+        checkpointRow({
+          id: 100 + id,
+          step_id: id,
+          turn_index: id,
+          relative_path: `src/file${id}.ts`,
+          tool_name: "edit_file",
+        })
+      ),
+      ...overrides,
+    });
+  }
+
+  function delayedReverts() {
+    const replies: ((result: RevertOutcome) => void)[] = [];
+    const revert = vi.fn<NonNullable<AgentRunStepsProps["onRevertCheckpoint"]>>(
+      () =>
+        new Promise<RevertOutcome>((reply) => {
+          replies.push(reply);
+        })
+    );
+    const resolve = async (
+      n: number,
+      result: RevertOutcome = {
+        status: "conflict",
+        message: "Synthetic conflict",
+      }
+    ) => act(async () => replies[n](result));
+    return { revert, resolve };
+  }
+
+  function revealFoldedEdits(container: HTMLElement) {
+    fireEvent.click(disclosure(container)!);
+    for (const row of screen.getAllByRole("button", { name: /Edited.*file/ })) {
+      fireEvent.click(row);
+    }
+    return screen.getAllByRole("button", { name: "Revert" });
+  }
+
+  it("serializes same-frame file activation, pending decision, and explicit Force", async () => {
+    const { revert, resolve } = delayedReverts();
+    const ui = renderRun(runWithEdits(), { onRevertCheckpoint: revert });
+    const [first, second] = revealFoldedEdits(ui.container);
+    act(() => {
+      first.focus();
+      first.click();
+      second.click();
+      first.click();
+    });
+    expect(revert.mock.calls).toEqual([[7, 101, false]]);
+    expect(second).toBeDisabled();
+    await resolve(0);
+    const firstDialog = screen.getByRole("alertdialog");
+    expect(firstDialog).toHaveAccessibleDescription(/src\/file1\.ts/);
+    const cancel = within(firstDialog).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    expect(second).toBeDisabled();
+    fireEvent.click(cancel);
+    expect(first).toHaveFocus();
+    expect(second).toBeEnabled();
+    expect(revert.mock.calls).toEqual([[7, 101, false]]);
+
+    act(() => {
+      second.focus();
+      second.click();
+    });
+    await resolve(1);
+    const secondDialog = screen.getByRole("alertdialog");
+    expect(secondDialog).not.toBe(firstDialog);
+    expect(secondDialog).toHaveAccessibleDescription(/src\/file2\.ts/);
+    const force = within(secondDialog).getByRole("button", {
+      name: "Force revert",
+    });
+    act(() => {
+      force.focus();
+      force.click();
+      force.click();
+      first.click();
+    });
+    expect(revert.mock.calls).toEqual([
+      [7, 101, false],
+      [7, 102, false],
+      [7, 102, true],
+    ]);
+    await resolve(2);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Synthetic conflict");
+    expect(first).toBeEnabled();
+    fireEvent.click(force);
+    expect(revert).toHaveBeenCalledTimes(3);
+    fireEvent.click(first);
+    expect(revert.mock.calls[3]).toEqual([7, 101, false]);
+    await resolve(3, { status: "reverted" });
+  });
+
+  it.each(["conversation", "run"] as const)(
+    "ignores a late conflict and restores no stale focus after switching %s",
+    async (scope) => {
+      const { revert, resolve } = delayedReverts();
+      const ui = renderRun(runWithEdits(), { onRevertCheckpoint: revert });
+      const [old] = revealFoldedEdits(ui.container);
+      act(() => {
+        old.focus();
+        old.click();
+      });
+      const next =
+        scope === "conversation" ? { conversation_id: 2 } : { run_id: 8 };
+      ui.rerenderRun(runWithEdits(next));
+      const dialogRunId = next.run_id ?? 7;
+      const [, current] = revealFoldedEdits(ui.container);
+      act(() => {
+        current.focus();
+        current.click();
+      });
+      await resolve(1);
+      const currentDialog = screen.getByRole("alertdialog");
+      expect(currentDialog).toHaveAccessibleDescription(/src\/file2\.ts/);
+      const cancel = within(currentDialog).getByRole("button", {
+        name: "Cancel",
+      });
+      await resolve(0);
+      expect(screen.getByRole("alertdialog")).toBe(currentDialog);
+      expect(currentDialog).toHaveAccessibleDescription(/src\/file2\.ts/);
+      expect(cancel).toHaveFocus();
+      fireEvent.click(
+        within(currentDialog).getByRole("button", { name: "Force revert" })
+      );
+      expect(revert.mock.calls).toEqual([
+        [7, 101, false],
+        [dialogRunId, 102, false],
+        [dialogRunId, 102, true],
+      ]);
+      await resolve(2, { status: "reverted" });
+    }
+  );
+
+  it("blocks grouped rows, checkpoint-list buttons, and turn reverts while one turn decision owns the run", async () => {
+    const { revert, resolve } = delayedReverts();
+    const onRevertCheckpoint = vi
+      .fn()
+      .mockResolvedValue({ status: "reverted" });
+    const original = runWithEdits();
+    const repeated = original.steps.map((step) => ({
+      ...step,
+      arguments: '{"path":"src/file1.ts"}',
+    }));
+    renderRun(runWithEdits({ steps: repeated }), {
+      onRevertCheckpoint,
+      onRevertTurn: revert,
+    });
+    const group = screen.getByRole("button", { name: /Hide 2 tool calls/ });
+    const groupRows = within(
+      document.getElementById(group.getAttribute("aria-controls")!)!
+    ).getAllByRole("button", { name: /Edited.*file/ });
+    for (const row of groupRows) fireEvent.click(row);
+    expect(screen.getAllByRole("button", { name: "Revert" })).toHaveLength(4);
+    const turn = screen.getAllByRole("button", { name: "Revert turn" })[0];
+    act(() => {
+      turn.focus();
+      turn.click();
+    });
+    for (const file of screen.getAllByRole("button", { name: "Revert" })) {
+      expect(file).toBeDisabled();
+    }
+    await resolve(0);
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveAccessibleDescription(/Turn 2/);
+    for (const file of screen.getAllByRole("button", { name: "Revert" })) {
+      expect(file).toBeDisabled();
+    }
+    expect(onRevertCheckpoint).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Force revert" })
+    );
+    expect(revert.mock.calls).toEqual([
+      [7, 1, false],
+      [7, 1, true],
+    ]);
+    await resolve(1, { status: "reverted" });
   });
 });

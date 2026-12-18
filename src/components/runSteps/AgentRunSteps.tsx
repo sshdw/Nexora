@@ -4,14 +4,14 @@
 //! (AC-208 split, per the review §3.1 plan — moved verbatim from
 //! `AgentRunSteps.tsx`, which re-exports this module).
 
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
   AgentRunView,
   AgentStepView,
   RevertOutcome,
 } from "../../lib/useAgentRun";
-import type { FileCheckpoint } from "../../lib/tauri";
+import { formatIpcError, type FileCheckpoint } from "../../lib/tauri";
 import { tp, tr } from "../../lib/strings";
 import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
@@ -90,8 +90,28 @@ export interface AgentRunStepsProps {
 }
 
 type RevertTarget =
-  | { kind: "file"; checkpointId: number }
-  | { kind: "turn"; turnIndex: number };
+  | Readonly<{ kind: "file"; checkpointId: number; path: string }>
+  | Readonly<{ kind: "turn"; turnIndex: number }>;
+
+type RevertOperation = Readonly<{ id: number; target: RevertTarget }>;
+type RevertRequest = Readonly<{
+  phase: "checking" | "forcing";
+  operation: RevertOperation;
+}>;
+type RevertDecision = Readonly<{
+  phase: "conflict";
+  operation: RevertOperation;
+}>;
+type RevertFlow =
+  | RevertRequest
+  | RevertDecision
+  | { phase: "error"; message: string };
+
+function revertTargetKey(target: RevertTarget) {
+  return target.kind === "file"
+    ? `file:${target.checkpointId}`
+    : `turn:${target.turnIndex}`;
+}
 
 function AgentRunSteps({
   run,
@@ -118,8 +138,10 @@ function AgentRunSteps({
     () => [...run.steps].sort((a, b) => a.seq - b.seq),
     [run.steps]
   );
-  const isRunning = run.status === "running";
-  const isPaused = run.status === "paused";
+  const isInterrupted = run.interrupted === true || run.status === "interrupted";
+  const effectiveStatus = isInterrupted ? "interrupted" : run.status;
+  const isRunning = effectiveStatus === "running";
+  const isPaused = effectiveStatus === "paused";
   const isActive = isRunning || isPaused;
   const streamingSteps = useMemo<AgentStepView[]>(() => {
     if (!isActive || !run.streaming_commands?.length) return [];
@@ -156,7 +178,7 @@ function AgentRunSteps({
     () => (streamingSteps.length > 0 ? [...sorted, ...streamingSteps] : sorted),
     [sorted, streamingSteps]
   );
-  const pending = run.status === "interrupted" ? null : run.pending_approval;
+  const pending = isInterrupted ? null : run.pending_approval;
   const thinkingText = run.streaming_thinking || run.thinking || null;
   const displayTimelineSteps = useMemo(() => {
     const finalTrim = run.final_content?.trim() ?? "";
@@ -166,7 +188,7 @@ function AgentRunSteps({
       const obs = step.observation?.trim() ?? "";
       if (finalTrim && obs === finalTrim) return false;
       if (thinkingTrim && obs === thinkingTrim) return false;
-      if (!obs && finalTrim) return false;
+      if (!obs && (finalTrim || thinkingTrim)) return false;
       return true;
     });
   }, [run.final_content, thinkingText, timelineSteps]);
@@ -178,7 +200,8 @@ function AgentRunSteps({
   // cycles. The spine therefore pulses only for `running` with no approval
   // outstanding; every other frame keeps the identical rail, connectors and
   // status read with no motion at all.
-  const parked = pending !== null;
+  const awaitingQuestion = !isInterrupted && run.pending_question != null;
+  const parked = pending !== null || awaitingQuestion;
   const spineLive = isRunning && !parked;
   const foldable = foldableRun(run, sorted);
   // One latch instead of a remount on the fold boundary: the rows stay
@@ -191,7 +214,21 @@ function AgentRunSteps({
   // Stable per run, so the line's `aria-controls` survives every step frame
   // and stays unique when a thread renders several runs at once.
   const timelineId = `nex-agent-timeline-${run.run_id}`;
+  const [recoveryRows, setRecoveryRows] = useState<ReadonlySet<number>>(
+    () => new Set()
+  );
+  const expandRecoveryOutput = useCallback(
+    (runId: number, seq: number) => {
+      // The store clears observation_error as soon as retry starts. Keep this
+      // control and result visible until the reader opens the full timeline.
+      setRecoveryRows((prev) => (prev.has(seq) ? prev : new Set([...prev, seq])));
+      onExpandStep?.(runId, seq);
+    },
+    [onExpandStep]
+  );
   const handleLineToggle = useCallback(() => {
+    // The full timeline becomes the way to inspect recovered output again.
+    setRecoveryRows((prev) => (prev.size > 0 ? new Set() : prev));
     setManualExpanded((value) => {
       const currentCollapsed = value === null ? foldable : !value;
       return currentCollapsed;
@@ -225,6 +262,10 @@ function AgentRunSteps({
     onLoadCheckpoints,
     run.run_id,
   ]);
+  const runDisclosure = useRef<HTMLButtonElement>(null);
+  const revertOrigin = useRef<HTMLElement | null>(null);
+  const conflictRegion = useRef<HTMLDivElement>(null);
+  const errorRegion = useRef<HTMLDivElement>(null);
   const checkpointTurns = useMemo(() => {
     const list = run.checkpoints ?? [];
     if (list.length === 0) return [];
@@ -238,12 +279,59 @@ function AgentRunSteps({
       .sort(([a], [b]) => a - b)
       .map(([turnIndex, items]) => ({ turnIndex, items }));
   }, [run.checkpoints]);
-  const [revertingKey, setRevertingKey] = useState<string | null>(null);
-  const [conflict, setConflict] = useState<{
-    target: RevertTarget;
-    message: string;
-  } | null>(null);
-  const [revertError, setRevertError] = useState<string | null>(null);
+  const [revertFlow, setRevertFlow] = useState<RevertFlow | null>(null);
+  const revertFlowRef = useRef<RevertFlow | null>(null);
+  const nextRevertId = useRef(0);
+  const publishRevertFlow = useCallback((flow: RevertFlow | null) => {
+    // Claim or release synchronously; two events can precede a React commit.
+    revertFlowRef.current = flow;
+    setRevertFlow(flow);
+  }, []);
+  useLayoutEffect(
+    () => () => {
+      revertFlowRef.current = null;
+    },
+    []
+  );
+
+  const revertLocked = revertFlow !== null && revertFlow.phase !== "error";
+  const decision = revertFlow?.phase === "conflict" ? revertFlow : null;
+  const conflict =
+    decision ?? (revertFlow?.phase === "forcing" ? revertFlow : null);
+  const revertingKey =
+    revertFlow?.phase === "checking" || revertFlow?.phase === "forcing"
+      ? revertTargetKey(revertFlow.operation.target)
+      : null;
+  const revertError = revertFlow?.phase === "error" ? revertFlow.message : null;
+  useLayoutEffect(() => {
+    const origin = revertOrigin.current;
+    if (!origin || revertingKey !== null) return;
+    const active = document.activeElement;
+    // Don't steal focus from something the user selected during the request.
+    if (
+      active !== origin &&
+      active !== document.body &&
+      !conflictRegion.current?.contains(active)
+    ) {
+      revertOrigin.current = null;
+      return;
+    }
+    if (conflict) {
+      conflictRegion.current
+        ?.querySelector<HTMLButtonElement>("[data-revert-cancel]")
+        ?.focus();
+    } else if (revertError) {
+      errorRegion.current?.focus();
+    } else {
+      const available =
+        origin.isConnected &&
+        !origin.closest("[hidden], [inert]") &&
+        !origin.matches(":disabled");
+      (available ? origin : runDisclosure.current)?.focus();
+      revertOrigin.current = null;
+    }
+  }, [conflict, revertError, revertingKey]);
+
   const [expandedDiffIds, setExpandedDiffIds] = useState<Set<number>>(
     () => new Set()
   );
@@ -317,40 +405,74 @@ function AgentRunSteps({
       : null;
 
   const executeRevert = useCallback(
-    async (target: RevertTarget, force = false) => {
-      if (target.kind === "file" && !onRevertCheckpoint) return;
-      if (target.kind === "turn" && !onRevertTurn) return;
-      const key =
-        target.kind === "file"
-          ? `file:${target.checkpointId}`
-          : `turn:${target.turnIndex}`;
-      setRevertingKey(key);
-      setRevertError(null);
+    async (request: RevertRequest) => {
+      const { target } = request.operation;
+      const force = request.phase === "forcing";
+      let outcome: RevertOutcome;
       try {
-        const outcome =
+        outcome =
           target.kind === "file"
             ? await onRevertCheckpoint!(run.run_id, target.checkpointId, force)
             : await onRevertTurn!(run.run_id, target.turnIndex, force);
-        if (outcome.status === "reverted") {
-          setConflict(null);
-        } else if (outcome.status === "conflict") {
-          setConflict({ target, message: outcome.message });
-        } else {
-          setConflict(null);
-          setRevertError(outcome.message);
-        }
-      } finally {
-        setRevertingKey((prev) => (prev === key ? null : prev));
+      } catch (cause) {
+        outcome = { status: "error", message: formatIpcError(cause) };
+      }
+      // Only the exact outstanding request in this mounted run can settle.
+      if (revertFlowRef.current !== request) return;
+      if (outcome.status === "reverted") {
+        publishRevertFlow(null);
+      } else if (outcome.status === "conflict" && !force) {
+        publishRevertFlow({ phase: "conflict", operation: request.operation });
+      } else {
+        // Force is a single explicit decision; its failure needs a fresh check.
+        publishRevertFlow({ phase: "error", message: outcome.message });
       }
     },
-    [onRevertCheckpoint, onRevertTurn, run.run_id]
+    [onRevertCheckpoint, onRevertTurn, publishRevertFlow, run.run_id]
   );
 
-  const handleStepRevert = useCallback(
-    (checkpointId: number) => {
-      void executeRevert({ kind: "file", checkpointId });
+  const beginRevert = useCallback(
+    (target: RevertTarget, origin: HTMLButtonElement) => {
+      const current = revertFlowRef.current;
+      if (current !== null && current.phase !== "error") return;
+      if (target.kind === "file" ? !onRevertCheckpoint : !onRevertTurn) return;
+      revertOrigin.current = origin;
+      const request: RevertRequest = {
+        phase: "checking",
+        operation: { id: ++nextRevertId.current, target },
+      };
+      publishRevertFlow(request);
+      void executeRevert(request);
     },
-    [executeRevert]
+    [executeRevert, onRevertCheckpoint, onRevertTurn, publishRevertFlow]
+  );
+
+  const decideRevert = (offered: RevertDecision, force: boolean) => {
+    if (revertFlowRef.current !== offered) return;
+    const kind = offered.operation.target.kind;
+    if (!force || (kind === "file" ? !onRevertCheckpoint : !onRevertTurn)) {
+      publishRevertFlow(null);
+      return;
+    }
+    const request: RevertRequest = {
+      phase: "forcing",
+      operation: offered.operation,
+    };
+    publishRevertFlow(request);
+    void executeRevert(request);
+  };
+  const handleStepRevert = useCallback(
+    (checkpoint: FileCheckpoint, origin: HTMLButtonElement) => {
+      beginRevert(
+        {
+          kind: "file",
+          checkpointId: checkpoint.id,
+          path: checkpoint.relative_path,
+        },
+        origin
+      );
+    },
+    [beginRevert]
   );
   // Stable per group: the identity is the head step's seq — unique within the
   // run (only one group starts at a given seq) and invariant across the
@@ -435,14 +557,18 @@ function AgentRunSteps({
     locale
   );
   let lineText: string;
-  if (isRunning && lineStepCount === 0) {
-    lineText = tr(locale, "agent.runStarting");
-  } else if (isRunning) {
-    const latestStep = sorted[sorted.length - 1];
-    lineText = tr(
-      locale,
-      latestStep?.kind === "model_turn" ? "agent.thinking" : "agent.working"
+  if (isInterrupted) {
+    lineText = statusLabel("interrupted", locale);
+    if (lineStepCount > 0) lineText += ` · ${stepPhrase}`;
+  } else if (parked) {
+    lineText = t(
+      awaitingQuestion || pending?.name === "ask_user_question"
+        ? "agent.questionTitle"
+        : "agent.approvalTitle"
     );
+  } else if (isRunning) {
+    // A recorded model turn doesn't prove what the provider is doing now.
+    lineText = tr(locale, lineStepCount === 0 ? "agent.runStarting" : "agent.working");
   } else if (run.status === "completed") {
     lineText = tr(locale, "agent.doneIn", { steps: stepPhrase });
   } else if (lineStepCount === 0) {
@@ -450,9 +576,31 @@ function AgentRunSteps({
   } else {
     lineText = `${statusLabel(run.status, locale)} · ${stepPhrase}`;
   }
-  if (durationText !== null) lineText = `${lineText} · ${durationText}`;
+  const elapsedLead = durationText !== null && effectiveStatus === "completed"
+    ? t("inspector.subagentsWorkedFor", { duration: durationText })
+    : null;
+  if (durationText !== null && elapsedLead === null) lineText += ` · ${durationText}`;
   if (cancelledNote)
     lineText = `${lineText} · ${tr(locale, "agent.cancelledNote")}`;
+
+  const summaryLabel = elapsedLead === null ? lineText : (
+    <>
+      {elapsedLead}
+      <span className="nex-agent-run-outcome">{` · ${lineText}`}</span>
+    </>
+  );
+
+  const hasDetails =
+    displayTimelineSteps.length > 0 ||
+    Boolean(thinkingText) ||
+    (unloaded && !isActive && (run.total_steps ?? 0) > 0);
+  // A single row the reader has touched must not remount inside a repeat
+  // group when another call arrives. Uninspected neighbors still coalesce.
+  const [inspected, setInspected] = useState<ReadonlySet<number>>(
+    () => new Set()
+  );
+  const preserveSingle = (seq: number) =>
+    setInspected((prev) => prev.has(seq) ? prev : new Set([...prev, seq]));
 
   // ---- THE ERROR BLOCK (SYSTEM §8) --------------------------------------
   // "Errors answer: what happened / what survived / next action."
@@ -469,9 +617,6 @@ function AgentRunSteps({
   // the run for a state that is waiting on a decision the user is being
   // offered. `error` and `spend_limit_exceeded` stopped on their own and
   // get the block.
-  const isInterrupted =
-    run.interrupted === true || run.status === "interrupted";
-  const effectiveStatus = isInterrupted ? "interrupted" : run.status;
   const isErrorRun =
     !isInterrupted &&
     (effectiveStatus === "error" || effectiveStatus === "spend_limit_exceeded");
@@ -507,31 +652,32 @@ function AgentRunSteps({
             MUST still render as the disclosure — a static line here would
             leave a folded run with no way to expand, so its steps could
             never lazy-load. */}
-        {displayTimelineSteps.length === 0 && !(foldable && !run.steps_loaded) ? (
+        {!hasDetails ? (
           <span className="nex-agent-run-disclosure is-static" role="status">
             <span
               className={
-                "nex-agent-run-status" + (isRunning && !parked ? " is-live" : "")
+                "nex-agent-run-status" + (spineLive ? " is-live" : "")
               }
             >
-              {lineText}
+              {summaryLabel}
             </span>
           </span>
         ) : (
           <button
             type="button"
             className="nex-agent-run-disclosure"
+            ref={runDisclosure}
             aria-expanded={!collapsed}
             aria-controls={timelineId}
             onClick={handleLineToggle}
           >
             <span
               className={
-                "nex-agent-run-status" + (isRunning && !parked ? " is-live" : "")
+                "nex-agent-run-status" + (spineLive ? " is-live" : "")
               }
               role="status"
             >
-              {lineText}
+              {summaryLabel}
             </span>
             <span className="nex-agent-disclosure-chevron" aria-hidden="true">
               <ChevronRightIcon size={16} />
@@ -629,22 +775,8 @@ function AgentRunSteps({
         </div>
       )}
 
-      {renderApprovalInline && (
+      {renderApprovalInline && !isInterrupted && (
         <ApprovalPanel run={run} onResolveApproval={onResolveApproval} />
-      )}
-
-      {thinkingText && (
-        <ThinkingBlock
-          thinking={thinkingText}
-          streaming={Boolean(run.streaming_thinking)}
-          supportsThinking={supportsThinking}
-        />
-      )}
-
-      {!collapsed && displayTimelineSteps.length > 0 && summaryText && (
-        <div className="nex-agent-run-detail">
-          <span className="nex-agent-run-summary">{summaryText}</span>
-        </div>
       )}
 
       {sorted.length === 0 &&
@@ -657,7 +789,95 @@ function AgentRunSteps({
           <p className="nex-agent-empty-state">{t("agent.emptyRunState")}</p>
         )}
 
-      {displayTimelineSteps.length > 0 && (
+      {/* Recovery stays usable without opening unrelated work. Only explicit
+          disclosure renders the protected step's bounded output. */}
+      {collapsed &&
+        displayTimelineSteps
+          .filter((step) => isProtectedRow(step) || recoveryRows.has(step.seq))
+          .map((step) => {
+            const cp = checkpointForStep(step);
+            return (
+              <StepSection
+                key={step.seq}
+                step={step}
+                runId={run.run_id}
+                defaultOpen={false}
+                fade=""
+                live={false}
+                onExpandStep={onExpandStep ? expandRecoveryOutput : undefined}
+                onCollapseStep={onCollapseStep}
+                checkpoint={cp}
+                onRevertCheckpoint={onRevertCheckpoint ? handleStepRevert : undefined}
+                revertDisabled={revertLocked}
+                reverting={cp !== null && revertingKey === `file:${cp.id}`}
+              />
+            );
+          })}
+
+      {/* Revert feedback belongs to the run, even when its timeline is inert. */}
+      {revertError && (
+        <div
+          className="nex-agent-checkpoint-error"
+          role="alert"
+          tabIndex={-1}
+          ref={errorRegion}
+        >
+          {revertError}
+        </div>
+      )}
+      {conflict && (
+        <div
+          key={conflict.operation.id}
+          className="nex-agent-checkpoint-conflict"
+          role="alertdialog"
+          ref={conflictRegion}
+          aria-describedby={`${timelineId}-conflict-target ${timelineId}-conflict`}
+          aria-label={t("agent.checkpointConflictTitle")}
+        >
+          <div className="nex-agent-checkpoint-conflict-title">
+            {t("agent.checkpointConflictTitle")}
+          </div>
+          <div
+            id={`${timelineId}-conflict-target`}
+            className="nex-agent-checkpoint-conflict-target"
+          >
+            {conflict.operation.target.kind === "file" ? (
+              <code dir="auto">{conflict.operation.target.path}</code>
+            ) : (
+              t("agent.checkpointTurnLabel", {
+                turn: conflict.operation.target.turnIndex + 1,
+              })
+            )}
+          </div>
+          <p
+            id={`${timelineId}-conflict`}
+            className="nex-agent-checkpoint-conflict-body"
+          >
+            {t("agent.checkpointConflictBody")}
+          </p>
+          <div className="nex-agent-checkpoint-conflict-actions">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!decision}
+              onClick={() => decision && decideRevert(decision, true)}
+            >
+              {t("agent.checkpointForceRevert")}
+            </Button>
+            <Button
+              variant="quiet"
+              size="sm"
+              disabled={!decision}
+              data-revert-cancel=""
+              onClick={() => decision && decideRevert(decision, false)}
+            >
+              {t("agent.checkpointCancelRevert")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {hasDetails && (
         <>
           {/* Keep rows mounted so their own disclosures survive a fold.
               `inert` removes the folded timeline from interaction and the
@@ -668,8 +888,36 @@ function AgentRunSteps({
             hidden={collapsed}
             inert={collapsed}
           >
+            {thinkingText && (
+              <ThinkingBlock
+                thinking={thinkingText}
+                streaming={spineLive && Boolean(run.streaming_thinking)}
+                supportsThinking={supportsThinking}
+              />
+            )}
+
+            {!collapsed && displayTimelineSteps.length > 0 && summaryText && (
+              <div className="nex-agent-run-detail">
+                <span className="nex-agent-run-summary">{summaryText}</span>
+              </div>
+            )}
+
+            {unloaded && !isActive && (
+              <div className="nex-agent-run-detail">
+                {t("agent.waitingSteps")}
+                {onLoadRunSteps && (
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    onClick={() => onLoadRunSteps(run.run_id)}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                )}
+              </div>
+            )}
             <div className="nex-agent-steps">
-              {groupSteps(displayTimelineSteps).map((item, idx, all) => {
+              {groupSteps(displayTimelineSteps, inspected).map((item, idx, all) => {
                 const isLast = idx === all.length - 1;
                 const protectedRow = isGroup(item)
                   ? item.steps.some(isProtectedRow)
@@ -721,6 +969,7 @@ function AgentRunSteps({
                         onRevertCheckpoint={
                           onRevertCheckpoint ? handleStepRevert : undefined
                         }
+                        revertDisabled={revertLocked}
                         reverting={
                           cp !== null && revertingKey === `file:${cp.id}`
                         }
@@ -736,6 +985,8 @@ function AgentRunSteps({
                   return (
                     <div
                       key={`${run.run_id}-${singleStep.seq}`}
+                      onFocus={() => preserveSingle(singleStep.seq)}
+                      onClick={() => preserveSingle(singleStep.seq)}
                       className={slotClass}
                     >
                       <StepSection
@@ -750,6 +1001,7 @@ function AgentRunSteps({
                         onRevertCheckpoint={
                           onRevertCheckpoint ? handleStepRevert : undefined
                         }
+                        revertDisabled={revertLocked}
                         reverting={
                           cp !== null && revertingKey === `file:${cp.id}`
                         }
@@ -771,6 +1023,7 @@ function AgentRunSteps({
                       onRevertCheckpoint={
                         onRevertCheckpoint ? handleStepRevert : undefined
                       }
+                      revertDisabled={revertLocked}
                       revertingKey={revertingKey}
                     />
                   </div>
@@ -792,46 +1045,6 @@ function AgentRunSteps({
                     n: (run.checkpoints ?? []).length,
                   })}
                 </div>
-                {revertError && (
-                  <div
-                    className="nex-agent-checkpoint-error"
-                    role="alert"
-                  >
-                    {revertError}
-                  </div>
-                )}
-                {conflict && (
-                  <div
-                    className="nex-agent-checkpoint-conflict"
-                    role="alertdialog"
-                    aria-label={t("agent.checkpointConflictTitle")}
-                  >
-                    <div className="nex-agent-checkpoint-conflict-title">
-                      {t("agent.checkpointConflictTitle")}
-                    </div>
-                    <p className="nex-agent-checkpoint-conflict-body">
-                      {t("agent.checkpointConflictBody")}
-                    </p>
-                    <div className="nex-agent-checkpoint-conflict-actions">
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={revertingKey !== null}
-                        onClick={() => void executeRevert(conflict.target, true)}
-                      >
-                        {t("agent.checkpointForceRevert")}
-                      </Button>
-                      <Button
-                        variant="quiet"
-                        size="sm"
-                        disabled={revertingKey !== null}
-                        onClick={() => setConflict(null)}
-                      >
-                        {t("agent.checkpointCancelRevert")}
-                      </Button>
-                    </div>
-                  </div>
-                )}
                 <div className="nex-agent-checkpoint-turns">
                   {checkpointTurns.map(({ turnIndex, items }) => {
                     const hasUnreverted = items.some(
@@ -853,9 +1066,12 @@ function AgentRunSteps({
                             <Button
                               variant="secondary"
                               size="sm"
-                              disabled={revertingKey !== null}
-                              onClick={() =>
-                                void executeRevert({ kind: "turn", turnIndex })
+                              disabled={revertLocked}
+                              onClick={(event) =>
+                                beginRevert(
+                                  { kind: "turn", turnIndex },
+                                  event.currentTarget
+                                )
                               }
                             >
                               {revertingKey === turnKey
@@ -925,12 +1141,9 @@ function AgentRunSteps({
                                         <Button
                                           variant="quiet"
                                           size="sm"
-                                          disabled={revertingKey !== null}
-                                          onClick={() =>
-                                            void executeRevert({
-                                              kind: "file",
-                                              checkpointId: cp.id,
-                                            })
+                                          disabled={revertLocked}
+                                          onClick={(event) =>
+                                            handleStepRevert(cp, event.currentTarget)
                                           }
                                         >
                                           {revertingKey === fileKey
@@ -1053,4 +1266,9 @@ function AgentRunSteps({
   );
 }
 
-export default memo(AgentRunSteps);
+// A different conversation/run must not reuse this run's in-flight request,
+// disclosure, focus origin or Force decision, even if a caller reuses the view.
+export default memo(function ScopedAgentRunSteps(props: AgentRunStepsProps) {
+  const { conversation_id, run_id } = props.run;
+  return <AgentRunSteps key={`${conversation_id}:${run_id}`} {...props} />;
+});

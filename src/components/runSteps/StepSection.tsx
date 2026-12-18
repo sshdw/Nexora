@@ -334,6 +334,7 @@ export const StepSection = memo(function StepSection({
   onCollapseStep,
   checkpoint = null,
   onRevertCheckpoint,
+  revertDisabled = false,
   reverting = false,
 }: {
   step: AgentStepView;
@@ -348,17 +349,23 @@ export const StepSection = memo(function StepSection({
   onExpandStep?: (runId: number, seq: number) => void;
   onCollapseStep?: (runId: number, seq: number) => void;
   checkpoint?: FileCheckpoint | null;
-  onRevertCheckpoint?: (checkpointId: number) => void;
+  onRevertCheckpoint?: (
+    checkpoint: FileCheckpoint,
+    origin: HTMLButtonElement
+  ) => void;
+  revertDisabled?: boolean;
   reverting?: boolean;
 }) {
   const { locale, t } = useStrings();
-  const [open, setOpen] = useState<boolean>(defaultOpen);
+  const [autoOpen, setAutoOpen] = useState(defaultOpen);
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen ?? autoOpen;
   const [wasDefaultOpen, setWasDefaultOpen] = useState(defaultOpen);
   // Reset only on the falling edge. A manually closed command must not
   // reopen when it becomes current again.
   if (wasDefaultOpen !== defaultOpen) {
     setWasDefaultOpen(defaultOpen);
-    if (!defaultOpen) setOpen(false);
+    if (!defaultOpen) setAutoOpen(false);
   }
 
   const bodyId = useId();
@@ -439,7 +446,7 @@ export const StepSection = memo(function StepSection({
         className="nex-agent-step-header"
         aria-expanded={open}
         aria-controls={open || keepBody ? bodyId : undefined}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setManualOpen(!open)}
       >
         <StepLine step={step} live={live} locale={locale} />
         {formattedDuration !== null && (
@@ -482,8 +489,10 @@ export const StepSection = memo(function StepSection({
                       <Button
                         variant="quiet"
                         size="sm"
-                        disabled={reverting}
-                        onClick={() => onRevertCheckpoint(checkpoint.id)}
+                        disabled={revertDisabled || reverting}
+                        onClick={(event) =>
+                          onRevertCheckpoint(checkpoint, event.currentTarget)
+                        }
                       >
                         {reverting
                           ? t("agent.checkpointReverting")
@@ -539,43 +548,45 @@ export const StepSection = memo(function StepSection({
               );
             })()
           )}
-          {step.observation_truncated && !expanded && (
+          {step.observation_error && !expanded && !step.observation_loading && (
+            <div className="nex-agent-run-error" role="alert">
+              {t("agent.fullLoadError")}
+            </div>
+          )}
+          {/* Keep one control focused as its action changes after the read. */}
+          {(step.observation_truncated ||
+            step.observation_loading ||
+            step.observation_error ||
+            expanded) && (
             <Button
               variant="quiet"
               size="sm"
-              onClick={handleExpand}
-              disabled={step.observation_loading}
+              aria-disabled={step.observation_loading || undefined}
+              onClick={() => {
+                if (step.observation_loading) return;
+                if (expanded) handleCollapse();
+                else handleExpand();
+              }}
             >
-              {step.observation_loading
-                ? t("agent.loadingFull")
-                : t("agent.showFull", {
-                    bytes: step.observation_len ?? 0,
-                    unit:
-                      locale === "ru"
-                        ? ruPlural(step.observation_len ?? 0, [
-                            "байт",
-                            "байта",
-                            "байтов",
-                          ])
-                        : (step.observation_len ?? 0) === 1
-                          ? "byte"
-                          : "bytes",
-                  })}
-            </Button>
-          )}
-          {step.observation_error && !expanded && !step.observation_loading && (
-            <div className="nex-agent-approval-actions">
-              <span className="nex-agent-run-error" role="alert">
-                {t("agent.fullLoadError")}
-              </span>
-              <Button variant="quiet" size="sm" onClick={handleExpand}>
-                {t("common.retry")}
-              </Button>
-            </div>
-          )}
-          {expanded && (
-            <Button variant="quiet" size="sm" onClick={handleCollapse}>
-              {t("agent.showLess")}
+              {expanded
+                ? t("agent.showLess")
+                : step.observation_loading
+                  ? t("agent.loadingFull")
+                  : step.observation_error
+                    ? t("common.retry")
+                    : t("agent.showFull", {
+                        bytes: step.observation_len ?? 0,
+                        unit:
+                          locale === "ru"
+                            ? ruPlural(step.observation_len ?? 0, [
+                                "байт",
+                                "байта",
+                                "байтов",
+                              ])
+                            : (step.observation_len ?? 0) === 1
+                              ? "byte"
+                              : "bytes",
+                      })}
             </Button>
           )}
         </div>
