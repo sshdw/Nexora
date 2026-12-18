@@ -128,6 +128,8 @@ pub(crate) fn list_workspace_recent(db: State<'_, Database>) -> Result<Vec<Strin
 /// `agent_workspace` directory), followed by the stored registry entries
 /// de-duplicated. Every root-aware feature (git panel, audit, terminal,
 /// agent runs, GitHub lists, flags, diagnostics) follows the active entry.
+/// A partial registry read still returns the effective root, with
+/// `registry_complete: false` so the Projects view can offer a retry.
 #[tauri::command]
 pub(crate) fn roots_list(
     app: AppHandle,
@@ -253,6 +255,54 @@ pub(crate) fn discover_project_instructions(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn roots_list_wire_keeps_execution_and_known_entries_with_partial_registry() {
+        use super::list_roots;
+        use crate::application::settings::SettingsService;
+        use crate::application::workspace::{WORKSPACE_RECENT_KEY, WORKSPACE_ROOTS_KEY};
+
+        let database = crate::infrastructure::database::in_memory_database();
+        let settings = SettingsService::new(&database);
+        // No filesystem access: the effective fallback is a synthetic path.
+        let fallback = std::path::Path::new("/app-data/agent_workspace");
+        let roots = || serde_json::to_value(list_roots(&database, fallback)).unwrap();
+        assert_eq!(roots()["registry_complete"], true);
+        assert_eq!(roots()["active_is_implicit"], true);
+
+        settings.write(WORKSPACE_ROOTS_KEY, Some("[")).unwrap();
+        settings
+            .write(WORKSPACE_RECENT_KEY, Some(r#"["/user/agent_workspace"]"#))
+            .unwrap();
+        let partial = roots();
+        assert_eq!(partial["registry_complete"], false);
+        assert_eq!(partial["active"], "/app-data/agent_workspace");
+        assert_eq!(
+            partial["roots"],
+            serde_json::json!(["/app-data/agent_workspace", "/user/agent_workspace"])
+        );
+        assert_eq!(partial["active_is_implicit"], false);
+        assert_eq!(partial["configured"], false);
+
+        // A BLOB in the permissive settings table fails the String read at
+        // the repository boundary, independently of invalid JSON syntax.
+        database
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE app_settings SET value = x'ff' WHERE key = ?1",
+                [WORKSPACE_ROOTS_KEY],
+            )
+            .unwrap();
+        assert!(settings.read(WORKSPACE_ROOTS_KEY).is_err());
+        assert_eq!(roots(), partial);
+
+        settings.write(WORKSPACE_ROOTS_KEY, Some("[]")).unwrap();
+        let complete = roots();
+        assert_eq!(complete["registry_complete"], true);
+        assert_eq!(complete["active_is_implicit"], true);
+        assert_eq!(complete["roots"], partial["roots"]);
+    }
+
     /// Static wiring check (Fix 2 regression): the legacy `set_workspace_root`
     /// picker path must run the identical validation as `roots_add`,
     /// including the nesting refusal — it delegates to the shared

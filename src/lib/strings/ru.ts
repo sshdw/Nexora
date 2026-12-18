@@ -128,6 +128,9 @@ export const ru: Record<StringKey, string> = {
   "dock.clearFilter": "Очистить фильтр",
   "dock.projectsGroup": "Проекты",
   "dock.conversationsGroup": "Разговоры",
+  "dock.projectsPartial": "Список проектов загружен не полностью.",
+  "dock.projectsUnavailable": "Не удалось загрузить список проектов.",
+  "dock.projectsEmpty": "Пока нет проектов",
   "dock.addProject": "Добавить проект",
   "dock.projectNewChat": "Новый разговор в «{name}»",
   "dock.projectMenu": "Действия для «{name}»",
@@ -763,6 +766,7 @@ export const ru: Record<StringKey, string> = {
     "Лимит символов должен быть целым числом от 1000 до 48000.",
   "settings.workspaceHint":
     "Папка, которой ограничены инструменты агента. Меняется через выбор папки в боковой панели; там же хранятся 5 последних папок.",
+  "settings.workspaceRootUnavailable": "Недоступен",
   "settings.currentRoot": "Текущий корень",
   "settings.recentLabel": "Недавние папки",
   "settings.unset": "Не выбрана",

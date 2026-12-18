@@ -1567,7 +1567,13 @@ function AppShell() {
                   conversations={conversations}
                   loading={loading}
                   activeId={tabs.activeId}
-                  workspaceRoots={workspace.roots}
+                  workspaceRoots={workspace.projectRoots}
+                  projectsStatus={workspace.projectRegistryStatus}
+                  onRetryProjects={
+                    workspace.projectRegistryStatus === "partial" ||
+                    workspace.projectRegistryStatus === "unavailable"
+                      ? workspace.reload : undefined
+                  }
                   activeWorkspaceRoot={workspace.root}
                   liveStatuses={liveStatuses}
                   busy={working || workspace.saving}
@@ -1577,10 +1583,10 @@ function AppShell() {
                   onArchive={archive}
                   onRestore={restore}
                   onDelete={remove}
-                  onAddProject={workspace.addRootFolder}
+                  onAddProject={workspace.projectActions.addFolder}
                   onNewInProject={handleNewConversationInProject}
-                  onSelectProject={workspace.selectRecent}
-                  onRemoveProject={workspace.removeRoot}
+                  onSelectProject={workspace.projectActions.select}
+                  onRemoveProject={workspace.projectActions.remove}
                 />
               }
             />

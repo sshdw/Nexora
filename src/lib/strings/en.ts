@@ -127,6 +127,9 @@ export const en = {
   "dock.clearFilter": "Clear filter",
   "dock.projectsGroup": "Projects",
   "dock.conversationsGroup": "Conversations",
+  "dock.projectsPartial": "The projects list is incomplete.",
+  "dock.projectsUnavailable": "The projects list couldn't be loaded.",
+  "dock.projectsEmpty": "No projects added",
   "dock.addProject": "Add project",
   "dock.projectNewChat": "New conversation in {name}",
   "dock.projectMenu": "Actions for {name}",
@@ -811,6 +814,7 @@ export const en = {
     "Max extracted characters must be an integer between 1000 and 48000.",
   "settings.workspaceHint":
     "The folder the agent's tools are scoped to. Change it from the sidebar folder picker; the 5 most recent folders are kept there.",
+  "settings.workspaceRootUnavailable": "Unavailable",
   "settings.currentRoot": "Current root",
   "settings.recentLabel": "Recent folders",
   "settings.unset": "Unset",

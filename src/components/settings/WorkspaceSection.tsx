@@ -7,6 +7,7 @@ import { useStrings } from "../../lib/useLocale";
 
 export interface WorkspaceSectionProps {
   workspaceRoot: string | null;
+  workspaceScopeKnown: boolean;
   workspaceLoading: boolean;
   /** `null` until the once-per-mount load answers. */
   recentFolders: string[] | null;
@@ -14,6 +15,7 @@ export interface WorkspaceSectionProps {
 
 export default function WorkspaceSection({
   workspaceRoot,
+  workspaceScopeKnown,
   workspaceLoading,
   recentFolders,
 }: WorkspaceSectionProps) {
@@ -37,10 +39,12 @@ export default function WorkspaceSection({
             </span>
           </div>
           <div className="nex-settings-row-control">
-            <p className="nex-settings-value" title={workspaceRoot ?? ""}>
+            <p className="nex-settings-value" title={workspaceScopeKnown ? workspaceRoot ?? "" : ""}>
               {workspaceLoading
                 ? t("common.loading")
-                : (workspaceRoot ?? t("settings.unset"))}
+                : !workspaceScopeKnown
+                  ? t("settings.workspaceRootUnavailable")
+                  : (workspaceRoot ?? t("settings.unset"))}
             </p>
           </div>
         </div>
