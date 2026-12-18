@@ -59,6 +59,8 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
     pendingCompatStatus: null as Promise<CompatStatus> | null,
     workspaceConfigured: false,
     workspaceRegistryRead: null as null | (() => Promise<unknown>),
+    onSetWorkspaceRoot: null as null | ((path: string) => string),
+    resolvedWorkspaceRoot: undefined as string | undefined,
     workspaceRegistry: null as null | {
       active: string; configured: boolean; active_is_implicit: boolean;
       registry_complete: boolean; roots: string[];
@@ -322,6 +324,12 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
           };
         case "get_workspace_root":
           return "D:\\projects\\nx";
+        case "set_workspace_root":
+          return state.onSetWorkspaceRoot?.(String(args?.path));
+        case "get_resolved_settings":
+          return state.resolvedWorkspaceRoot === undefined ? null : {
+            workspace_root: state.resolvedWorkspaceRoot, has_project_config: false, entries: {}, blocked: [], config_notice: null,
+          };
         case "roots_list":
           return state.workspaceRegistryRead ? state.workspaceRegistryRead() : state.workspaceRegistry ?? {
             active: "D:\\projects\\nx",
@@ -371,6 +379,8 @@ beforeEach(() => {
   state.workspaceConfigured = false;
   state.workspaceRegistry = null;
   state.workspaceRegistryRead = null;
+  state.onSetWorkspaceRoot = null;
+  state.resolvedWorkspaceRoot = undefined;
   state.pendingRevert = null;
   state.promptSkills = [];
   state.undoFixture = false;
@@ -655,6 +665,79 @@ it("locks project registry writes until the current full read succeeds", async (
   expect(screen.getByRole("menuitem", { name: "Remove project" })).toBeInTheDocument();
   expect(mockInvoke.mock.calls.filter(([command]) =>
     ["roots_add", "roots_remove", "set_workspace_root"].includes(command))).toHaveLength(0);
+});
+
+it("does not present or authorize a stale Settings workspace after a switch and failed reread", async () => {
+  const alpha = "/fixture/Alpha";
+  const beta = "/fixture/Beta";
+  let active = alpha;
+  let reading: "complete" | "unavailable" | "partial" = "complete";
+  state.resolvedWorkspaceRoot = alpha;
+  state.workspaceRegistryRead = async () => {
+    if (reading === "unavailable") throw { kind: "io", message: "Fixture projection failed" };
+    return { active, configured: true, active_is_implicit: false,
+      registry_complete: reading === "complete", roots: [alpha, beta] };
+  };
+  state.onSetWorkspaceRoot = (path) => {
+    active = path;
+    state.resolvedWorkspaceRoot = path;
+    reading = "unavailable";
+    return path;
+  };
+  state.extraConversations.push({ id: 92, title: "Retained Alpha thread", status: "active",
+    created_at: 1_700_000_000, updated_at: 1_700_000_000, workspace_root: alpha });
+  render(<App />);
+
+  async function settings() {
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    return screen.findByRole("dialog", { name: "Settings" });
+  }
+  async function currentRoot(dialog: HTMLElement) {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Workspace folder" }));
+    return (await within(dialog).findByText("Current root")).closest(".nex-settings-row");
+  }
+  async function projectScope(dialog: HTMLElement) {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Appearance" }));
+    return within(dialog).findByRole("radio", { name: "Project (.nexora)" });
+  }
+  async function close(dialog: HTMLElement) {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  }
+
+  fireEvent.click(await screen.findByRole("button", { name: "Sessions" }));
+  await screen.findByRole("button", { name: "Actions for Beta" });
+  let dialog = await settings();
+  expect(await currentRoot(dialog)).toHaveTextContent(alpha);
+  expect(await projectScope(dialog)).toBeEnabled();
+  await close(dialog);
+  fireEvent.click(screen.getByRole("button", { name: "Actions for Beta" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Set as active workspace" }));
+  await screen.findByText("The projects list couldn't be loaded.");
+  expect(active).toBe(beta);
+  expect(screen.getByText("Retained Alpha thread")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "New conversation in Alpha" })).toBeEnabled();
+
+  dialog = await settings();
+  const unavailableRoot = await currentRoot(dialog);
+  expect(unavailableRoot).toHaveTextContent("Unavailable");
+  expect(unavailableRoot).not.toHaveTextContent(alpha);
+  expect(await projectScope(dialog)).toBeDisabled();
+  await close(dialog);
+  reading = "partial"; // The registry can be incomplete while the current root is authoritative.
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("The projects list is incomplete.");
+  dialog = await settings();
+  expect(await currentRoot(dialog)).toHaveTextContent(beta);
+  expect(await projectScope(dialog)).toBeEnabled();
+  await close(dialog);
+  reading = "complete";
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add project" })).toBeEnabled());
+  dialog = await settings();
+  expect(await currentRoot(dialog)).toHaveTextContent(beta);
+  expect(await projectScope(dialog)).toBeEnabled();
+  expect(mockInvoke.mock.calls.filter(([name]) => name === "save_scoped_setting")).toHaveLength(0);
 });
 
 it("keeps partial project history read-only and retries the authoritative registry", async () => {

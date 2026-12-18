@@ -814,6 +814,7 @@ export const en = {
     "Max extracted characters must be an integer between 1000 and 48000.",
   "settings.workspaceHint":
     "The folder the agent's tools are scoped to. Change it from the sidebar folder picker; the 5 most recent folders are kept there.",
+  "settings.workspaceRootUnavailable": "Unavailable",
   "settings.currentRoot": "Current root",
   "settings.recentLabel": "Recent folders",
   "settings.unset": "Unset",

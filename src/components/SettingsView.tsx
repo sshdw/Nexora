@@ -547,6 +547,7 @@ export default function SettingsView({
   };
 
   const hasProjectWorkspace =
+    workspaceScopeKnown && !workspaceLoading && currentReadProblem?.reason !== "rootMismatch" &&
     workspaceConfigured && Boolean(workspaceRoot?.trim()) &&
     (resolvedSettings === null || resolvedSettings.workspace_root !== null);
 
@@ -1128,6 +1129,7 @@ export default function SettingsView({
           <WorkspaceSection
             key={id}
             workspaceRoot={workspaceRoot}
+            workspaceScopeKnown={workspaceScopeKnown}
             workspaceLoading={workspaceLoading}
             recentFolders={recentFolders}
           />

@@ -76,8 +76,11 @@ export function useWorkspace(): WorkspaceStore & {
     remove: (path: string) => Promise<string[] | null>;
   };
 } {
-  const [root, setRoot] = useState<string | null>(null);
-  const [configured, setConfigured] = useState(false);
+  // Only an authoritative read supplies the current execution/Settings
+  // identity. Cached Projects rows below are display data, not this scope.
+  const [identity, setIdentity] = useState<{ root: string; configured: boolean } | null>(null);
+  const root = identity?.root ?? null;
+  const configured = identity?.configured ?? false;
   const [recent, setRecent] = useState<string[]>([]);
   const [implicitRoot, setImplicitRoot] = useState<string | null>(null);
   const [roots, setRoots] = useState<string[]>([]);
@@ -86,15 +89,22 @@ export function useWorkspace(): WorkspaceStore & {
   });
   const latestRead = useRef(0);
   const verifiedRead = useRef<number | null>(null);
+  const mutating = useRef(false);
   const loading = projectRead.status === "loading";
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<CommandError | null>(null);
 
-  const applyRegistry = useCallback(async (): Promise<string[] | null | undefined> => {
+  const beginProjection = useCallback(() => {
     const request = ++latestRead.current;
     verifiedRead.current = null;
+    setIdentity(null);
     setProjectRead({ status: "loading", request });
     setError(null);
+    return request;
+  }, []);
+
+  const applyRegistry = useCallback(async (): Promise<string[] | null> => {
+    const request = beginProjection();
     try {
       // Recent-folder history is optional; only roots_list tells us which
       // workspace is active and whether its project list is complete.
@@ -102,9 +112,8 @@ export function useWorkspace(): WorkspaceStore & {
         listWorkspaceRecent().catch(() => null),
         rootsList(),
       ]);
-      if (request !== latestRead.current) return undefined;
-      setRoot(registry.active);
-      setConfigured(registry.configured === true);
+      if (request !== latestRead.current) return null;
+      setIdentity({ root: registry.active, configured: registry.configured === true });
       if (recents !== null) setRecent(recents);
       const complete = registry.registry_complete === true;
       verifiedRead.current = complete ? request : null;
@@ -113,34 +122,46 @@ export function useWorkspace(): WorkspaceStore & {
       setRoots(registry.roots);
       return registry.roots;
     } catch (error) {
-      if (request !== latestRead.current) return undefined;
-      // Keep the last projection visible. Failed refreshes never grant
-      // permission to rewrite it or pretend that it is current.
+      if (request !== latestRead.current) return null;
+      // Leave the last list/history visible, not the current scope.
       setProjectRead({ status: "unavailable", request });
       setError(toCommandError(error));
       return null;
     }
-  }, []);
+  }, [beginProjection]);
 
   const reload = useCallback(async (): Promise<void> => {
-    await applyRegistry();
+    // The change schedules its own read after the write, never mid-write.
+    if (!mutating.current) await applyRegistry();
   }, [applyRegistry]);
 
-  const persist = useCallback(async (path: string): Promise<string | null> => {
+  const mutateWorkspace = useCallback(async <T>(change: () => Promise<T>) => {
+    if (mutating.current) return null;
+    mutating.current = true;
+    const request = beginProjection();
     setSaving(true);
-    setError(null);
     try {
-      // The legacy setter also validates and registers the active root.
-      const canonical = await setWorkspaceRoot(path);
-      // A superseded read is not a failed setter.
-      return (await applyRegistry()) === null ? null : canonical;
+      const value = await change();
+      if (request !== latestRead.current) return null;
+      const registry = await applyRegistry();
+      return registry === null ? null : { value, registry };
     } catch (error) {
-      setError(toCommandError(error));
+      if (request === latestRead.current) {
+        // A denied write may have made partial progress. Keep identity
+        // unknown until an authoritative read, without retrying the write.
+        setProjectRead({ status: "unavailable", request });
+        setError(toCommandError(error));
+      }
       return null;
     } finally {
+      mutating.current = false;
       setSaving(false);
     }
-  }, [applyRegistry]);
+  }, [applyRegistry, beginProjection]);
+
+  const persist = useCallback(async (path: string): Promise<string | null> =>
+    (await mutateWorkspace(() => setWorkspaceRoot(path)))?.value ?? null,
+  [mutateWorkspace]);
 
   const pickFolder = useCallback(async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });
@@ -153,39 +174,13 @@ export function useWorkspace(): WorkspaceStore & {
     [persist]
   );
 
-  const addRoot = useCallback(
-    async (path: string): Promise<string[] | null> => {
-      setSaving(true);
-      setError(null);
-      try {
-        await rootsAdd(path);
-        return (await applyRegistry()) ?? null;
-      } catch (e) {
-        setError(toCommandError(e));
-        return null;
-      } finally {
-        setSaving(false);
-      }
-    },
-    [applyRegistry]
-  );
+  const addRoot = useCallback(async (path: string): Promise<string[] | null> =>
+    (await mutateWorkspace(() => rootsAdd(path)))?.registry ?? null,
+  [mutateWorkspace]);
 
-  const removeRoot = useCallback(
-    async (path: string): Promise<string[] | null> => {
-      setSaving(true);
-      setError(null);
-      try {
-        await rootsRemove(path);
-        return (await applyRegistry()) ?? null;
-      } catch (e) {
-        setError(toCommandError(e));
-        return null;
-      } finally {
-        setSaving(false);
-      }
-    },
-    [applyRegistry]
-  );
+  const removeRoot = useCallback(async (path: string): Promise<string[] | null> =>
+    (await mutateWorkspace(() => rootsRemove(path)))?.registry ?? null,
+  [mutateWorkspace]);
 
   const addRootFolder = useCallback(async (stillVerified?: () => boolean): Promise<string[] | null> => {
     if (stillVerified && !stillVerified()) return null;
@@ -205,7 +200,7 @@ export function useWorkspace(): WorkspaceStore & {
   // Bind sidebar mutations to exactly the complete read that exposed them.
   // The check is synchronous, including after a deferred native picker.
   const projectActions = useMemo(() => {
-    const stillVerified = () => projectRead.status === "complete" &&
+    const stillVerified = () => !mutating.current && projectRead.status === "complete" &&
       verifiedRead.current === projectRead.request;
     return {
       addFolder: () => addRootFolder(stillVerified),

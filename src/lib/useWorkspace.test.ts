@@ -115,10 +115,10 @@ it("ignores a complete reply superseded by a rejected refresh and expires old pr
     currentRead = result.current.reload();
     expect(await oldActions.select("/from-history")).toBeNull();
   });
-  expect(result.current).toMatchObject({ projectRegistryStatus: "loading", root: "/workspace" });
+  expect(result.current).toMatchObject({ projectRegistryStatus: "loading", root: null, configured: false });
   await act(async () => { newest.reject({ kind: "io", message: "Registry unavailable" }); await currentRead; });
   await act(async () => { stale.resolve({ ...complete, active: "/stale", roots: ["/stale"] }); await previousRead; });
-  expect(result.current).toMatchObject({ projectRegistryStatus: "unavailable", root: "/workspace",
+  expect(result.current).toMatchObject({ projectRegistryStatus: "unavailable", root: null, configured: false,
     projectRoots: ["/workspace"], error: { kind: "io" } });
   expect(await result.current.projectActions.remove("/workspace")).toBeNull();
   await act(async () => result.current.reload());
@@ -146,4 +146,32 @@ it("does not apply a folder selected against a prior complete snapshot", async (
   chosen.resolve("/new-project");
   expect(await adding).toBeNull();
   expect(addRoot).not.toHaveBeenCalled();
+});
+
+it("leaves scope unknown if a setter may have failed after partially changing it", async () => {
+  const changed = deferred<string>();
+  const beta = { ...complete, active: "/beta", registry_complete: false, roots: ["/workspace", "/beta"] };
+  recents.mockResolvedValue([]);
+  registry.mockResolvedValueOnce(complete).mockResolvedValueOnce(beta);
+  changeRoot.mockReturnValueOnce(changed.promise);
+  const { result } = renderHook(useWorkspace);
+  await waitFor(() => expect(result.current.projectRegistryStatus).toBe("complete"));
+  const oldActions = result.current.projectActions;
+  let selected!: Promise<string | null>;
+  await act(async () => { selected = oldActions.select("/beta"); });
+  expect(result.current).toMatchObject({ root: null, configured: false, projectRoots: ["/workspace"],
+    saving: true, projectRegistryStatus: "loading" });
+  await act(async () => result.current.reload()); // Do not expose a read mid-write.
+  expect(registry).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    changed.reject({ kind: "db", message: "The root could not be saved" });
+    expect(await selected).toBeNull();
+  });
+  expect(result.current).toMatchObject({ root: null, configured: false, projectRoots: ["/workspace"],
+    saving: false, projectRegistryStatus: "unavailable" });
+  expect(await oldActions.remove("/workspace")).toBeNull();
+  await act(async () => result.current.reload());
+  expect(result.current).toMatchObject({ root: "/beta", configured: true, projectRegistryStatus: "partial" });
+  expect(await result.current.projectActions.remove("/workspace")).toBeNull();
+  expect(removeRoot).not.toHaveBeenCalled();
 });
