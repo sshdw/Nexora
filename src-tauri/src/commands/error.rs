@@ -163,6 +163,7 @@ impl From<ConversationError> for CommandError {
             ConversationError::InvalidWorkspace(message) => {
                 Self::new(ErrorKind::InvalidInput, message)
             }
+            ConversationError::InputBudget(err) => Self::new(ErrorKind::InvalidInput, err.to_string()),
             ConversationError::Request(inner) => Self::from(inner),
             ConversationError::Database(inner) => Self::from(inner),
         }

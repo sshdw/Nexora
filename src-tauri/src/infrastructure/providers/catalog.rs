@@ -190,6 +190,18 @@ pub(crate) mod gemini {
         },
     ];
 
+    /// Publisher-documented independent input/output hard bounds on an
+    /// exact native developer API route, not on aliases or same-slug hosts.
+    pub(crate) fn verified_separate_limits(
+        connection: &str,
+        model: &str,
+    ) -> Option<&'static BaselineModelSpec> {
+        if connection != PROVIDER_NAME {
+            return None;
+        }
+        EXPLICIT_MODEL_SPECS.iter().find(|spec| spec.model == model)
+    }
+
     /// Baseline capability specifications for native Gemini models.
     pub(crate) const GEMINI_SPECS: &[BaselineModelSpec] = &[
         BaselineModelSpec {

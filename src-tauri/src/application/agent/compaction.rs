@@ -117,12 +117,72 @@ pub(crate) const SUMMARY_TEMPLATE: &str = "You are compacting an autonomous codi
 // Trigger math
 // ---------------------------------------------------------------------------
 
-/// Usable prompt window after reserving output headroom. A `0` context limit
-/// (unknown model window) yields `0`, which disables compaction.
+/// Compatibility helper for old fixtures and callers that already know a
+/// combined window. New admission paths consume `InputCapacity`.
 #[must_use]
 pub(crate) fn usable_context_tokens(context_limit: u64) -> u64 {
     context_limit.saturating_sub(COMPACTION_RESERVED_TOKENS)
 }
+
+/// Whether the input capacity is assessed. A known zero cannot be used as
+/// an unbounded sentinel, even if the route's raw window was positive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputCapacity {
+    Unknown,
+    Assessed(u64),
+}
+
+impl InputCapacity {
+    #[must_use]
+    pub(crate) fn for_route(provider: &str, model: &str, window: Option<u64>) -> Self {
+        use crate::infrastructure::providers::catalog::gemini::verified_separate_limits;
+        window.map_or(Self::Unknown, |limit| {
+            Self::Assessed(if verified_separate_limits(provider, model).is_some() {
+                limit
+            } else {
+                usable_context_tokens(limit)
+            })
+        })
+    }
+
+    #[must_use]
+    pub(crate) fn tokens(self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Assessed(tokens) => Some(tokens),
+        }
+    }
+
+    pub(crate) fn check(self, estimated: u64) -> Result<(), InputBudgetError> {
+        match self {
+            Self::Assessed(available) if available == 0 || estimated > available => {
+                Err(InputBudgetError {
+                    available,
+                    estimated,
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Classified, secret-free local preflight error; token sizes are estimates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InputBudgetError {
+    pub available: u64,
+    pub estimated: u64,
+}
+
+impl std::fmt::Display for InputBudgetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.available == 0 {
+            return f.write_str("This model has no usable input capacity. Choose a model with a larger context window or correct the context limit.");
+        }
+        write!(f, "Estimated input needs {} tokens, but this model has {} available. Shorten the input or choose a model with a larger context window.", self.estimated, self.available)
+    }
+}
+
+impl std::error::Error for InputBudgetError {}
 
 /// Proactive trigger: true once the provider-reported input tokens exceed
 /// `threshold` of the usable window.
@@ -130,17 +190,22 @@ pub(crate) fn usable_context_tokens(context_limit: u64) -> u64 {
 /// `None` usage (the provider reported none) never triggers, `threshold <=
 /// 0.0 || threshold >= 1.0` disables auto-compaction, and a `0` usable
 /// window disables it as well.
+#[cfg(test)]
+#[must_use]
+fn should_compact(usage: Option<TokenUsage>, context_limit: u64, threshold: f64) -> bool {
+    should_compact_for_input_budget(usage, usable_context_tokens(context_limit), threshold)
+}
+
 #[must_use]
 #[allow(clippy::cast_precision_loss)] // windows far below 2^53 stay exact; above, the comparison only gets earlier
-pub(crate) fn should_compact(
+pub(crate) fn should_compact_for_input_budget(
     usage: Option<TokenUsage>,
-    context_limit: u64,
+    usable: u64,
     threshold: f64,
 ) -> bool {
     if threshold <= 0.0 || threshold >= 1.0 {
         return false;
     }
-    let usable = usable_context_tokens(context_limit);
     if usable == 0 {
         return false;
     }
@@ -317,6 +382,33 @@ pub(crate) fn plan_compaction(messages: &[AiMessage], budget: u64) -> Compaction
 /// Only tool results are ever cleared — assistant narration and the user
 /// request are untouched — and call identity is preserved under the marker.
 pub(crate) fn prune_tool_outputs(messages: &mut [AiMessage], protected: &Range<usize>) -> u64 {
+    let (marked, freed) = prunable_tool_outputs(messages, protected);
+    for index in marked {
+        if let Some(result) = messages[index].tool_result.as_mut() {
+            result.content = PRUNED_TOOL_OUTPUT_MARKER.to_string();
+        }
+    }
+    freed
+}
+
+/// Build only the folded head with the legacy prune policy applied. Do not
+/// touch the live history while the summary's final input is being assessed.
+pub(crate) fn pruned_summary_head(messages: &[AiMessage], plan: &CompactionPlan) -> Vec<AiMessage> {
+    let (marked, _) = prunable_tool_outputs(messages, &plan.retain);
+    let mut head = messages[plan.summarize.clone()].to_vec();
+    for index in marked {
+        if let Some(result) = index
+            .checked_sub(plan.summarize.start)
+            .and_then(|relative| head.get_mut(relative))
+            .and_then(|message| message.tool_result.as_mut())
+        {
+            result.content = PRUNED_TOOL_OUTPUT_MARKER.to_string();
+        }
+    }
+    head
+}
+
+fn prunable_tool_outputs(messages: &[AiMessage], protected: &Range<usize>) -> (Vec<usize>, u64) {
     let start = fold_start(messages);
     let groups = exchange_groups(messages, start);
     let newest_two_start = groups
@@ -350,14 +442,10 @@ pub(crate) fn prune_tool_outputs(messages: &mut [AiMessage], protected: &Range<u
         .iter()
         .fold(0_u64, |sum, (_, estimate)| sum.saturating_add(*estimate));
     if freed <= PRUNE_MINIMUM_TOKENS {
-        return 0;
+        (Vec::new(), 0)
+    } else {
+        (marked.into_iter().map(|(index, _)| index).collect(), freed)
     }
-    for (index, _) in marked {
-        if let Some(result) = messages[index].tool_result.as_mut() {
-            result.content = PRUNED_TOOL_OUTPUT_MARKER.to_string();
-        }
-    }
-    freed
 }
 
 // ---------------------------------------------------------------------------
@@ -834,20 +922,38 @@ impl ContextGovernor {
     /// Decide at the step boundary *before* the next request — the only
     /// place proactive compaction may run. Histories too short to fold and
     /// unknown model windows always proceed.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn decide(&self, messages: &[AiMessage], context_limit: u64) -> ContextAction {
-        if self.exhausted {
+        self.decide_for_input_budget(
+            messages,
+            if context_limit == 0 {
+                InputCapacity::Unknown
+            } else {
+                InputCapacity::Assessed(usable_context_tokens(context_limit))
+            },
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn decide_for_input_budget(
+        &self,
+        messages: &[AiMessage],
+        input: InputCapacity,
+    ) -> ContextAction {
+        if self.exhausted || input == InputCapacity::Assessed(0) {
             return ContextAction::Exhausted;
         }
+        let InputCapacity::Assessed(usable) = input else {
+            return ContextAction::Proceed;
+        };
         if messages.len() <= 2 {
             return ContextAction::Proceed;
         }
-        let usable = usable_context_tokens(context_limit);
-        if usable == 0 {
-            return ContextAction::Proceed;
-        }
         match self.last_usage {
-            Some(usage) if should_compact(Some(usage), context_limit, COMPACTION_THRESHOLD) => {
+            Some(usage)
+                if should_compact_for_input_budget(Some(usage), usable, COMPACTION_THRESHOLD) =>
+            {
                 ContextAction::Compact(CompactionReason::Threshold {
                     ratio_milli: usage_ratio_milli(usage.input_tokens, usable),
                 })

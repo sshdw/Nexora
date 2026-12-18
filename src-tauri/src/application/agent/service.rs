@@ -47,6 +47,7 @@ use super::governance::{audit, AuditEvent, AuditLog};
 use super::lifecycle::{observe_transition, RunState};
 use super::permissions::RunPreset;
 use super::persistence::{mode_to_column, terminal_outcome, RunRecorder};
+use super::prompts;
 use super::question::QuestionRunContext;
 use super::runner::AgentRunner;
 #[cfg(test)]
@@ -432,6 +433,8 @@ pub(crate) enum AgentRunError {
         /// Current persisted run status.
         status: String,
     },
+    /// This route cannot accept the mandatory input.
+    InputBudget(compaction::InputBudgetError),
     /// Provider/credential resolution failed (FR-014 classifications).
     Request(RequestError),
     /// Shared attachment admission failed before any run was spawned.
@@ -1006,6 +1009,23 @@ fn start_run_claimed(
     access: super::access::AccessContext,
     options: RunLaunchOptions,
 ) -> Result<i64, AgentRunError> {
+    // Refuse a known exhausted or too-small route before accepting an Agent
+    // message, registering a run, or scheduling any provider invocation.
+    let model_window = crate::application::capabilities::resolve_model_capabilities_for_workspace(
+        db,
+        &workspace_root,
+        &request.provider,
+        &request.model,
+    )
+    .context_window
+    .map(u64::from);
+    compaction::InputCapacity::for_route(&request.provider, &request.model, model_window)
+        .check(prompts::minimum_prompt_tokens(
+            &request.user_request,
+            options.is_plan,
+        ))
+        .map_err(AgentRunError::InputBudget)?;
+
     // Load the persisted history BEFORE persisting the current user
     // message (agent memory slice): after the persist the current turn is
     // already in the table, so loading first is what makes it appear exactly
@@ -1168,6 +1188,7 @@ fn start_run_claimed(
         gate,
         preset,
         request.clone(),
+        model_window,
         history,
         action_summary,
         checkpoint_store,
@@ -1201,6 +1222,7 @@ fn spawn_run(
     gate: ApprovalGate,
     preset: RunPreset,
     request: AgentRunRequest,
+    model_window: Option<u64>,
     history: Vec<AiMessage>,
     action_summary: ActionSummary,
     checkpoint_store: Option<CheckpointStore>,
@@ -1262,17 +1284,6 @@ fn spawn_run(
                 // and reports. Nothing here ever fails the run.
                 let audit_log = Arc::new(super::governance::AuditLog::new());
                 note_routing_fallback(&db, &workspace_root, &audit_log);
-                // Task T4 / M16 wiring: resolve authoritative model window from
-                // `(connection_id, model_id)` capabilities (`ManualOverride >
-                // ApiMetadata > BuiltInCatalog > Unknown(0)`). Unknown stays `0`
-                // so proactive threshold compaction stays dormant.
-                let context_limit = crate::application::capabilities::resolve_model_capabilities(
-                    &db,
-                    run_request.provider.as_str(),
-                    run_request.model.as_str(),
-                )
-                .context_window
-                .map_or(0, u64::from);
                 let active_plan_text = RunPlanRepository::new(&db)
                     .list_for_conversation(run_request.conversation_id)
                     .ok()
@@ -1347,7 +1358,7 @@ fn spawn_run(
                     .with_attachments(current_attachments)
                     .with_prompt_context(prompt_context)
                     .with_action_summary(action_summary)
-                    .with_context_limit(context_limit)
+                    .with_context_window(model_window)
                     .with_run_flags(resolved_flags.run_flags())
                     .with_audit_log(Arc::clone(&audit_log))
                     .with_event_sender(tx_for_recorder.clone())
@@ -1800,14 +1811,12 @@ pub(crate) fn compact_conversation_context(
     connection_id: Option<&str>,
     model_id: Option<&str>,
 ) -> Result<CompactionOutcomeView, AgentRunError> {
-    if !ConversationRepository::new(db)
-        .exists(conversation_id)
+    let conversation = ConversationRepository::new(db)
+        .read(conversation_id)
         .map_err(AgentRunError::Database)?
-    {
-        return Err(AgentRunError::ConversationNotFound {
+        .ok_or(AgentRunError::ConversationNotFound {
             id: conversation_id,
-        });
-    }
+        })?;
 
     if let Some(active_run_id) =
         registry.and_then(|reg| reg.active_run_for_conversation(conversation_id))
@@ -1963,7 +1972,16 @@ pub(crate) fn compact_conversation_context(
         active_plan_text.as_deref(),
         &touched_files,
     );
-    let llm_raw = executor_target.and_then(|(executor, provider, model, credential)| {
+    let llm_raw = if let Some((executor, provider, model, credential)) = executor_target {
+        let window = crate::application::capabilities::resolve_model_capabilities_for_conversation(
+            db,
+            conversation.workspace_root.as_deref(),
+            provider,
+            model,
+        )
+        .context_window
+        .map(u64::from);
+        let capacity = compaction::InputCapacity::for_route(provider, model, window);
         let prompt = compaction::summary_prompt_for_slice(&fold_ai);
         let req = AiRequest {
             provider: provider.to_string(),
@@ -1979,13 +1997,18 @@ pub(crate) fn compact_conversation_context(
             model_config: None,
             request_timeout: Some(std::time::Duration::from_secs(30)),
         };
+        capacity
+            .check(super::assembly::messages_size_tokens(&req.messages))
+            .map_err(AgentRunError::InputBudget)?;
         let token = CancellationToken::new();
         executor
             .execute(&req, credential, &token)
             .ok()
             .map(|r| r.content)
             .filter(|s| !s.trim().is_empty())
-    });
+    } else {
+        None
+    };
     let summary =
         compaction::merge_summary_with_preserved_sections(llm_raw.as_deref(), &structured);
 
@@ -4280,6 +4303,147 @@ mod tests {
     }
 
     #[test]
+    fn d03_r4_known_capacity_governs_admission_before_any_provider_call() {
+        use crate::application::capabilities::{set_manual_override, ModelCapabilityOverride};
+        use crate::application::context_stats::conversation_context_stats_for_selection;
+
+        for (name, provider, model, window, expected_budget, allowed) in [
+            ("below", "ollama", "combined", Some(19_999), Some(0), false),
+            ("equal", "ollama", "combined", Some(20_000), Some(0), false),
+            (
+                "just-above",
+                "ollama",
+                "combined",
+                Some(20_001),
+                Some(1),
+                false,
+            ),
+            (
+                "room",
+                "ollama",
+                "combined",
+                Some(32_768),
+                Some(12_768),
+                true,
+            ),
+            (
+                "native",
+                "gemini",
+                "gemini-3.8-flash",
+                Some(8_192),
+                Some(8_192),
+                true,
+            ),
+            ("zero", "ollama", "combined", Some(0), Some(0), false),
+            ("unknown", "lmstudio", "gemini-3.8-flash", None, None, true),
+        ] {
+            let (db, workspace, rx, host) = setup(name);
+            if let Some(window) = window {
+                set_manual_override(
+                    &db,
+                    provider,
+                    model,
+                    Some(ModelCapabilityOverride {
+                        context_window: Some(window),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap();
+            }
+            let conversation_id = ConversationService::new(&db)
+                .create("capacity fixture")
+                .unwrap();
+            let stats = conversation_context_stats_for_selection(
+                &db,
+                conversation_id,
+                Some(provider),
+                Some(model),
+            )
+            .unwrap();
+            assert_eq!(stats.usable_input_tokens, expected_budget, "{name}");
+            let registry = Arc::new(AgentRunRegistry::default());
+            let executor = Arc::new(CapturingScriptedExecutor::new(vec![Ok(text_response(
+                "done",
+            ))]));
+            let mut input = request(conversation_id, "Please summarize this fixture.");
+            input.provider = provider.to_string();
+            input.model = model.to_string();
+            let result = start_run(
+                &db,
+                registry.clone(),
+                host,
+                executor.clone(),
+                workspace.clone(),
+                input,
+                AutonomyMode::FullAutonomous,
+                RunPreset::Coding,
+            );
+            if result.is_ok() {
+                collect_frames(&rx);
+            }
+            let captured = executor.captured.lock().unwrap();
+            assert_eq!(result.is_ok(), allowed, "{name}: {result:?}");
+            assert_eq!(captured.len(), usize::from(allowed), "{name}");
+            if allowed {
+                if let Some(budget) = expected_budget {
+                    assert!(
+                        super::super::assembly::messages_size_tokens(&captured[0].messages)
+                            <= budget
+                    );
+                }
+            } else {
+                assert!(list_runs_for_conversation(&db, conversation_id)
+                    .unwrap()
+                    .is_empty());
+                assert!(MessageRepository::new(&db)
+                    .list_by_conversation(conversation_id)
+                    .unwrap()
+                    .is_empty());
+            }
+            drop(captured);
+            std::fs::remove_dir_all(workspace).unwrap();
+        }
+    }
+
+    #[test]
+    fn d03_r4_manual_compaction_does_not_launch_model_with_no_input_room() {
+        use crate::application::capabilities::{set_manual_override, ModelCapabilityOverride};
+        let (db, workspace, _rx, _host) = setup("zero-compactor");
+        let service = ConversationService::new(&db);
+        let conversation_id = service.create("compaction capacity fixture").unwrap();
+        service
+            .persist_user_message(conversation_id, "Keep the original.")
+            .unwrap();
+        set_manual_override(
+            &db,
+            "ollama",
+            "fixture",
+            Some(ModelCapabilityOverride {
+                context_window: Some(20_000),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let executor = CapturingScriptedExecutor::new(vec![Ok(text_response("unexpected"))]);
+        let result = compact_conversation_context(
+            &db,
+            None,
+            None,
+            Some((&executor, "ollama", "fixture", "fixture-only")),
+            conversation_id,
+            Some("ollama"),
+            Some("fixture"),
+        );
+        assert!(matches!(result, Err(AgentRunError::InputBudget(_))));
+        assert!(executor.captured.lock().unwrap().is_empty());
+        assert!(AgentRunRepository::new(&db)
+            .latest_compaction(conversation_id)
+            .unwrap()
+            .is_none());
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
     fn prompt_context_is_current_turn_data_and_sets_the_document_ceiling() {
         let (db, workspace, rx, host) = setup("prompt-context-doc");
         let conversations = ConversationService::new(&db);
@@ -5581,6 +5745,105 @@ mod tests {
         plans
             .decide(plan_run_id, "accepted", None, Some(run_id))
             .unwrap();
+    }
+
+    #[test]
+    fn d03_r5_out_of_run_summary_uses_bound_project_and_refuses_without_writes() {
+        use crate::application::settings::{save_scoped_setting, SettingScope, SettingsService};
+        let (db, workspace, _rx, host) = setup("compactor-project-cap");
+        let bound = workspace.join("bound");
+        let other = workspace.join("unrelated");
+        for path in [&bound, &other] {
+            std::fs::create_dir_all(path).unwrap();
+            crate::application::project_dir::init_nexora_dir(path).unwrap();
+        }
+        SettingsService::new(&db)
+            .write(
+                nexora_core::config::WORKSPACE_ROOT_KEY,
+                Some(&other.to_string_lossy()),
+            )
+            .unwrap();
+        for (path, window) in [(&bound, 20_001), (&other, 250_000)] {
+            let value =
+                serde_json::json!({"ollama::fixture": {"context_window": window}}).to_string();
+            save_scoped_setting(
+                &db,
+                Some(path),
+                SettingScope::Project,
+                nexora_core::config::MODEL_CAPABILITY_OVERRIDES_KEY,
+                Some(&value),
+                None,
+            )
+            .unwrap();
+        }
+        let service = ConversationService::new(&db);
+        let conversation_id = service
+            .create_with_workspace("Bound compaction", Some(&bound.to_string_lossy()))
+            .unwrap();
+        let original = service
+            .persist_user_message(conversation_id, &"long persisted text ".repeat(500))
+            .unwrap();
+        let executor =
+            CapturingScriptedExecutor::new(vec![Ok(text_response("bounded fixture summary"))]);
+        let result = compact_conversation_context(
+            &db,
+            None,
+            Some(host.as_ref()),
+            Some((&executor, "ollama", "fixture", "fixture-only")),
+            conversation_id,
+            Some("ollama"),
+            Some("fixture"),
+        );
+        assert!(
+            matches!(result, Err(AgentRunError::InputBudget(err)) if err.available == 1 && err.estimated > 1)
+        );
+        assert!(executor.captured.lock().unwrap().is_empty());
+        assert_eq!(
+            service
+                .history(conversation_id)
+                .unwrap()
+                .iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            [original]
+        );
+        let runs = AgentRunRepository::new(&db);
+        assert!(runs.latest_compaction(conversation_id).unwrap().is_none());
+        assert!(runs
+            .list_conversation_run_events(conversation_id, 0, 200)
+            .unwrap()
+            .events
+            .is_empty());
+        // The opposite limits make the successful dispatch equally sensitive
+        // to accidentally using unrelated Settings instead of this chat.
+        for (path, window) in [(&bound, 40_000), (&other, 20_001)] {
+            let value =
+                serde_json::json!({"ollama::fixture": {"context_window": window}}).to_string();
+            save_scoped_setting(
+                &db,
+                Some(path),
+                SettingScope::Project,
+                nexora_core::config::MODEL_CAPABILITY_OVERRIDES_KEY,
+                Some(&value),
+                None,
+            )
+            .unwrap();
+        }
+        let accepted = compact_conversation_context(
+            &db,
+            None,
+            Some(host.as_ref()),
+            Some((&executor, "ollama", "fixture", "fixture-only")),
+            conversation_id,
+            Some("ollama"),
+            Some("fixture"),
+        )
+        .unwrap();
+        assert_eq!(accepted.status, "compacted");
+        assert!(accepted.summary.contains("bounded fixture summary"));
+        assert_eq!(executor.captured.lock().unwrap().len(), 1);
+        assert!(runs.latest_compaction(conversation_id).unwrap().is_some());
+        std::fs::remove_dir_all(workspace).unwrap();
     }
 
     #[test]

@@ -29,14 +29,39 @@ use super::settings::{
     SettingScope, SettingsService,
 };
 
-/// Origin of the highest-precedence capability layer applied for `(connection_id, model_id)`.
+/// Origin of an effective field or (for legacy consumers) the highest-priority row layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CapabilityProvenance {
     ManualOverride,
     ApiMetadata,
     BuiltInCatalog,
+    FallbackHint,
     Unknown,
+}
+
+/// Effective source for each field, independent of the legacy row label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CapabilityFieldSources {
+    pub context_window: CapabilityProvenance,
+    pub max_output_tokens: CapabilityProvenance,
+    pub supported_efforts: CapabilityProvenance,
+    pub supports_thinking: CapabilityProvenance,
+    pub supports_attachments: CapabilityProvenance,
+    pub supports_tools: CapabilityProvenance,
+}
+
+impl CapabilityFieldSources {
+    fn uniform(source: CapabilityProvenance) -> Self {
+        Self {
+            context_window: source,
+            max_output_tokens: source,
+            supported_efforts: source,
+            supports_thinking: source,
+            supports_attachments: source,
+            supports_tools: source,
+        }
+    }
 }
 
 /// Resolved capability matrix for a single `(connection_id, model_id)` pair.
@@ -52,6 +77,7 @@ pub(crate) struct ConnectionModelCapabilities {
     pub supports_attachments: bool,
     pub supports_tools: bool,
     pub provenance: CapabilityProvenance,
+    pub field_sources: CapabilityFieldSources,
     pub has_manual_override: bool,
 }
 
@@ -120,6 +146,23 @@ fn normalize_efforts(efforts: &[String]) -> Vec<String> {
             if !out.contains(&s) {
                 out.push(s);
             }
+        }
+    }
+    out
+}
+
+// Runtime claims are evidence, not saved user input: do not trim, alias or
+// case-fold advertised IDs into a different wire token. Legacy manual settings
+// continue to use their existing normalization. Anthropic's legacy xhigh codec
+// writes "max"; it cannot implement an advertised literal "xhigh".
+fn encodable_api_efforts(connection_id: &str, efforts: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in efforts {
+        if ReasoningEffort::parse(raw).is_some_and(|effort| effort.as_str() == raw)
+            && !(matches!(connection_id, "anthropic" | "gemini") && raw == "xhigh")
+            && !out.contains(raw)
+        {
+            out.push(raw.clone());
         }
     }
     out
@@ -310,6 +353,7 @@ fn from_baseline_spec(
         supports_thinking: spec.supports_thinking,
         supports_attachments: spec.supports_attachments,
         supports_tools: spec.supports_tools,
+        field_sources: CapabilityFieldSources::uniform(CapabilityProvenance::BuiltInCatalog),
         provenance: CapabilityProvenance::BuiltInCatalog,
         has_manual_override: false,
     }
@@ -400,6 +444,15 @@ fn built_in_catalog_entry(
         supports_thinking,
         supports_attachments,
         supports_tools,
+        field_sources: CapabilityFieldSources {
+            context_window: if context_window.is_some() {
+                CapabilityProvenance::FallbackHint
+            } else {
+                CapabilityProvenance::Unknown
+            },
+            max_output_tokens: CapabilityProvenance::Unknown,
+            ..CapabilityFieldSources::uniform(CapabilityProvenance::FallbackHint)
+        },
         provenance: CapabilityProvenance::BuiltInCatalog,
         has_manual_override: false,
     })
@@ -430,6 +483,7 @@ fn family_rules_entry(connection_id: &str, model_id: &str) -> Option<ConnectionM
         supports_thinking: spec.supports_thinking,
         supports_attachments: spec.supports_attachments,
         supports_tools: spec.supports_tools,
+        field_sources: CapabilityFieldSources::uniform(CapabilityProvenance::FallbackHint),
         provenance: CapabilityProvenance::BuiltInCatalog,
         has_manual_override: false,
     })
@@ -550,9 +604,28 @@ fn unknown_capabilities(connection_id: &str, model_id: &str) -> ConnectionModelC
         supports_thinking: false,
         supports_attachments: false,
         supports_tools: false,
+        field_sources: CapabilityFieldSources::uniform(CapabilityProvenance::Unknown),
         provenance: CapabilityProvenance::Unknown,
         has_manual_override: false,
     }
+}
+
+/// A user preference may narrow an authoritative ceiling, never raise it.
+/// Only exact curated hard limits count; family hints do not.
+fn constrain_manual_limit(
+    limit: &mut Option<u32>,
+    source: &mut CapabilityProvenance,
+    requested: u32,
+    exact_published_bound: bool,
+) {
+    if (*source == CapabilityProvenance::ApiMetadata
+        || (exact_published_bound && *source == CapabilityProvenance::BuiltInCatalog))
+        && limit.is_some_and(|advertised| requested >= advertised)
+    {
+        return;
+    }
+    *limit = Some(requested);
+    *source = CapabilityProvenance::ManualOverride;
 }
 
 fn resolve_capabilities_with_overrides(
@@ -560,6 +633,10 @@ fn resolve_capabilities_with_overrides(
     model_id: &str,
     overrides: &BTreeMap<String, ModelCapabilityOverride>,
 ) -> ConnectionModelCapabilities {
+    let exact_limits = crate::infrastructure::providers::catalog::gemini::verified_separate_limits(
+        connection_id,
+        model_id,
+    );
     // 1. Built-in verified catalog, then prefix FamilyRules (cloud/compat only),
     //    then honest Unknown. Dedicated local runtimes must never inherit cloud
     //    family-rule defaults because served `num_ctx` and tool support depend
@@ -587,51 +664,80 @@ fn resolve_capabilities_with_overrides(
             .cloned()
     };
     if let Some(meta) = api_meta {
-        if let Some(cw) = meta.context_window {
+        // Exact published limits are safe cold-start ceilings; a currently
+        // served account may report a smaller ceiling, including zero.
+        if let Some(cw) = meta
+            .context_window
+            .filter(|cw| exact_limits.is_none_or(|spec| *cw <= spec.context_window))
+        {
             resolved.context_window = Some(cw);
+            resolved.field_sources.context_window = CapabilityProvenance::ApiMetadata;
         }
-        if let Some(mot) = meta.max_output_tokens {
+        if let Some(mot) = meta
+            .max_output_tokens
+            .filter(|mot| exact_limits.is_none_or(|spec| *mot <= spec.max_output_tokens))
+        {
             resolved.max_output_tokens = Some(mot);
+            resolved.field_sources.max_output_tokens = CapabilityProvenance::ApiMetadata;
         }
         if let Some(efforts) = &meta.supported_efforts {
-            resolved.supported_efforts = normalize_efforts(efforts);
+            resolved.supported_efforts = encodable_api_efforts(connection_id, efforts);
+            resolved.field_sources.supported_efforts = CapabilityProvenance::ApiMetadata;
         } else if meta.supports_thinking == Some(false) {
             resolved.supported_efforts.clear();
+            resolved.field_sources.supported_efforts = CapabilityProvenance::ApiMetadata;
         }
         if let Some(thinking) = meta.supports_thinking {
             resolved.supports_thinking = thinking;
+            resolved.field_sources.supports_thinking = CapabilityProvenance::ApiMetadata;
         }
         if let Some(attachments) = meta.supports_attachments {
             resolved.supports_attachments = attachments;
+            resolved.field_sources.supports_attachments = CapabilityProvenance::ApiMetadata;
         }
         if let Some(tools) = meta.supports_tools {
             resolved.supports_tools = tools;
+            resolved.field_sources.supports_tools = CapabilityProvenance::ApiMetadata;
         }
         if meta.has_any_field() {
             resolved.provenance = CapabilityProvenance::ApiMetadata;
         }
     }
 
-    // 3. User Manual Override (`app_settings` / `.nexora/config.json`) strictly wins above all.
+    // 3. User preferences win subject to the exact route's API ceilings.
     if let Some(ov) = overrides.get(&override_map_key(connection_id, model_id)) {
         if !ov.is_empty() {
             if let Some(cw) = ov.context_window {
-                resolved.context_window = Some(cw);
+                constrain_manual_limit(
+                    &mut resolved.context_window,
+                    &mut resolved.field_sources.context_window,
+                    cw,
+                    exact_limits.is_some(),
+                );
             }
             if let Some(mot) = ov.max_output_tokens {
-                resolved.max_output_tokens = Some(mot);
+                constrain_manual_limit(
+                    &mut resolved.max_output_tokens,
+                    &mut resolved.field_sources.max_output_tokens,
+                    mot,
+                    exact_limits.is_some(),
+                );
             }
             if let Some(efforts) = &ov.supported_efforts {
                 resolved.supported_efforts = normalize_efforts(efforts);
+                resolved.field_sources.supported_efforts = CapabilityProvenance::ManualOverride;
             }
             if let Some(thinking) = ov.supports_thinking {
                 resolved.supports_thinking = thinking;
+                resolved.field_sources.supports_thinking = CapabilityProvenance::ManualOverride;
             }
             if let Some(attachments) = ov.supports_attachments {
                 resolved.supports_attachments = attachments;
+                resolved.field_sources.supports_attachments = CapabilityProvenance::ManualOverride;
             }
             if let Some(tools) = ov.supports_tools {
                 resolved.supports_tools = tools;
+                resolved.field_sources.supports_tools = CapabilityProvenance::ManualOverride;
             }
             resolved.provenance = CapabilityProvenance::ManualOverride;
             resolved.has_manual_override = true;
@@ -662,6 +768,45 @@ pub(crate) fn resolve_model_capabilities_opt_db(
 ) -> ConnectionModelCapabilities {
     let overrides = db.map_or_else(BTreeMap::new, read_effective_overrides);
     resolve_capabilities_with_overrides(connection_id, model_id, &overrides)
+}
+
+/// Resolve a model for the workspace that owns the current request, not
+/// whatever global workspace might have been selected concurrently.
+pub(crate) fn resolve_model_capabilities_for_workspace(
+    db: &Database,
+    workspace_root: &std::path::Path,
+    connection_id: &str,
+    model_id: &str,
+) -> ConnectionModelCapabilities {
+    let overrides = resolve_effective_setting(
+        db,
+        Some(workspace_root),
+        MODEL_CAPABILITY_OVERRIDES_KEY,
+        None,
+    )
+    .and_then(|raw| serde_json::from_str::<BTreeMap<String, ModelCapabilityOverride>>(&raw).ok())
+    .unwrap_or_default();
+    resolve_capabilities_with_overrides(connection_id, model_id, &overrides)
+}
+
+/// Use the conversation's own project whenever it is bound to one.
+pub(crate) fn resolve_model_capabilities_for_conversation(
+    db: &Database,
+    workspace_root: Option<&str>,
+    connection_id: &str,
+    model_id: &str,
+) -> ConnectionModelCapabilities {
+    workspace_root.map_or_else(
+        || resolve_model_capabilities(db, connection_id, model_id),
+        |workspace| {
+            resolve_model_capabilities_for_workspace(
+                db,
+                std::path::Path::new(workspace),
+                connection_id,
+                model_id,
+            )
+        },
+    )
 }
 
 /// List effective capabilities across all supported connections & known/discovered models.
@@ -1114,6 +1259,43 @@ mod tests {
     }
 
     #[test]
+    fn parsed_attachment_denial_overrides_baseline_only_when_explicit() {
+        use crate::infrastructure::providers::metadata::parse_openai_models_metadata;
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = in_memory_db();
+        for (bytes, supported, source) in [
+            (
+                br#"{"data":[{"id":"gpt-4o","capabilities":{"input":{"image":false}}}]}"#
+                    .as_slice(),
+                true,
+                CapabilityProvenance::BuiltInCatalog,
+            ),
+            (
+                br#"{"data":[{"id":"gpt-4o","capabilities":{"attachments":false}}]}"#.as_slice(),
+                false,
+                CapabilityProvenance::ApiMetadata,
+            ),
+        ] {
+            let metadata = parse_openai_models_metadata(bytes).expect("parse fixture metadata");
+            cache_api_metadata("openai", &metadata);
+            let caps = resolve_model_capabilities(&db, "openai", "gpt-4o");
+            assert_eq!(caps.supports_attachments, supported);
+            assert_eq!(caps.field_sources.supports_attachments, source);
+        }
+        cache_api_metadata("openai", &[]);
+    }
+
+    #[test]
+    fn native_api_evidence_does_not_enable_unencodable_aliases() {
+        let raw = ["max", "xhigh", "HIGH", "high", "high", " future "].map(str::to_string);
+        assert_eq!(encodable_api_efforts("anthropic", &raw), ["high"]);
+        assert_eq!(encodable_api_efforts("gemini", &raw), ["high"]);
+        assert_eq!(encodable_api_efforts("xai", &raw), ["xhigh", "high"]);
+    }
+
+    #[test]
     fn capability_precedence_is_manual_override_gt_api_metadata_gt_builtin_gt_unknown() {
         // Keep the cache write separate from the model used by context statistics tests.
         let model_id = "gpt-5";
@@ -1561,6 +1743,14 @@ mod tests {
             CapabilityProvenance::ManualOverride
         );
         assert_eq!(from_override.context_window, Some(64_000));
+        assert_eq!(
+            from_override.field_sources.context_window,
+            CapabilityProvenance::ManualOverride
+        );
+        assert_eq!(
+            from_override.field_sources.max_output_tokens,
+            CapabilityProvenance::ApiMetadata
+        );
         // Unspecified override field falls through from ApiMetadata.
         assert_eq!(from_override.max_output_tokens, Some(32_000));
         assert_eq!(from_override.supported_efforts, vec!["medium".to_string()]);
@@ -1709,6 +1899,14 @@ mod tests {
         assert_eq!(partial.provenance, CapabilityProvenance::ApiMetadata);
         assert_eq!(partial.context_window, Some(1_000_000));
         assert_eq!(partial.max_output_tokens, Some(64_000));
+        assert_eq!(
+            partial.field_sources.context_window,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert_eq!(
+            partial.field_sources.max_output_tokens,
+            CapabilityProvenance::FallbackHint
+        );
         assert!(partial.supports_thinking);
         assert!(partial.supports_tools);
         assert!(partial.supports_attachments);
@@ -1923,6 +2121,149 @@ mod tests {
 
         server.join().expect("server thread joins");
         clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn d03_r4_cold_native_gemini_limits_do_not_depend_on_api_cache() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache_api_metadata("gemini", &[]);
+        let db = in_memory_db();
+        let model = "gemini-3.5-flash-lite";
+        let requested = ModelCapabilityOverride {
+            context_window: Some(2_000_000),
+            max_output_tokens: Some(100_000),
+            ..Default::default()
+        };
+        let native = set_manual_override(&db, "gemini", model, Some(requested.clone())).unwrap();
+        assert_eq!(
+            (native.context_window, native.max_output_tokens),
+            (Some(1_048_576), Some(65_536))
+        );
+        assert_eq!(
+            native.field_sources.context_window,
+            CapabilityProvenance::BuiltInCatalog
+        );
+        assert_eq!(
+            native.field_sources.max_output_tokens,
+            CapabilityProvenance::BuiltInCatalog
+        );
+        assert_eq!(
+            resolve_model_capabilities(&db, "lmstudio", model).context_window,
+            None
+        );
+        let other = set_manual_override(&db, "lmstudio", model, Some(requested)).unwrap();
+        assert_eq!(
+            (other.context_window, other.max_output_tokens),
+            (Some(2_000_000), Some(100_000))
+        );
+
+        let ws =
+            std::env::temp_dir().join(format!("nexora-gemini-cold-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&ws).unwrap();
+        project_dir::init_nexora_dir(&ws).unwrap();
+        save_scoped_setting(
+            &db, Some(&ws), SettingScope::Project, MODEL_CAPABILITY_OVERRIDES_KEY,
+            Some(r#"{"gemini::gemini-3.5-flash-lite":{"context_window":1800000,"max_output_tokens":95000}}"#),
+            None,
+        ).unwrap();
+        let project = resolve_model_capabilities_for_workspace(&db, &ws, "gemini", model);
+        assert!(project.has_manual_override);
+        assert_eq!(
+            (project.context_window, project.max_output_tokens),
+            (Some(1_048_576), Some(65_536))
+        );
+        std::fs::remove_dir_all(ws).unwrap();
+
+        for (api_input, api_output, input, output, source) in [
+            (0, 8_192, 0, 8_192, CapabilityProvenance::ApiMetadata),
+            (
+                2_000_000,
+                100_000,
+                1_048_576,
+                65_536,
+                CapabilityProvenance::BuiltInCatalog,
+            ),
+        ] {
+            cache_api_metadata(
+                "gemini",
+                &[ApiModelMetadata {
+                    model_id: model.to_string(),
+                    context_window: Some(api_input),
+                    max_output_tokens: Some(api_output),
+                    supported_efforts: None,
+                    supports_thinking: None,
+                    supports_attachments: None,
+                    supports_tools: None,
+                }],
+            );
+            let warm = resolve_model_capabilities(&db, "gemini", model);
+            assert_eq!(
+                (warm.context_window, warm.max_output_tokens),
+                (Some(input), Some(output))
+            );
+            assert_eq!(warm.field_sources.context_window, source);
+            assert_eq!(warm.field_sources.max_output_tokens, source);
+        }
+        cache_api_metadata("gemini", &[]);
+    }
+
+    #[test]
+    fn override_cannot_raise_current_api_limits_or_transfer_them_to_same_slug() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = in_memory_db();
+        let model = "route-limit-fixture";
+        cache_api_metadata(
+            "ollama",
+            &[ApiModelMetadata {
+                model_id: model.to_string(),
+                context_window: Some(32_768),
+                max_output_tokens: Some(0),
+                supported_efforts: None,
+                supports_thinking: None,
+                supports_attachments: None,
+                supports_tools: None,
+            }],
+        );
+        let requested = ModelCapabilityOverride {
+            context_window: Some(65_536),
+            max_output_tokens: Some(2_048),
+            ..ModelCapabilityOverride::default()
+        };
+        let capped = set_manual_override(&db, "ollama", model, Some(requested.clone())).unwrap();
+        assert_eq!(capped.context_window, Some(32_768));
+        assert_eq!(capped.max_output_tokens, Some(0));
+        assert_eq!(
+            capped.field_sources.context_window,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert_eq!(
+            capped.field_sources.max_output_tokens,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert!(capped.has_manual_override);
+        let other = set_manual_override(&db, "lmstudio", model, Some(requested)).unwrap();
+        assert_eq!(other.context_window, Some(65_536));
+        assert_eq!(other.max_output_tokens, Some(2_048));
+        let lower = set_manual_override(
+            &db,
+            "ollama",
+            model,
+            Some(ModelCapabilityOverride {
+                context_window: Some(8_192),
+                ..ModelCapabilityOverride::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(lower.context_window, Some(8_192));
+        assert_eq!(
+            lower.field_sources.context_window,
+            CapabilityProvenance::ManualOverride
+        );
+        cache_api_metadata("ollama", &[]);
     }
 
     #[test]

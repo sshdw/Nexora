@@ -700,7 +700,7 @@ mod tests {
     #[test]
     fn agent_tool_declarations_are_reduced_to_the_gemini_subset() {
         let request = tool_request(ToolRegistry::definitions());
-        let body = generate_content_request(&request);
+        let body = generate_content_request(&request).expect("valid request");
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&body).expect("serialize")).expect("parse");
         let declarations = value["tools"][0]["functionDeclarations"]
@@ -818,7 +818,7 @@ mod tests {
         // shared value untouched, and the reduction appears only in the
         // Gemini wire body (a passthrough would leak the keys below).
         let request = tool_request(definitions);
-        let body = generate_content_request(&request);
+        let body = generate_content_request(&request).expect("valid request");
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&body).expect("serialize")).expect("parse");
         let declarations = value["tools"][0]["functionDeclarations"]

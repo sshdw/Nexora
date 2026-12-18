@@ -90,22 +90,18 @@ pub(crate) fn parse_lmstudio_v1_models(
             .as_ref()
             .and_then(|c| c.trained_for_tool_use);
         let supports_thinking = entry.capabilities.as_ref().and_then(|c| c.reasoning);
-        let supports_attachments = entry.capabilities.as_ref().and_then(|c| c.vision);
-        let supported_efforts = match supports_thinking {
-            Some(true) => Some(vec![
-                "low".to_string(),
-                "medium".to_string(),
-                "high".to_string(),
-            ]),
-            Some(false) => Some(Vec::new()),
-            None => None,
-        };
+        let supports_attachments = entry
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.vision)
+            .filter(|vision| *vision);
 
         let metadata = ApiModelMetadata {
             model_id: model_id.clone(),
             context_window,
             max_output_tokens: None,
-            supported_efforts,
+            // A reasoning capability does not enumerate wire effort levels.
+            supported_efforts: None,
             supports_thinking,
             supports_attachments,
             supports_tools,

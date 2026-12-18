@@ -1371,6 +1371,7 @@ impl From<AgentRunError> for CommandError {
                 ErrorKind::InvalidInput,
                 format!("only interrupted agent runs can be continued (status: {status})"),
             ),
+            AgentRunError::InputBudget(err) => Self::new(ErrorKind::InvalidInput, err.to_string()),
             AgentRunError::Request(inner) => Self::from(inner),
             AgentRunError::Attachment(inner) => Self::from(inner),
             AgentRunError::RunNotPersisted => {

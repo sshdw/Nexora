@@ -142,26 +142,21 @@ pub(crate) fn parse_ollama_show(
             let has_vision = caps.iter().any(|c| c.eq_ignore_ascii_case("vision"));
             let has_thinking = caps.iter().any(|c| c.eq_ignore_ascii_case("thinking"))
                 || thinking_from_spec == Some(true);
-            (Some(has_tools), Some(has_vision), Some(has_thinking))
+            (
+                Some(has_tools),
+                has_vision.then_some(true),
+                Some(has_thinking),
+            )
         } else {
             (None, None, thinking_from_spec)
         };
-
-    let supported_efforts = match supports_thinking {
-        Some(true) => Some(vec![
-            "low".to_string(),
-            "medium".to_string(),
-            "high".to_string(),
-        ]),
-        Some(false) => Some(Vec::new()),
-        None => None,
-    };
 
     Ok(ApiModelMetadata {
         model_id: model_id.to_string(),
         context_window,
         max_output_tokens: None,
-        supported_efforts,
+        // A thinking flag or boolean toggle does not enumerate wire effort levels.
+        supported_efforts: None,
         supports_thinking,
         supports_attachments,
         supports_tools,

@@ -26,7 +26,7 @@ pub(crate) struct ApiModelMetadata {
     pub context_window: Option<u32>,
     /// Reported maximum output/completion tokens, when exposed by the API.
     pub max_output_tokens: Option<u32>,
-    /// Supported reasoning efforts inferred from API metadata parameters, if any.
+    /// Exact raw effort identifiers when advertised, before adapter filtering.
     pub supported_efforts: Option<Vec<String>>,
     /// Whether the API metadata explicitly advertises thinking/reasoning support.
     pub supports_thinking: Option<bool>,
@@ -147,7 +147,14 @@ pub(crate) fn fetch_connection_metadata(
                 compat_headers,
                 Some(METADATA_TIMEOUT),
             )?;
-            handle_get_outcome(outcome, parse_openai_models_metadata)
+            handle_get_outcome(
+                outcome,
+                if connection_id == "nvidia" {
+                    parse_nvidia_models_metadata
+                } else {
+                    parse_openai_models_metadata
+                },
+            )
         }
     }
 }
@@ -247,7 +254,14 @@ pub(crate) fn probe_connection_metadata(
                 compat_headers,
                 METADATA_TIMEOUT,
             )?;
-            handle_probe_outcome(outcome, parse_openai_models_metadata)
+            handle_probe_outcome(
+                outcome,
+                if connection_id == "nvidia" {
+                    parse_nvidia_models_metadata
+                } else {
+                    parse_openai_models_metadata
+                },
+            )
         }
     }
 }
@@ -306,6 +320,10 @@ struct OpenAiModelEntry {
     #[serde(default)]
     supported_parameters: Vec<String>,
     #[serde(default)]
+    supports_tools: Option<serde_json::Value>,
+    #[serde(default)]
+    supports_thinking: Option<serde_json::Value>,
+    #[serde(default)]
     supported_efforts: Option<Vec<String>>,
     #[serde(default)]
     architecture: Option<OpenAiModelArchitecture>,
@@ -316,7 +334,7 @@ struct OpenAiModelEntry {
 #[derive(Deserialize)]
 struct OpenAiModelArchitecture {
     #[serde(default)]
-    input_modalities: Vec<String>,
+    input_modalities: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -346,18 +364,23 @@ struct OpenAiModelCapabilities {
 impl OpenAiModelCapabilities {
     fn input_supports_attachments(&self) -> Option<bool> {
         let inp = self.input.as_ref()?;
-        let flags = [inp.image, inp.pdf, inp.audio];
-        if flags.contains(&Some(true)) {
-            Some(true)
-        } else if flags.iter().any(Option::is_some) {
-            Some(false)
-        } else {
-            None
-        }
+        attachment_support_from_modalities([inp.image, inp.pdf, inp.audio])
     }
 }
 
-fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
+/// A positive mode is sufficient. A broad denial requires every modeled
+/// attachment mode to be explicitly unsupported, not merely unreported.
+fn attachment_support_from_modalities<const N: usize>(flags: [Option<bool>; N]) -> Option<bool> {
+    if flags.contains(&Some(true)) {
+        Some(true)
+    } else if flags.iter().all(|flag| *flag == Some(false)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn map_openai_entry(entry: OpenAiModelEntry, nvidia_fields: bool) -> ApiModelMetadata {
     let context_window = entry
         .context_length
         .or(entry.context_window)
@@ -384,11 +407,17 @@ fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
         .capabilities
         .as_ref()
         .and_then(|c| c.tools.or(c.function_calling).or(c.toolcall))
+        .or(nvidia_fields
+            .then(|| entry.supports_tools.as_ref()?.as_bool())
+            .flatten())
         .or_else(|| (!params_lower.is_empty()).then(|| params_lower.iter().any(|p| p == "tools")));
     let supports_thinking = entry
         .capabilities
         .as_ref()
         .and_then(|c| c.thinking.or(c.reasoning))
+        .or(nvidia_fields
+            .then(|| entry.supports_thinking.as_ref()?.as_bool())
+            .flatten())
         .or_else(|| {
             (!params_lower.is_empty()).then(|| {
                 params_lower.iter().any(|p| {
@@ -402,44 +431,30 @@ fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
         .and_then(|c| {
             c.attachments
                 .or(c.attachment)
-                .or(c.vision)
+                .or(c.vision.filter(|vision| *vision))
                 .or_else(|| c.input_supports_attachments())
         })
         .or_else(|| {
-            entry.architecture.as_ref().map(|arch| {
-                arch.input_modalities.iter().any(|m| {
-                    matches!(
-                        m.to_ascii_lowercase().as_str(),
-                        "image" | "file" | "pdf" | "audio"
-                    )
-                })
-            })
-        });
-    let supported_efforts = entry
-        .supported_efforts
-        .or_else(|| {
             entry
-                .capabilities
+                .architecture
+                .as_ref()?
+                .input_modalities
                 .as_ref()
-                .and_then(|c| c.supported_efforts.clone())
-        })
-        .or_else(|| {
-            if supports_thinking == Some(true)
-                || params_lower
-                    .iter()
-                    .any(|p| p == "reasoning_effort" || p == "reasoning")
-            {
-                Some(vec![
-                    "low".to_string(),
-                    "medium".to_string(),
-                    "high".to_string(),
-                ])
-            } else if supports_thinking == Some(false) {
-                Some(Vec::new())
-            } else {
-                None
-            }
+                .map(|modalities| {
+                    modalities.iter().any(|m| {
+                        matches!(
+                            m.to_ascii_lowercase().as_str(),
+                            "image" | "file" | "pdf" | "audio"
+                        )
+                    })
+                })
         });
+    let supported_efforts = entry.supported_efforts.or_else(|| {
+        entry
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.supported_efforts.clone())
+    });
     ApiModelMetadata {
         model_id: entry.id,
         context_window,
@@ -455,13 +470,25 @@ fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
 pub(crate) fn parse_openai_models_metadata(
     bytes: &[u8],
 ) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
+    parse_chat_models_metadata(bytes, false)
+}
+
+// Only the audited NVIDIA list schema adds top-level capability flags.
+fn parse_nvidia_models_metadata(bytes: &[u8]) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
+    parse_chat_models_metadata(bytes, true)
+}
+
+fn parse_chat_models_metadata(
+    bytes: &[u8],
+    nvidia_fields: bool,
+) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
     let parsed: OpenAiModelsRoot =
         serde_json::from_slice(bytes).map_err(|_| ExecutorError::UnexpectedResponse)?;
     Ok(parsed
         .data
         .into_iter()
         .filter(|e| !e.id.trim().is_empty())
-        .map(map_openai_entry)
+        .map(|entry| map_openai_entry(entry, nvidia_fields))
         .collect())
 }
 
@@ -506,27 +533,24 @@ impl AnthropicEffortCapabilities {
             return Some(Vec::new());
         }
         let mut efforts = Vec::new();
+        let mut has_level_flags = false;
         for (name, flag) in [
             ("low", self.low.as_ref()),
             ("medium", self.medium.as_ref()),
             ("high", self.high.as_ref()),
-            ("xhigh", self.xhigh.as_ref().or(self.max.as_ref())),
+            ("xhigh", self.xhigh.as_ref()),
+            ("max", self.max.as_ref()),
         ] {
-            if flag.and_then(CapabilityFlag::as_bool) == Some(true) {
-                efforts.push(name.to_string());
+            if let Some(supported) = flag.and_then(CapabilityFlag::as_bool) {
+                has_level_flags = true;
+                if supported {
+                    efforts.push(name.to_string());
+                }
             }
         }
-        if !efforts.is_empty() {
-            Some(efforts)
-        } else if self.supported == Some(true) {
-            Some(vec![
-                "low".to_string(),
-                "medium".to_string(),
-                "high".to_string(),
-            ])
-        } else {
-            None
-        }
+        // No concrete flags is unknown. With enumerated flags, expose only
+        // confirmed levels; an all-negative result must not revive old choices.
+        has_level_flags.then_some(efforts)
     }
 }
 
@@ -606,17 +630,18 @@ pub(crate) fn parse_anthropic_models_metadata(
                     .as_ref()
                     .and_then(CapabilityFlag::as_bool)
                     .or_else(|| c.attachments.as_ref().and_then(CapabilityFlag::as_bool))
-                    .or_else(|| c.vision.as_ref().and_then(CapabilityFlag::as_bool));
+                    .or_else(|| {
+                        c.vision
+                            .as_ref()
+                            .and_then(CapabilityFlag::as_bool)
+                            .filter(|vision| *vision)
+                    });
                 if explicit.is_some() {
                     return explicit;
                 }
                 let img = c.image_input.as_ref().and_then(CapabilityFlag::as_bool);
                 let pdf = c.pdf_input.as_ref().and_then(CapabilityFlag::as_bool);
-                match (img, pdf) {
-                    (Some(true), _) | (_, Some(true)) => Some(true),
-                    (Some(false), _) | (_, Some(false)) => Some(false),
-                    (None, None) => None,
-                }
+                attachment_support_from_modalities([img, pdf])
             });
             let supported_efforts = entry
                 .supported_efforts
@@ -627,15 +652,6 @@ pub(crate) fn parse_anthropic_models_metadata(
                             .as_ref()
                             .and_then(AnthropicEffortCapabilities::to_efforts)
                     })
-                })
-                .or_else(|| match supports_thinking {
-                    Some(true) => Some(vec![
-                        "low".to_string(),
-                        "medium".to_string(),
-                        "high".to_string(),
-                    ]),
-                    Some(false) => Some(Vec::new()),
-                    None => None,
                 });
             ApiModelMetadata {
                 model_id: entry.id,
@@ -668,8 +684,6 @@ pub(crate) fn parse_gemini_models_metadata(
         output_token_limit: Option<u32>,
         #[serde(default)]
         thinking: Option<bool>,
-        #[serde(rename = "supportedGenerationMethods", default)]
-        supported_generation_methods: Vec<String>,
     }
 
     let parsed: Root =
@@ -687,29 +701,14 @@ pub(crate) fn parse_gemini_models_metadata(
             if model_id.is_empty() {
                 return None;
             }
-            let supports_generate = entry
-                .supported_generation_methods
-                .iter()
-                .any(|m| m == "generateContent");
-            let supported_efforts = if entry.thinking == Some(true) {
-                Some(vec![
-                    "low".to_string(),
-                    "medium".to_string(),
-                    "high".to_string(),
-                ])
-            } else if entry.thinking == Some(false) {
-                Some(Vec::new())
-            } else {
-                None
-            };
             Some(ApiModelMetadata {
                 model_id,
                 context_window: entry.input_token_limit,
                 max_output_tokens: entry.output_token_limit,
-                supported_efforts,
+                supported_efforts: None,
                 supports_thinking: entry.thinking,
-                supports_attachments: supports_generate.then_some(true),
-                supports_tools: supports_generate.then_some(true),
+                supports_attachments: None,
+                supports_tools: None,
             })
         })
         .collect())
@@ -743,17 +742,14 @@ mod tests {
         assert_eq!(items[0].supports_thinking, Some(true));
         assert_eq!(items[0].supports_attachments, Some(true));
         assert_eq!(items[0].supports_tools, Some(true));
-        assert_eq!(
-            items[0].supported_efforts.as_deref(),
-            Some(["low".to_string(), "medium".to_string(), "high".to_string()].as_slice())
-        );
+        assert_eq!(items[0].supported_efforts, None);
 
         assert_eq!(items[1].model_id, "legacy-text");
         assert_eq!(items[1].context_window, Some(16_384));
         assert_eq!(items[1].supports_thinking, Some(false));
         assert_eq!(items[1].supports_tools, Some(false));
-        assert_eq!(items[1].supports_attachments, Some(false));
-        assert_eq!(items[1].supported_efforts.as_deref(), Some(&[][..]));
+        assert_eq!(items[1].supports_attachments, None);
+        assert_eq!(items[1].supported_efforts.as_deref(), None);
     }
 
     #[test]
@@ -804,7 +800,7 @@ mod tests {
         assert_eq!(items[1].context_window, Some(131_072));
         assert_eq!(items[1].max_output_tokens, Some(16_384));
         assert_eq!(items[1].supports_tools, Some(true));
-        assert_eq!(items[1].supports_attachments, Some(false));
+        assert_eq!(items[1].supports_attachments, None);
 
         // OpenCode Zen limit.context / limit.output / capabilities
         assert_eq!(items[2].model_id, "opencode/zen-pro");
@@ -867,7 +863,7 @@ mod tests {
                     "low".to_string(),
                     "medium".to_string(),
                     "high".to_string(),
-                    "xhigh".to_string()
+                    "max".to_string()
                 ]
                 .as_slice()
             )
@@ -877,7 +873,7 @@ mod tests {
         assert_eq!(a_items[1].supports_thinking, Some(false));
         assert_eq!(a_items[1].supports_tools, Some(false));
         assert_eq!(a_items[1].supports_attachments, Some(false));
-        assert_eq!(a_items[1].supported_efforts.as_deref(), Some(&[][..]));
+        assert_eq!(a_items[1].supported_efforts.as_deref(), None);
 
         let gemini_raw = br#"{
             "models": [
@@ -906,7 +902,87 @@ mod tests {
         assert_eq!(g_items[1].model_id, "gemini-2.5-flash-lite");
         assert_eq!(g_items[1].max_output_tokens, Some(65_536));
         assert_eq!(g_items[1].supports_thinking, Some(false));
-        assert_eq!(g_items[1].supported_efforts.as_deref(), Some(&[][..]));
+        assert_eq!(g_items[1].supported_efforts.as_deref(), None);
+    }
+
+    #[test]
+    fn sparse_fields_are_not_graded_or_denied_by_inference() {
+        let rows = parse_nvidia_models_metadata(
+            br#"{"data":[
+          {"id":"sparse","supported_parameters":["reasoning_effort"],"architecture":{}},
+          {"id":"explicit","supported_efforts":[],"supports_tools":false,"supports_thinking":true},
+          {"id":"raw","supported_efforts":["max","xhigh","vendor-level"]}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(rows[0].supported_efforts, None);
+        assert_eq!(rows[0].supports_tools, Some(false));
+        assert_eq!(rows[0].supports_attachments, None);
+        assert_eq!(rows[1].supported_efforts, Some(vec![]));
+        assert_eq!(rows[1].supports_tools, Some(false));
+        assert_eq!(rows[1].supports_thinking, Some(true));
+        assert_eq!(
+            rows[2].supported_efforts.as_ref().unwrap(),
+            &["max", "xhigh", "vendor-level"]
+        );
+        let messages = parse_anthropic_models_metadata(
+            br#"{"data":[
+            {"id":"unspecified","capabilities":{"effort":{"supported":true}}},
+            {"id":"denied","capabilities":{"effort":{"high":{"supported":false}}}},
+            {"id":"distinct","capabilities":{"effort":{"max":true,"xhigh":true}}}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(messages[0].supported_efforts, None);
+        assert_eq!(messages[1].supported_efforts, Some(vec![]));
+        assert_eq!(
+            messages[2].supported_efforts.as_ref().unwrap(),
+            &["xhigh", "max"]
+        );
+        let other = parse_openai_models_metadata(br#"{"data":[{"id":"same","supports_tools":true,"supports_thinking":"non-boolean extension"}]}"#).unwrap();
+        assert!(!other[0].has_any_field());
+        let rows = parse_gemini_models_metadata(
+            br#"{"models":[{
+            "name":"models/sparse","thinking":true,"supportedGenerationMethods":["generateContent"]
+        }]}"#,
+        )
+        .unwrap();
+        assert_eq!(rows[0].supported_efforts, None);
+        assert_eq!(rows[0].supports_attachments, None);
+        assert_eq!(rows[0].supports_tools, None);
+    }
+
+    #[test]
+    fn attachment_evidence_distinguishes_partial_denials_from_aggregate_false() {
+        let chat = br#"{"data":[
+            {"id":"partial","capabilities":{"input":{"image":false}}},
+            {"id":"aggregate","capabilities":{"attachments":false,"input":{"audio":true}}},
+            {"id":"complete","capabilities":{"input":{"image":false,"pdf":false,"audio":false}}},
+            {"id":"mixed","capabilities":{"vision":false,"input":{"pdf":true}}},
+            {"id":"vision-only","capabilities":{"vision":false}},
+            {"id":"modalities","architecture":{"input_modalities":[]}}
+        ]}"#;
+        let messages = br#"{"data":[
+            {"id":"partial","capabilities":{"pdf_input":false}},
+            {"id":"aggregate","capabilities":{"supports_attachments":false,"image_input":true}},
+            {"id":"complete","capabilities":{"image_input":false,"pdf_input":false}},
+            {"id":"mixed","capabilities":{"vision":false,"image_input":false,"pdf_input":true}},
+            {"id":"vision-only","capabilities":{"vision":false}}
+        ]}"#;
+        let expected = [None, Some(false), Some(false), Some(true), None];
+        let actual = |rows: Vec<ApiModelMetadata>| -> Vec<_> {
+            rows.into_iter()
+                .map(|row| row.supports_attachments)
+                .collect()
+        };
+        assert_eq!(
+            actual(parse_openai_models_metadata(chat).unwrap()),
+            [expected.as_slice(), &[Some(false)]].concat()
+        );
+        assert_eq!(
+            actual(parse_anthropic_models_metadata(messages).unwrap()),
+            expected
+        );
     }
 
     #[test]

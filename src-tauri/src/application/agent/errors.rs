@@ -35,6 +35,8 @@ pub(crate) enum AgentError {
     /// in-place compaction and a resend — this variant is terminal only and
     /// is never produced by the provider classifiers.
     ContextExhausted,
+    /// Local preflight knows the requested input cannot fit.
+    InputBudget(super::compaction::InputBudgetError),
     /// A user cancelled the run via [`RunControl::cancel`] (or cancellation
     /// was observed during a tool execution).
     Cancelled,
@@ -65,6 +67,7 @@ impl std::fmt::Display for AgentError {
                     "agent stopped: context window exhausted after recovery attempts"
                 )
             }
+            Self::InputBudget(err) => err.fmt(f),
             Self::Cancelled => write!(f, "agent stopped: cancelled by the user"),
         }
     }
@@ -74,6 +77,7 @@ impl std::error::Error for AgentError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Provider(err) => Some(err),
+            Self::InputBudget(err) => Some(err),
             Self::Persistence
             | Self::BudgetExhausted(_)
             | Self::SpendLimitExceeded { .. }

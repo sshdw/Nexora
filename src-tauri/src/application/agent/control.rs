@@ -92,8 +92,9 @@ pub(crate) enum AgentRunEvent {
         /// Messages retained verbatim after the summary.
         retained: usize,
     },
-    /// A context compaction failed (empty plan or a failed summarizer call):
-    /// the run continues uncompacted and never fails for this alone.
+    /// A context compaction could not produce a summary. Existing provider
+    /// failures may continue uncompacted; a refused local input budget
+    /// terminates with a separate classified run error.
     CompactionFailed {
         /// `"threshold"` or `"overflow"` or `"manual"`.
         reason: String,
