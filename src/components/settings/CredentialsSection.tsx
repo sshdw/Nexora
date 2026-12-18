@@ -244,9 +244,11 @@ export default function CredentialsSection({
 
       <ul className="nex-provider-list">
         {apiProviders.map(({ supported, credentialed }) => {
-          const check = credentialed ? store.catalogChecks?.[supported.name] : undefined;
-          const isTesting = check === "pending";
           const isCompat = supported.name === OPENAI_COMPAT_PROVIDER;
+          const canTest = credentialed && Boolean(store.checkCatalog);
+          const endpointSaving = isCompat && store.compatSaving;
+          const check = credentialed && !endpointSaving ? store.catalogChecks?.[supported.name] : undefined;
+          const isTesting = check === "pending";
           const testLabel = t(isCompat ? "settings.compatTestSaved" : "settings.localTestConnection");
           return (
             <li key={supported.name} className="nex-provider-row">
@@ -300,15 +302,17 @@ export default function CredentialsSection({
                 </Button>
                 {credentialed && (
                   <>
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      disabled={store.working || isTesting}
-                      aria-label={testLabel}
-                      onClick={() => void store.checkCatalog?.(supported.name)}
-                    >
-                      {isTesting ? "…" : t("settings.localTestConnection").split(" ")[0]}
-                    </Button>
+                    {canTest && (
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={store.working || isTesting || endpointSaving}
+                        aria-label={testLabel}
+                        onClick={() => void store.checkCatalog?.(supported.name)}
+                      >
+                        {isTesting ? "…" : t("settings.localTestConnection").split(" ")[0]}
+                      </Button>
+                    )}
                     <IconButton
                       size="sm"
                       danger
@@ -325,13 +329,18 @@ export default function CredentialsSection({
 
               {isCompat && (
                 <div className="nex-compat-credential-handoff">
-                  <span>{t("settings.compatCredentialHandoff")}</span>
+                  <span>
+                    {t(canTest ? "settings.compatCredentialHandoff" : "settings.compatCredentialManual")}
+                  </span>
                   {onEditCompat && (
                     <Button variant="quiet" size="sm" disabled={store.working} onClick={onEditCompat}>
                       {t("settings.compatEditEndpoint")}
                     </Button>
                   )}
                 </div>
+              )}
+              {canTest && endpointSaving && (
+                <p className="nex-provider-test-result" role="status">{t("settings.compatWaitToTest")}</p>
               )}
               <CatalogCheckFeedback check={check} fixedRoute={Boolean(supported.fixed_catalog_route)} />
             </li>

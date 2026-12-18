@@ -70,6 +70,7 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
     nextProviderId: 7,
     nextCompatConfig: null as Promise<CompatConfig> | null,
     nextCompatSave: null as Promise<void> | null,
+    nextCompatProbe: null as Promise<void> | null,
     nextResolvedRead: null as Promise<void> | null,
     nextOllamaProbe: null as Promise<void> | null,
     nextResolvedMissing: false,
@@ -403,6 +404,13 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
             connectionId: string;
             compatUrl?: string | null;
           };
+          if (connectionId === "openai_compat") {
+            const discovered = state.settings.get("openai_compat.base_url") === "https://fixture.invalid/old" ? 7 : 3;
+            const pending = state.nextCompatProbe;
+            state.nextCompatProbe = null;
+            if (pending) await pending;
+            return { ok: true, latency_ms: 1, discovered_count: discovered, category: "ok", hint: "synthetic list" };
+          }
           if (connectionId === "ollama") {
             const pending = state.nextOllamaProbe;
             state.nextOllamaProbe = null;
@@ -488,6 +496,7 @@ beforeEach(() => {
   state.nextProviderId = 7;
   state.nextCompatConfig = null;
   state.nextCompatSave = null;
+  state.nextCompatProbe = null;
   state.nextResolvedRead = null;
   state.nextOllamaProbe = null;
   state.nextResolvedMissing = false;
@@ -894,6 +903,68 @@ describe("SettingsView — 15 active provider presets & openai_compat endpoint v
     }));
     expect(mockInvoke.mock.calls.some(([, args]) => JSON.stringify(args)?.includes("draft.invalid"))).toBe(false);
     expect(state.settings.get("openai_compat.base_url")).toBe("https://fixture.invalid/proxy/v1/chat/completions");
+  });
+
+  it("keeps saved-list Test and endpoint Save from overlapping", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.credentialed.add("openai_compat");
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("provider.model", "m");
+    state.settings.set("openai_compat.model", "m");
+    state.settings.set("openai_compat.base_url", "https://fixture.invalid/old");
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Credentials" }));
+    const testButton = () => screen.getByRole("button", { name: "Test saved model list" });
+    let finishProbe!: () => void;
+    state.nextCompatProbe = new Promise<void>((resolve) => { finishProbe = resolve; });
+    fireEvent.click(await screen.findByRole("button", { name: "Test saved model list" }));
+    await waitFor(() => expect(state.nextCompatProbe).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit endpoint" }));
+    const url = await screen.findByLabelText("Endpoint URL");
+    await waitFor(() => expect(url).toHaveValue("https://fixture.invalid/old"));
+    fireEvent.change(url, { target: { value: "https://fixture.invalid/new" } });
+    expect(screen.getByRole("button", { name: "Save endpoint" })).toBeDisabled();
+    await act(async () => finishProbe());
+
+    let finishSave!: () => void;
+    state.nextCompatSave = new Promise<void>((resolve) => { finishSave = resolve; });
+    fireEvent.click(screen.getByRole("button", { name: "Save endpoint" }));
+    await waitFor(() => expect(state.nextCompatSave).toBeNull());
+    fireEvent.change(screen.getByLabelText("Search settings"), { target: { value: "OpenAI Compatible" } });
+    expect(screen.getByLabelText("Endpoint URL")).toBeVisible();
+    expect(testButton()).toBeDisabled();
+    fireEvent.click(railButton("Credentials"));
+    expect(testButton()).toBeDisabled();
+    expect(screen.queryByText(/Model list reachable: 7 entries/)).not.toBeInTheDocument();
+    fireEvent.click(testButton());
+    const probes = () => mockInvoke.mock.calls.filter(([command]) => command === "test_provider_connection");
+    expect(probes()).toHaveLength(1);
+
+    await act(async () => finishSave());
+    await waitFor(() => expect(state.settings.get("openai_compat.base_url")).toBe("https://fixture.invalid/new"));
+    expect(testButton()).toBeEnabled();
+    expect(probes()).toHaveLength(1);
+    expect(screen.queryByText(/Model list reachable: 7 entries/)).not.toBeInTheDocument();
+    fireEvent.click(testButton());
+    expect(await screen.findByText(/Model list reachable: 3 entries/)).toBeVisible();
+    expect(probes()).toHaveLength(2);
+  });
+
+  it("offers manual model entry instead of pointing a keyless Compat user to a missing Test", async () => {
+    state.supported.push({ name: "openai_compat", display_name: "OpenAI Compatible", models: [] });
+    state.settings.set("provider.selected", "openai_compat");
+    state.settings.set("provider.model", "local-model");
+    state.settings.set("openai_compat.base_url", "http://127.0.0.1:8189/v1/chat/completions");
+    state.settings.set("openai_compat.model", "local-model");
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Provider & model" }));
+    expect(await screen.findByText(/Enter the model ID manually\./)).toBeVisible();
+    expect(screen.queryByText(/Test the saved model list from Credentials/)).not.toBeInTheDocument();
+    fireEvent.click(railButton("Credentials"));
+    expect(screen.queryByRole("button", { name: "Test saved model list" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/The test uses only saved endpoint settings/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Enter the model ID manually in Provider & model/)).toBeVisible();
+    expect(mockInvoke.mock.calls.some(([command]) => command === "test_provider_connection")).toBe(false);
   });
 
   it("enables Compat drafts only once the workspace scope is known, and keeps them through config hydration", async () => {

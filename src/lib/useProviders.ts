@@ -402,6 +402,7 @@ export function useProviders(): ProvidersStore {
   const [catalogChecks, setCatalogChecks] = useState<Record<string, ConnectionTestResult | "pending" | undefined>>({});
   const catalogRevisions = useRef(new Map<string, number>());
   const catalogFlights = useRef(new Map<string, number>());
+  const compatWritePending = useRef(false);
   const invalidateCatalog = useCallback((id: string) => {
     const revision = (catalogRevisions.current.get(id) ?? 0) + 1;
     catalogRevisions.current.set(id, revision);
@@ -411,7 +412,9 @@ export function useProviders(): ProvidersStore {
     return revision;
   }, []);
   const checkCatalog = useCallback(async (id: string) => {
-    if (catalogFlights.current.has(id)) return;
+    // The legacy probe reads the saved endpoint natively. Neither it nor a
+    // pending Save may overlap the other, even before React renders the buttons.
+    if (catalogFlights.current.has(id) || (id === OPENAI_COMPAT_PROVIDER && compatWritePending.current)) return;
     const revision = (catalogRevisions.current.get(id) ?? 0) + 1;
     catalogRevisions.current.set(id, revision);
     catalogFlights.current.set(id, revision);
@@ -477,7 +480,6 @@ export function useProviders(): ProvidersStore {
   const compatFormHydrated = useRef(false);
   const providerSelectionSequence = useRef(0);
   const effortSelectionSequence = useRef(0);
-  const compatWritePending = useRef(false);
   const [localEndpoints, setLocalEndpoints] = useState<
     Record<LocalProviderId, string>
   >(() => ({ ...LOCAL_PROVIDER_DEFAULT_URLS }));
@@ -1195,7 +1197,7 @@ export function useProviders(): ProvidersStore {
 
   const saveCompatConfig = useCallback(
     async (config: CompatConfig): Promise<boolean> => {
-      if (compatWritePending.current) return false;
+      if (compatWritePending.current || catalogFlights.current.has(OPENAI_COMPAT_PROVIDER)) return false;
       compatWritePending.current = true;
       invalidateCatalog(OPENAI_COMPAT_PROVIDER);
       beginSetupWrite(true);
@@ -1252,9 +1254,12 @@ export function useProviders(): ProvidersStore {
         setError(toCommandError(e));
         return false;
       } finally {
-        compatWritePending.current = false;
-        await finishSetupWrite();
-        setCompatSaving(false);
+        try {
+          await finishSetupWrite();
+        } finally {
+          compatWritePending.current = false;
+          setCompatSaving(false);
+        }
       }
     },
     [selectedProvider, invalidateCatalog, beginSetupWrite, finishSetupWrite, persistSelectedModel]

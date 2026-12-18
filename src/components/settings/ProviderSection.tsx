@@ -18,6 +18,7 @@ import {
 import {
   CHATGPT_PLAN_PROVIDER,
   LOCAL_PROVIDER_DEFAULT_URLS,
+  OPENAI_COMPAT_PROVIDER,
   isLocalProvider,
   validateCompatBaseUrl,
   type CompatConfigLoadProblem,
@@ -745,6 +746,11 @@ function CompatEndpointEditor({
   const { t } = useStrings();
   const [localDraft, setLocalDraft] = useState<CompatDraft>({});
   const compatDraft = externalDraft ?? localDraft;
+  const testingSavedEndpoint = store.catalogChecks?.[OPENAI_COMPAT_PROVIDER] === "pending";
+  const canTestSavedEndpoint = Boolean(store.checkCatalog) &&
+    store.providers.some(({ supported, credentialed }) =>
+      supported.name === OPENAI_COMPAT_PROVIDER && credentialed
+    );
   const setCompatDraft = onCompatDraftChange ?? setLocalDraft;
   const [compatSubmitted, setCompatSubmitted] = useState(false);
   const [fieldsChecked, setFieldsChecked] = useState(false);
@@ -784,7 +790,7 @@ function CompatEndpointEditor({
 
   const handleSaveCompat = () => {
     const currentConfig = compatFormConfig;
-    if (compatScopePending || !currentConfig || store.compatSaving) return;
+    if (compatScopePending || !currentConfig || store.compatSaving || testingSavedEndpoint) return;
     setCompatSubmitted(true);
     if (compatUrlError || compatModelError || !store.saveCompatConfig) {
       return;
@@ -840,7 +846,9 @@ function CompatEndpointEditor({
               : t("settings.compatNotReady")}
           </p>
         )}
-        <p className="nex-settings-hint">{t("settings.compatAccessUntested")}</p>
+        <p className="nex-settings-hint">
+          {t(canTestSavedEndpoint ? "settings.compatAccessUntested" : "settings.compatManualModel")}
+        </p>
         <div className="nex-settings-field">
           <label className="nex-settings-label" htmlFor="compat-base-url">
             {t("settings.compatBaseUrl")}
@@ -933,7 +941,7 @@ function CompatEndpointEditor({
           </Button>
           <Button
             variant="secondary"
-            disabled={compatScopePending || store.compatSaving || !compatFormConfig}
+            disabled={compatScopePending || store.compatSaving || testingSavedEndpoint || !compatFormConfig}
             onClick={handleSaveCompat}
           >
             {store.compatSaving
@@ -941,6 +949,9 @@ function CompatEndpointEditor({
               : t("settings.compatSave")}
           </Button>
         </div>
+        {testingSavedEndpoint && (
+          <p className="nex-settings-hint" role="status">{t("settings.compatWaitToSave")}</p>
+        )}
         {fieldsChecked && (
           <p className="nex-settings-hint" role="status">{t("settings.compatFieldsChecked")}</p>
         )}
