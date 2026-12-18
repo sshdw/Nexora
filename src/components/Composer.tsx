@@ -73,12 +73,13 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
+import { Spinner } from "./ui/spinner";
+import { useComposerActionGesture } from "../lib/useComposerActionGesture";
 import { useComposerPopoverLayout } from "../lib/composerPopover";
 import { formatBytes } from "../lib/format";
 import {
@@ -198,6 +199,9 @@ export interface ComposerProps {
   liveRunId: number | null;
   /** Stop the live run. The same button becomes Square while it is set. */
   onStop: () => void;
+  /** A requested Stop remains pending until its run actually settles. */
+  stopPending?: boolean;
+  stopRequest?: symbol;
   /** Send a live `Clarify now` steering message while a run is active. */
   onClarifyNow?: () => void;
   /** Enqueue the draft onto the persistent FIFO queue while a run is active. */
@@ -339,6 +343,8 @@ export default function Composer({
   contextRevision,
   liveRunId,
   onStop,
+  stopPending = false,
+  stopRequest,
   onClarifyNow,
   onQueuePrompt,
   liveActionBusy = false,
@@ -392,46 +398,16 @@ export default function Composer({
     hasLiveDraft && Boolean(onClarifyNow) && !liveTextOnlyBlocked;
   const showStop = live && !canLiveSteer;
   const primaryAction = showStop ? "stop" : canLiveSteer ? "steer" : "send";
-  const primaryDisabled = live ? canLiveSteer && liveActionBusy : !canSend;
-  const primaryButtonRef = useRef<HTMLButtonElement>(null);
-  const primaryGeneration = useRef(0);
-  const pointerPresses = useRef(new Map<number, number>());
-  const releasedPointer = useRef<number | null>(null);
-  const spacePressed = useRef(false);
-  useLayoutEffect(() => {
-    // Age held gestures on every committed change, even if the seat later
-    // returns to its original operation (e.g. Send → Stop → Send).
-    primaryGeneration.current += 1;
-    spacePressed.current = false;
-  }, [primaryAction, liveRunId, primaryDisabled]);
+  const steerBlocked = liveActionBusy || stopPending;
+  const primaryDisabled = live ? canLiveSteer && steerBlocked : !canSend;
+  const stopLabel = stopPending ? t("conv.stoppingAria") : t("conv.stopAria");
+  const primaryGesture = useComposerActionGesture(
+    primaryAction, liveRunId, primaryDisabled, stopPending, stopRequest
+  );
+  const adjacentStopGesture = useComposerActionGesture(
+    canLiveSteer ? "stop" : "hidden", liveRunId, false, stopPending, stopRequest
+  );
   const canAttach = !busy && !attachmentsBusy && !live;
-
-  useEffect(() => {
-    const finishPointer = (event: PointerEvent) => {
-      if (!pointerPresses.current.has(event.pointerId)) return;
-      if (
-        event.type === "pointerup" &&
-        event.target instanceof Node &&
-        primaryButtonRef.current?.contains(event.target)
-      ) {
-        // A legacy MouseEvent click can follow pointerup without carrying
-        // its ID. Keep the release for that path. Capture loss is not a
-        // cancellation: a click can follow implicit capture release.
-        releasedPointer.current = event.pointerId;
-      } else {
-        pointerPresses.current.delete(event.pointerId);
-        if (releasedPointer.current === event.pointerId) {
-          releasedPointer.current = null;
-        }
-      }
-    };
-    document.addEventListener("pointerup", finishPointer, true);
-    document.addEventListener("pointercancel", finishPointer, true);
-    return () => {
-      document.removeEventListener("pointerup", finishPointer, true);
-      document.removeEventListener("pointercancel", finishPointer, true);
-    };
-  }, []);
 
   // Cancel any pending handoff animation frame on unmount.
   useEffect(() => {
@@ -1715,7 +1691,7 @@ export default function Composer({
                       hasLiveDraft
                     ) {
                       onQueuePrompt();
-                    } else if (canLiveSteer && !liveActionBusy) {
+                    } else if (canLiveSteer && !steerBlocked) {
                       onClarifyNow?.();
                     }
                   } else {
@@ -2041,10 +2017,13 @@ export default function Composer({
                   size="icon"
                   variant="ghost"
                   className="shrink-0 rounded-full"
-                  aria-label={t("conv.stopAria")}
-                  onClick={onStop}
+                  aria-label={stopLabel}
+                  aria-disabled={stopPending || undefined}
+                  aria-busy={stopPending || undefined}
+                  {...adjacentStopGesture.bindings}
+                  onClick={adjacentStopGesture.guard(() => { if (!stopPending) onStop(); })}
                 >
-                  <StopIcon size={16} className="size-3" />
+                  {stopPending ? <Spinner className="size-3" /> : <StopIcon size={16} className="size-3" />}
                 </Button>
               )}
 
@@ -2054,7 +2033,7 @@ export default function Composer({
                   stop   light plate + filled square (live run, empty draft)
                   steer  light plate + arrow (clarify, with Stop still available beside it) */}
               <Button
-                ref={primaryButtonRef}
+                {...primaryGesture.bindings}
                 size="icon"
                 variant="default"
                 className={
@@ -2064,12 +2043,13 @@ export default function Composer({
                     : "bg-secondary text-muted-foreground disabled:bg-secondary disabled:text-muted-foreground disabled:opacity-100")
                 }
                 disabled={primaryDisabled}
+                aria-disabled={showStop && stopPending || undefined}
                 aria-busy={
-                  (!live && busy) || (canLiveSteer && liveActionBusy) || undefined
+                  (showStop && stopPending) || (!live && busy) || (canLiveSteer && liveActionBusy) || undefined
                 }
                 aria-label={
                   showStop
-                    ? t("conv.stopAria")
+                    ? stopLabel
                     : canLiveSteer
                       ? t("composer.clarifySendAria")
                       : t("conv.sendAria")
@@ -2083,57 +2063,13 @@ export default function Composer({
                         ? "armed"
                         : "idle"
                 }
-                onKeyDown={(event) => {
-                  if (event.key !== " " && event.key !== "Enter") return;
-                  if (event.repeat) {
-                    event.preventDefault();
-                  } else if (event.key === " ") {
-                    spacePressed.current = true;
-                  }
-                }}
-                onKeyUp={(event) => {
-                  if (event.key !== " ") return;
-                  // Space activates on keyup. Cancel the native click here
-                  // if this seat changed underneath the gesture. Do not
-                  // reject detail=0 clicks: assistive activation uses them.
-                  if (!spacePressed.current) event.preventDefault();
-                  spacePressed.current = false;
-                }}
-                onBlur={() => {
-                  spacePressed.current = false;
-                }}
-                onPointerDown={(event) => {
-                  if (event.button !== 0) return;
-                  pointerPresses.current.set(
-                    event.pointerId,
-                    primaryGeneration.current
-                  );
-                }}
-                onClick={(event) => {
-                  const native = event.nativeEvent;
-                  const pointerId =
-                    "pointerId" in native && typeof native.pointerId === "number"
-                      ? native.pointerId
-                      : event.detail > 0
-                        ? releasedPointer.current
-                        : null;
-                  if (pointerId !== null && pointerId >= 0) {
-                    const pressedGeneration = pointerPresses.current.get(pointerId);
-                    pointerPresses.current.delete(pointerId);
-                    if (releasedPointer.current === pointerId) {
-                      releasedPointer.current = null;
-                    }
-                    // A fresh keyboard/AT click never consumes a held
-                    // pointer. Its later release must not act on a new run.
-                    if (
-                      pressedGeneration !== undefined &&
-                      pressedGeneration !== primaryGeneration.current
-                    ) return;
-                  }
-                  if (showStop) onStop();
-                  else if (canLiveSteer) onClarifyNow?.();
-                  else submitDraft();
-                }}
+                onClick={primaryGesture.guard(() => {
+                  if (showStop) {
+                    if (!stopPending) onStop();
+                  } else if (canLiveSteer) {
+                    if (!steerBlocked) onClarifyNow?.();
+                  } else submitDraft();
+                })}
               >
                 <span className="nex-composer-send-morph" aria-hidden="true">
                   <span
@@ -2143,7 +2079,7 @@ export default function Composer({
                     data-icon="stop"
                     data-visible={showStop ? "true" : "false"}
                   >
-                    <StopIcon size={16} className="size-3" />
+                    {stopPending ? <Spinner className="size-3" /> : <StopIcon size={16} className="size-3" />}
                   </span>
                   <span
                     className={
@@ -2162,6 +2098,10 @@ export default function Composer({
             </span>
           </div>
         </div>
+
+        <span className="sr-only" aria-live="polite" aria-atomic="true">
+          {stopPending ? t("conv.stoppingAria") : null}
+        </span>
 
         {/* A hint row is only worth its line when it is ACTIONABLE. "Enter
             to send" restated what the field already does and sat under the

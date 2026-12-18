@@ -3,7 +3,7 @@
 //! `AgentRunSteps.tsx`). No React, no JSX: these are the strings and
 //! classes the step renderers and the run line read.
 
-import type { AgentStepView } from "../../lib/useAgentRun";
+import type { AgentRunView, AgentStepView } from "../../lib/useAgentRun";
 import { getLocale, tr, type Locale, type StringKey } from "../../lib/strings";
 
 export function statusLabel(
@@ -11,6 +11,8 @@ export function statusLabel(
   locale: Locale = getLocale()
 ): string {
   switch (status) {
+    case "unverified":
+      return tr(locale, "agent.runStateUnverified");
     case "running":
       return tr(locale, "agent.statusRunning");
     case "paused":
@@ -30,6 +32,11 @@ export function statusLabel(
     default:
       return status;
   }
+}
+
+/** A pause at the step limit may be extended; a finished run may not. */
+export function canExtendBudget(run: AgentRunView): boolean {
+  return run.status === "budget_exhausted" && run.finished_at === null && !run.terminal_frame_seen;
 }
 
 /** Run status → the CSS class every run-state visual reads. Rendering

@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import Composer from "./components/Composer";
 import CommandPalette from "./components/CommandPalette";
+import { RunStopScope } from "./lib/useRunStop";
+import RunStopScopeProvider from "./components/RunStopScopeProvider";
 import ConversationPane, { type PaneSlot } from "./components/ConversationPane";
 import type { ConversationRunsSnapshot } from "./components/ConversationView";
 import type { ModelConnectionGroup } from "./components/ModelPicker";
@@ -180,17 +182,28 @@ function readInitialSidebarExpanded(narrow: boolean): boolean {
 function AppShell() {
   const {
     conversations,
+    ownerSnapshot,
     loading,
     error,
     creating,
     working,
     reload,
-    create,
+    create: createConversation,
     rename,
     archive,
     restore,
-    remove,
+    remove: removeConversation,
   } = useConversations();
+  const runStopScope = useContext(RunStopScope);
+  useLayoutEffect(() => {
+    if (ownerSnapshot) runStopScope?.setOwners(ownerSnapshot);
+  }, [ownerSnapshot, runStopScope]);
+  const create = useCallback((workspaceRoot?: string | null) =>
+    createConversation(workspaceRoot, (id) => runStopScope?.ownerCreated(id)),
+  [createConversation, runStopScope]);
+  const remove = useCallback((id: number) =>
+    removeConversation(id, runStopScope?.captureOwnerRetirement(id)),
+  [removeConversation, runStopScope]);
   // Single provider/model/credential store shared by the Settings view and the
   // conversation composer, so the selection made in Settings is the selection
   // used when sending (FR-004).
@@ -493,6 +506,7 @@ function AppShell() {
   // After a successful import the conversation list is reloaded from the
   // backend (single source of truth) and the new conversation is opened.
   const handleImported = async (newId: number) => {
+    runStopScope?.ownerCreated(newId);
     await reload();
     tabs.open(newId);
     router.closeAll();
@@ -1725,7 +1739,12 @@ function AppShell() {
                 spendLimit={spendLimit}
                 autonomy={autonomy}
                 onClose={requestClose}
-                onDataCleared={() => void reload()}
+                onDataCleared={() => {
+                  // The existing native confirmation succeeded: this is a
+                  // real source teardown, not an empty list rendering state.
+                  runStopScope?.reset(true);
+                  void reload();
+                }}
                 initialSection={router.settingsSection}
                 onOpenImport={() => setImportOpen(true)}
                 onExportActive={exportActiveConversation}
@@ -1789,7 +1808,9 @@ function AppShell() {
 export default function App() {
   return (
     <LocaleProvider>
-      <AppShell />
+      <RunStopScopeProvider>
+        <AppShell />
+      </RunStopScopeProvider>
     </LocaleProvider>
   );
 }
