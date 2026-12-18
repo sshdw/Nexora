@@ -1209,6 +1209,33 @@ pub(crate) fn resolve_settings(
         entries.insert(key, entry);
     }
 
+    // A scoped provider switch must not reinterpret a lower-scope slug as
+    // a model on a different connection. Leave the stored preference intact.
+    if let Some((provider, source)) = entries
+        .get(SELECTED_PROVIDER_KEY)
+        .and_then(|entry| entry.value.clone().map(|value| (value, entry.source)))
+    {
+        if let Some(model) = entries.get_mut(SELECTED_MODEL_KEY) {
+            let inherited_provider = match (source, model.source) {
+                (SettingSource::Session, SettingSource::Project) => Some(
+                    filtered
+                        .values
+                        .get(SELECTED_PROVIDER_KEY)
+                        .or_else(|| personal_raw.get(SELECTED_PROVIDER_KEY)),
+                ),
+                (
+                    SettingSource::Session | SettingSource::Project,
+                    SettingSource::Personal | SettingSource::Default,
+                ) => Some(personal_raw.get(SELECTED_PROVIDER_KEY)),
+                _ => None,
+            };
+            if inherited_provider.is_some_and(|origin| origin != Some(&provider)) {
+                model.value = None;
+                model.source = source;
+            }
+        }
+    }
+
     ResolvedSettingsSnapshot {
         workspace_root: explicit_ws.map(|p| {
             crate::application::workspace::strip_verbatim(p)
@@ -1547,6 +1574,53 @@ mod stage4_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp ws");
         dir
+    }
+
+    #[test]
+    fn project_provider_cannot_borrow_a_model_from_an_unrelated_connection() {
+        let db = test_db();
+        let ws = temp_ws("scoped-provider");
+        project_dir::init_nexora_dir(&ws).expect("init .nexora");
+        let personal = SettingsService::new(&db);
+        personal
+            .write(SELECTED_PROVIDER_KEY, Some("openai"))
+            .unwrap();
+        personal
+            .write(SELECTED_MODEL_KEY, Some("common-slug"))
+            .unwrap();
+        let config = ws.join(".nexora/config.json");
+        std::fs::write(&config, r#"{"provider":{"selected":"groq"}}"#).unwrap();
+        let different = resolve_settings(&db, Some(&ws), None);
+        assert_eq!(
+            different.entries[SELECTED_PROVIDER_KEY].value.as_deref(),
+            Some("groq")
+        );
+        assert_eq!(
+            different.entries[SELECTED_MODEL_KEY].source,
+            SettingSource::Project
+        );
+        assert!(different.entries[SELECTED_MODEL_KEY].value.is_none());
+        assert_eq!(
+            personal.read(SELECTED_MODEL_KEY).unwrap().as_deref(),
+            Some("common-slug")
+        );
+        std::fs::write(
+            &config,
+            r#"{"provider":{"selected":"groq","model":"common-slug"}}"#,
+        )
+        .unwrap();
+        let explicit = resolve_settings(&db, Some(&ws), None);
+        assert_eq!(
+            explicit.entries[SELECTED_MODEL_KEY].value.as_deref(),
+            Some("common-slug")
+        );
+        let session = BTreeMap::from([(SELECTED_PROVIDER_KEY.to_string(), "gemini".to_string())]);
+        assert!(
+            resolve_settings(&db, Some(&ws), Some(&session)).entries[SELECTED_MODEL_KEY]
+                .value
+                .is_none()
+        );
+        std::fs::remove_dir_all(ws).unwrap();
     }
 
     #[test]

@@ -47,6 +47,9 @@ pub const APPEARANCE_THEME_KEY: &str = "appearance.theme";
 pub const SELECTED_PROVIDER_KEY: &str = "provider.selected";
 /// Settings key holding the selected model identifier.
 pub const SELECTED_MODEL_KEY: &str = "provider.model";
+/// Last explicitly chosen models keyed by personal connection, for recovery
+/// only. No runtime route is selected from this archive.
+pub const SAVED_PROVIDER_MODELS_KEY: &str = "provider.saved_models";
 /// Settings key holding the selected reasoning/thinking effort (`low`, `medium`, `high`, `xhigh`).
 pub const SELECTED_EFFORT_KEY: &str = "provider.effort";
 /// Settings key holding per-`(connection_id, model_id)` manual capability overrides (JSON object).
@@ -160,10 +163,11 @@ pub const MAX_SEARXNG_URL_LEN: usize = 2048;
 pub const MAX_MODEL_LEN: usize = 200;
 
 /// Every writable setting key that is not a `flags.*` flag.
-pub const BASE_KEYS: [&str; 26] = [
+pub const BASE_KEYS: [&str; 27] = [
     APPEARANCE_THEME_KEY,
     SELECTED_PROVIDER_KEY,
     SELECTED_MODEL_KEY,
+    SAVED_PROVIDER_MODELS_KEY,
     SELECTED_EFFORT_KEY,
     MODEL_CAPABILITY_OVERRIDES_KEY,
     AUTONOMY_KEY,
@@ -213,6 +217,8 @@ pub enum ConfigKey {
     SelectedProvider,
     /// [`SELECTED_MODEL_KEY`]
     SelectedModel,
+    /// [`SAVED_PROVIDER_MODELS_KEY`] (personal-only recovery).
+    SavedProviderModels,
     /// [`SELECTED_EFFORT_KEY`]
     SelectedEffort,
     /// [`MODEL_CAPABILITY_OVERRIDES_KEY`]
@@ -279,6 +285,7 @@ impl ConfigKey {
             Self::Theme => Some(APPEARANCE_THEME_KEY),
             Self::SelectedProvider => Some(SELECTED_PROVIDER_KEY),
             Self::SelectedModel => Some(SELECTED_MODEL_KEY),
+            Self::SavedProviderModels => Some(SAVED_PROVIDER_MODELS_KEY),
             Self::SelectedEffort => Some(SELECTED_EFFORT_KEY),
             Self::ModelCapabilityOverrides => Some(MODEL_CAPABILITY_OVERRIDES_KEY),
             Self::AccessProfile => Some(ACCESS_PROFILE_KEY),
@@ -343,6 +350,7 @@ pub fn classify_key(key: &str) -> Option<ConfigKey> {
         APPEARANCE_THEME_KEY => Some(ConfigKey::Theme),
         SELECTED_PROVIDER_KEY => Some(ConfigKey::SelectedProvider),
         SELECTED_MODEL_KEY => Some(ConfigKey::SelectedModel),
+        SAVED_PROVIDER_MODELS_KEY => Some(ConfigKey::SavedProviderModels),
         SELECTED_EFFORT_KEY => Some(ConfigKey::SelectedEffort),
         MODEL_CAPABILITY_OVERRIDES_KEY => Some(ConfigKey::ModelCapabilityOverrides),
         ACCESS_PROFILE_KEY => Some(ConfigKey::AccessProfile),
@@ -770,6 +778,24 @@ pub fn validate_setting(
             } else {
                 Err(invalid_value(key, value))
             }
+        }
+        Some(ConfigKey::SavedProviderModels) => {
+            let valid = value.len() <= 20_000
+                && serde_json::from_str::<std::collections::BTreeMap<String, String>>(value)
+                    .is_ok_and(|models| {
+                        models.len() <= 64
+                            && models.iter().all(|(connection, model)| {
+                                !connection.is_empty()
+                                    && connection.len() <= 64
+                                    && connection.bytes().all(|c| {
+                                        c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')
+                                    })
+                                    && is_valid_custom_model_id(model)
+                            })
+                    });
+            valid
+                .then_some(())
+                .ok_or_else(|| invalid_value(key, "[invalid saved-model map]"))
         }
         Some(ConfigKey::SelectedEffort) => is_valid_effort(value)
             .then_some(())

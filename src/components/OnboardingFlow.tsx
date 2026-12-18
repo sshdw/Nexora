@@ -22,7 +22,7 @@
 
 import { useEffect, useState } from "react";
 
-import { isCustomModelId, type ProvidersStore } from "../lib/useProviders";
+import type { ProvidersStore } from "../lib/useProviders";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import { useStrings } from "../lib/useLocale";
 import Button from "./Button";
@@ -96,16 +96,8 @@ export default function OnboardingFlow({
       if (!ok) return; // Error surfaces via providers.error; keep input.
       setApiKey("");
       setConnectDone(true);
-      // Make the connected provider the active selection (same defaulting
-      // as SettingsView provider change: keep a valid custom model,
-      // otherwise persist the provider default).
-      const keepCustom = providers.selectedModel
-        ? isCustomModelId(providers.selectedModel)
-        : false;
+      // Provider activation owns fresh default selection, never the visible order.
       await providers.selectProvider(activeProvider.supported.name);
-      if (!keepCustom && activeProvider.supported.models.length > 0) {
-        await providers.selectModel(activeProvider.supported.models[0]);
-      }
     } finally {
       setConnecting(false);
     }

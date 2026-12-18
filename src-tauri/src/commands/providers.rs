@@ -23,7 +23,7 @@ use crate::application::providers::ProviderHealth;
 use crate::application::providers::ProviderService;
 use crate::application::settings::SettingScope;
 use crate::infrastructure::database::Database;
-use crate::infrastructure::providers::{is_retired_cli_provider, SupportedProvider};
+use crate::infrastructure::providers::{is_retired_cli_provider, SelectableProvider};
 use crate::infrastructure::repository::providers::Provider;
 
 use super::error::{CommandError, ErrorKind};
@@ -33,8 +33,8 @@ use super::error::{CommandError, ErrorKind};
 /// read-only source of truth for provider/model selection; the UI never invents
 /// providers or models. Carries metadata only вЂ” never a credential.
 #[tauri::command]
-pub(crate) fn supported_providers() -> Vec<SupportedProvider> {
-    crate::infrastructure::providers::supported_providers()
+pub(crate) fn supported_providers() -> Vec<SelectableProvider> {
+    crate::infrastructure::providers::selectable_providers()
 }
 
 /// List all configured providers (metadata only, ordered by `id`).

@@ -159,42 +159,28 @@ pub(crate) struct RoutingProfile {
 }
 
 impl RoutingProfile {
-    /// Built-in default for `task`, derived from the build's
-    /// `supported_providers()` registry (the single source of truth, so the
-    /// UI never invents providers or models).
-    ///
-    /// Chat defaults to the first provider's first model; agent defaults to
-    /// that provider's first tool-capable model.
-    ///
-    /// Limitation: when the default provider lists no tool-capable model,
-    /// the agent default falls back to the first listed model, which
-    /// [`resolve_route`] then skips under `require_tools` (resolving to
-    /// [`None`]) rather than substituting another provider. The fallback arm
-    /// is defensive: `default_provider_lists_a_tool_capable_model` pins that
-    /// the registry head always lists one, so the arm is dead code in
-    /// practice. If that test ever fails, the defaults need an explicit
-    /// redesign — do not silently pick another provider here.
+    /// Fresh profiles may use an explicitly approved default. Never derive a
+    /// replacement from the next selectable model or another provider.
     #[must_use]
     pub(crate) fn default_for(task: TaskKind) -> Self {
-        // The match keeps the per-task selection point explicit so
-        // chat/agent can diverge further without changing call sites.
-        let require_tools = matches!(task, TaskKind::Agent);
-        let registry = crate::infrastructure::providers::supported_providers();
-        let Some(first) = registry.first() else {
+        let Some(first) = crate::infrastructure::providers::selectable_providers()
+            .into_iter()
+            .next()
+        else {
             return Self::default();
         };
-        let model = if require_tools {
-            crate::application::model_catalog::recommended_models(&first.name, true)
-                .into_iter()
-                .next()
-                .or_else(|| first.models.first().cloned())
-                .unwrap_or_default()
-        } else {
-            first.models.first().cloned().unwrap_or_default()
+        let Some(model) = first.default_model else {
+            return Self::default();
         };
+        if task == TaskKind::Agent
+            && !crate::application::model_catalog::model_info_for(&first.name, &model)
+                .supports_tools
+        {
+            return Self::default();
+        }
         Self {
             entries: vec![RouteEntry {
-                provider: first.name.clone(),
+                provider: first.name,
                 model,
             }],
         }
@@ -656,71 +642,18 @@ mod tests {
     }
 
     #[test]
-    fn defaults_come_from_the_supported_registry() {
+    fn retired_global_default_is_never_replaced_by_list_position() {
         for task in [TaskKind::Chat, TaskKind::Agent] {
             let profile = RoutingProfile::default_for(task);
-            assert_eq!(profile.entries.len(), 1);
-            let head = &profile.entries[0];
-            let registry = crate::infrastructure::providers::supported_providers();
-            let known = registry
-                .iter()
-                .find(|known| known.name == head.provider)
-                .expect("default provider must be registered");
-            assert!(known.models.contains(&head.model));
-            // Defaults resolve under both gating modes.
-            assert!(resolve_route(&profile.entries, false).is_some());
-            assert!(resolve_route(&profile.entries, true).is_some());
+            assert!(profile.entries.is_empty());
+            assert!(resolve_route(&profile.entries, false).is_none());
+            assert!(resolve_route(&profile.entries, true).is_none());
         }
-    }
-
-    #[test]
-    fn default_provider_lists_a_tool_capable_model() {
-        // Pins the `default_for` fallback arm as dead code in practice: the
-        // registry head always lists a tool-capable model, so the agent
-        // default never degrades to a model that resolves to None. If this
-        // fails, the defaults need an explicit redesign (see docs).
-        let registry = crate::infrastructure::providers::supported_providers();
-        let first = registry.first().expect("build must register a provider");
-        assert!(
-            !crate::application::model_catalog::recommended_models(&first.name, true).is_empty(),
-            "default provider {:?} must list a tool-capable model",
-            first.name
-        );
-    }
-
-    #[test]
-    fn agent_default_is_tool_capable_while_chat_default_is_first_listed() {
-        let registry = crate::infrastructure::providers::supported_providers();
-        let first = registry.first().expect("build must register a provider");
-        let chat = RoutingProfile::default_for(TaskKind::Chat);
-        assert_eq!(
-            chat.entries,
-            vec![entry(
-                &first.name,
-                first.models.first().cloned().unwrap_or_default().as_str()
-            )],
-            "chat default stays the registry head"
-        );
-        let agent = RoutingProfile::default_for(TaskKind::Agent);
-        assert_eq!(agent.entries.len(), 1);
-        let head = &agent.entries[0];
-        assert_eq!(head.provider, first.name);
-        // The agent default passes tool gating wherever the provider lists a
-        // tool-capable model; otherwise it falls back to the first model.
-        let gated = crate::application::model_catalog::recommended_models(&head.provider, true);
-        if gated.is_empty() {
-            assert_eq!(
-                head.model,
-                first.models.first().cloned().unwrap_or_default()
-            );
-        } else {
-            assert!(
-                gated.contains(&head.model),
-                "agent default {:?} must be tool-capable for {:?}",
-                head.model,
-                head.provider
-            );
-        }
+        // The saved profile stays byte-for-byte identifiable, rather than
+        // treating the historical first choice as permission to run the next.
+        let historical = [entry("openai", "gpt-5"), entry("openai", "gpt-4o")];
+        assert_eq!(resolve_route(&historical, false), Some(&historical[0]));
+        assert_eq!(resolve_route(&historical, true), Some(&historical[0]));
     }
 
     #[test]
