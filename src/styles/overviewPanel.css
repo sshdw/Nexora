@@ -23,64 +23,8 @@
   overflow: hidden;
 }
 
-@keyframes nex-inspector-docked-in {
-  from {
-    opacity: 0;
-    transform: translateX(16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes nex-inspector-docked-out {
-  from {
-    opacity: 1;
-    transform: translateX(0);
-  }
-  to {
-    opacity: 0;
-    transform: translateX(16px);
-  }
-}
-
-@keyframes nex-inspector-overlay-in {
-  from {
-    opacity: 0;
-    transform: translateX(100%);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes nex-inspector-overlay-out {
-  from {
-    opacity: 1;
-    transform: translateX(0);
-  }
-  to {
-    opacity: 0;
-    transform: translateX(100%);
-  }
-}
-
 .nex-inspector.is-docked {
   width: var(--inspector-width-default);
-  will-change: transform, opacity;
-}
-
-.nex-inspector.is-docked[data-state="open"] {
-  animation: nex-inspector-docked-in var(--nex-sys-motion-panel-enter-duration)
-    var(--ease-out) both;
-}
-
-.nex-inspector.is-docked[data-state="closed"] {
-  animation: nex-inspector-docked-out var(--nex-sys-motion-panel-exit-duration)
-    var(--ease-out) both;
-  pointer-events: none;
 }
 
 .nex-inspector.is-overlay {
@@ -93,18 +37,50 @@
   z-index: var(--nex-sys-z-popover);
   box-shadow: var(--nex-sys-elevation-level1);
   transform-origin: right center;
-  will-change: transform, opacity;
 }
 
-.nex-inspector.is-overlay[data-state="open"] {
-  animation: nex-inspector-overlay-in var(--nex-sys-motion-panel-enter-duration)
-    var(--ease-drawer) both;
-}
-
-.nex-inspector.is-overlay[data-state="closed"] {
-  animation: nex-inspector-overlay-out var(--nex-sys-motion-panel-exit-duration)
-    var(--ease-out) both;
+.nex-inspector[data-state="closed"] {
   pointer-events: none;
+}
+
+/* Reversing a close retargets the painted pose, rather than replaying
+   an entrance from the far edge. Layout and hit testing never animate. */
+@media (prefers-reduced-motion: no-preference) {
+  .nex-inspector.is-overlay {
+    transition:
+      opacity var(--motion-duration-modal) var(--ease-drawer),
+      transform var(--motion-duration-modal) var(--ease-drawer);
+  }
+
+  .nex-inspector.is-overlay[data-state="closed"] {
+    opacity: 0;
+    transform: translateX(100%);
+    transition-duration: var(--nex-sys-motion-panel-exit-duration);
+    transition-timing-function: var(--ease-out);
+  }
+
+  @starting-style {
+    .nex-inspector.is-overlay[data-state="open"] {
+      opacity: 0;
+      transform: translateX(100%);
+    }
+  }
+
+  /* The dock never slides over the thread; only its contents fade. */
+  .nex-inspector.is-docked .nex-inspector-content {
+    transition: opacity var(--nex-sys-motion-panel-enter-duration) var(--ease-out);
+  }
+
+  .nex-inspector.is-docked[data-state="closed"] .nex-inspector-content {
+    opacity: 0;
+    transition-duration: var(--nex-sys-motion-panel-exit-duration);
+  }
+
+  @starting-style {
+    .nex-inspector.is-docked[data-state="open"] .nex-inspector-content {
+      opacity: 0;
+    }
+  }
 }
 
 .nex-inspector.is-resizing {
@@ -266,21 +242,6 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.nex-inspector.is-docked .nex-inspector-content {
-  opacity: 1;
-  transform: translateX(0);
-  transition:
-    opacity var(--nex-sys-motion-panel-enter-duration) var(--ease-out),
-    transform var(--nex-sys-motion-panel-enter-duration) var(--ease-out);
-}
-
-@starting-style {
-  .nex-inspector.is-docked .nex-inspector-content {
-    opacity: 0;
-    transform: translateX(var(--space-sm));
-  }
 }
 
 .nex-inspector-pane {

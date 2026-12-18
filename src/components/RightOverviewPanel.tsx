@@ -337,6 +337,7 @@ export default function RightOverviewPanel({
       aria-label={t("inspector.regionAria")}
       data-mode={overlay ? "overlay" : "docked"}
       data-state={open ? "open" : "closed"}
+      inert={!open}
     >
       {!overlay && (
         <button
