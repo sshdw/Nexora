@@ -168,6 +168,41 @@ describe("context ring — value & Overview Context trigger", () => {
 });
 
 describe("context ring — unknown / zero window handling", () => {
+  it.each([0, 19_999, 20_000])("signals an assessed zero input budget at a raw window of %s", async (window) => {
+    mockStats.mockResolvedValueOnce(stats({
+      context_window: window,
+      context_limit: window,
+      usable_input_tokens: 0,
+      context_window_provenance: "api_metadata",
+    }));
+    const { container } = renderRing();
+    const trigger = await screen.findByRole("button", { name: "Context window: No usable input capacity" });
+    expect(trigger).toHaveAttribute("data-context", "exhausted");
+    expect(container.querySelector('[data-slot="tooltip-bubble"]')).toHaveTextContent(
+      "Context · No usable input capacity"
+    );
+  });
+
+  it("does not reuse an exhausted route while another route is loading", async () => {
+    mockStats.mockResolvedValueOnce(stats({
+      context_window: 20_000,
+      context_limit: 20_000,
+      usable_input_tokens: 0,
+    })).mockResolvedValueOnce(stats({
+      context_window: 20_001,
+      context_limit: 20_001,
+      usable_input_tokens: 1,
+    }));
+    const { rerender } = renderRing({ selectedConnectionId: "ollama", selectedModel: "same" });
+    await screen.findByRole("button", { name: "Context window: No usable input capacity" });
+    rerender(<LocaleProvider><ContextRing conversationId={7} revision="0"
+      selectedConnectionId="lmstudio" selectedModel="same" /></LocaleProvider>);
+    expect(screen.queryByRole("button", { name: "Context window: No usable input capacity" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Context window: 6% used" })).toHaveAttribute(
+      "data-context", "value"
+    );
+  });
+
   it("falls back to context_limit when context_window is null (never Unknown)", async () => {
     mockStats.mockResolvedValueOnce(
       stats({

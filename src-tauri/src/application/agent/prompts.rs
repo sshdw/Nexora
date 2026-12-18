@@ -140,8 +140,7 @@ pub(crate) struct AssemblyBudget<'a> {
     pub provider: &'a str,
     /// Model identifier (window resolution + tool gating).
     pub model: &'a str,
-    /// Model window override (`None` resolves via `context_limit_for`,
-    /// `Some(0)` disables budgeting — the legacy byte-identical path).
+    /// Assessed route window, with `None` retaining legacy unknown behavior.
     pub context_limit: Option<u64>,
     /// Lifecycle state framing the stage section (fixed vocabulary only).
     pub state: RunState,
@@ -159,7 +158,7 @@ impl AssemblyBudget<'_> {
         AssemblyBudget {
             provider: "",
             model: "",
-            context_limit: Some(0),
+            context_limit: None,
             state: RunState::Running,
             stage: None,
             project_instructions: None,
@@ -176,7 +175,7 @@ fn system_content_for(
     dropped: usize,
     action_summary: Option<&ActionSummary>,
     budget: &AssemblyBudget<'_>,
-) -> String {
+) -> Result<String, compaction::InputBudgetError> {
     // S11-09: place static project instructions first so the cacheable prefix
     // (system identity + project instructions) stays byte-stable across turns,
     // ahead of dynamic per-turn notes (omitted-message count, action memory).
@@ -218,7 +217,7 @@ fn system_content_for(
         tool_outputs: &[],
         history_summary: None,
     };
-    let assembled = assembly::assemble(&input);
+    let assembled = assembly::assemble(&input)?;
     let mut content = assembled
         .section(assembly::SectionKind::SystemIdentity)
         .unwrap_or("")
@@ -234,7 +233,7 @@ fn system_content_for(
             }
         }
     }
-    content
+    Ok(content)
 }
 
 /// Assemble the opening message sequence for a run: the fixed agent system
@@ -244,7 +243,7 @@ pub(crate) fn build_initial_messages(
     prior_messages: &[AiMessage],
     action_summary: Option<&ActionSummary>,
     user_request: &str,
-) -> Vec<AiMessage> {
+) -> Result<Vec<AiMessage>, compaction::InputBudgetError> {
     build_initial_messages_with_instructions(prior_messages, action_summary, None, user_request)
 }
 
@@ -254,7 +253,7 @@ pub(crate) fn build_initial_messages_with_instructions(
     action_summary: Option<&ActionSummary>,
     project_instructions: Option<&str>,
     user_request: &str,
-) -> Vec<AiMessage> {
+) -> Result<Vec<AiMessage>, compaction::InputBudgetError> {
     let mut budget = AssemblyBudget::unbounded();
     budget.project_instructions = project_instructions;
     build_initial_messages_budgeted(prior_messages, action_summary, user_request, &budget)
@@ -276,11 +275,11 @@ pub(crate) fn build_initial_messages_budgeted(
     action_summary: Option<&ActionSummary>,
     user_request: &str,
     budget: &AssemblyBudget<'_>,
-) -> Vec<AiMessage> {
+) -> Result<Vec<AiMessage>, compaction::InputBudgetError> {
+    let capacity =
+        compaction::InputCapacity::for_route(budget.provider, budget.model, budget.context_limit);
+    capacity.check(0)?;
     let windowed = history::window(prior_messages, history::DEFAULT_HISTORY_WINDOW);
-    let resolved =
-        assembly::resolve_context_limit(budget.provider, budget.model, budget.context_limit);
-    let usable = compaction::usable_context_tokens(resolved);
     let mut extra_dropped = 0_usize;
     let mut request_text = user_request.to_string();
     loop {
@@ -295,13 +294,16 @@ pub(crate) fn build_initial_messages_budgeted(
             }
         }
         let dropped_total = windowed.dropped.saturating_add(start);
-        let system_content = system_content_for(dropped_total, action_summary, budget);
+        let system_content = system_content_for(dropped_total, action_summary, budget)?;
         let retained = &windowed.messages[start..];
         let total = compaction::estimate_tokens(&system_content)
             .saturating_add(assembly::messages_size_tokens(retained))
             .saturating_add(compaction::estimate_tokens(&request_text));
-        if resolved == 0 || usable == 0 || total <= usable {
-            return render_opening(system_content, retained, &request_text);
+        let Some(usable) = capacity.tokens() else {
+            return Ok(render_opening(system_content, retained, &request_text));
+        };
+        if total <= usable {
+            return Ok(render_opening(system_content, retained, &request_text));
         }
         if start < windowed.messages.len() {
             extra_dropped = start.saturating_add(1);
@@ -312,8 +314,23 @@ pub(crate) fn build_initial_messages_budgeted(
         let system_tokens = compaction::estimate_tokens(&system_content);
         request_text =
             assembly::truncate_tail_to_budget(&request_text, usable.saturating_sub(system_tokens));
-        return render_opening(system_content, retained, &request_text);
+        capacity.check(
+            compaction::estimate_tokens(&system_content)
+                .saturating_add(compaction::estimate_tokens(&request_text)),
+        )?;
+        return Ok(render_opening(system_content, retained, &request_text));
     }
+}
+
+/// Request text and fixed instructions are mandatory before admission;
+/// optional carried history is fitted later.
+pub(crate) fn minimum_prompt_tokens(user_request: &str, is_plan: bool) -> u64 {
+    let system = if is_plan {
+        compaction::estimate_tokens(&format!("{AGENT_SYSTEM_PROMPT}{PLAN_MODE_INSTRUCTIONS}"))
+    } else {
+        compaction::estimate_tokens(AGENT_SYSTEM_PROMPT)
+    };
+    system.saturating_add(compaction::estimate_tokens(user_request))
 }
 
 /// Render the opening `[System, ..history.., User]` sequence.
@@ -666,13 +683,14 @@ mod tests {
             }],
         )]);
 
-        let legacy = build_initial_messages(&history, Some(&summary), "new question");
+        let legacy = build_initial_messages(&history, Some(&summary), "new question").unwrap();
         let budgeted = build_initial_messages_budgeted(
             &history,
             Some(&summary),
             "new question",
             &AssemblyBudget::unbounded(),
-        );
+        )
+        .unwrap();
         assert_eq!(
             budgeted, legacy,
             "unbounded budgeted build stays legacy-identical"
@@ -680,8 +698,8 @@ mod tests {
 
         // Empty-input shape matches too.
         assert_eq!(
-            build_initial_messages_budgeted(&[], None, "hi", &AssemblyBudget::unbounded()),
-            build_initial_messages(&[], None, "hi")
+            build_initial_messages_budgeted(&[], None, "hi", &AssemblyBudget::unbounded()).unwrap(),
+            build_initial_messages(&[], None, "hi").unwrap()
         );
     }
 
@@ -706,7 +724,8 @@ mod tests {
             stage: None,
             project_instructions: None,
         };
-        let messages = build_initial_messages_budgeted(&history, None, "current question", &budget);
+        let messages =
+            build_initial_messages_budgeted(&history, None, "current question", &budget).unwrap();
 
         assert_eq!(messages[0].role, AiRole::System);
         assert!(
@@ -747,16 +766,17 @@ mod tests {
     #[test]
     fn budgeted_stage_appends_fixed_vocabulary_after_legacy_content() {
         let history = vec![user_message("earlier question")];
-        let legacy = build_initial_messages(&history, None, "current question");
+        let legacy = build_initial_messages(&history, None, "current question").unwrap();
         let budget = AssemblyBudget {
             provider: "openai",
             model: "gpt-5.6-terra",
-            context_limit: Some(0),
+            context_limit: None,
             state: RunState::Running,
             stage: Some(crate::application::agent::pipeline::PipelineStage::Act),
             project_instructions: None,
         };
-        let messages = build_initial_messages_budgeted(&history, None, "current question", &budget);
+        let messages =
+            build_initial_messages_budgeted(&history, None, "current question", &budget).unwrap();
 
         assert_eq!(messages.len(), legacy.len());
         assert_eq!(
@@ -781,9 +801,10 @@ mod tests {
     #[test]
     fn budgeted_with_project_instructions_wires_workspace_guidance() {
         let history = vec![user_message("hello")];
-        let legacy = build_initial_messages(&history, None, "run checks");
+        let legacy = build_initial_messages(&history, None, "run checks").unwrap();
 
-        let without = build_initial_messages_with_instructions(&history, None, None, "run checks");
+        let without =
+            build_initial_messages_with_instructions(&history, None, None, "run checks").unwrap();
         assert_eq!(without, legacy);
 
         let with = build_initial_messages_with_instructions(
@@ -791,7 +812,8 @@ mod tests {
             None,
             Some("Follow repository test naming rules."),
             "run checks",
-        );
+        )
+        .unwrap();
         assert_eq!(with.len(), legacy.len());
         assert_eq!(with[0].role, AiRole::System);
         assert!(with[0].content.starts_with(AGENT_SYSTEM_PROMPT));

@@ -189,15 +189,6 @@ pub(crate) fn supports_tools_for(provider: &str, model: &str) -> bool {
     model_catalog::model_info_for(provider, model).supports_tools
 }
 
-/// Resolve the effective model window: the explicit override when present
-/// (`Some(0)` = unbounded — the legacy byte-identical path), otherwise the
-/// canonical [`context_limit_for`](crate::application::context_stats::context_limit_for)
-/// value for (`provider`, `model`).
-#[must_use]
-pub(crate) fn resolve_context_limit(provider: &str, model: &str, limit: Option<u64>) -> u64 {
-    limit.unwrap_or_else(|| context_stats::context_limit_for(Some(provider), Some(model)))
-}
-
 // ---------------------------------------------------------------------------
 // Stage context
 // ---------------------------------------------------------------------------
@@ -302,8 +293,7 @@ pub(crate) struct AssemblyInput<'a> {
     pub provider: &'a str,
     /// Model identifier (window resolution + tool gating).
     pub model: &'a str,
-    /// Model window override (`None` = canonical resolution, `Some(0)` =
-    /// unbounded passthrough).
+    /// Assessed route window. Zero is a known exhausted window.
     pub context_limit: Option<u64>,
     /// Lifecycle state framing the stage section.
     pub state: RunState,
@@ -424,34 +414,30 @@ fn newest_within_budget(
 
 /// Whether the requested size crosses the proactive threshold of `limit`.
 ///
-/// Thin wrapper over [`compaction::should_compact`] treating the estimate as
+/// Thin wrapper over [`compaction::should_compact_for_input_budget`] treating the estimate as
 /// the reported input tokens, so the 0.8 boundary, the strict-`>` trigger,
 /// and the dormant `0` window all match the governor exactly.
-fn crosses_proactive_threshold(estimated_tokens: u64, context_limit: u64) -> bool {
-    compaction::should_compact(
+fn crosses_proactive_threshold(estimated_tokens: u64, usable_input: u64) -> bool {
+    compaction::should_compact_for_input_budget(
         Some(TokenUsage {
             input_tokens: estimated_tokens,
             output_tokens: 0,
             cached_tokens: 0,
         }),
-        context_limit,
+        usable_input,
         compaction::COMPACTION_THRESHOLD,
     )
 }
 
-/// Assemble the fitted input window for `input`.
-///
-/// Never fails and — for any non-degenerate window — the returned estimate
-/// fits the usable tokens: overflow trims lowest-priority first and
-/// oldest-first within a section (history front-truncate, then oldest tool
-/// drops, then task/role front-truncate), leaving system identity and the
-/// current stage for last-resort content truncation only. A `Some(0)` window
-/// (and a window at/below the output reserve) passes everything through
-/// untouched with the hook dormant, mirroring the governor.
-#[must_use]
-pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
-    let context_limit = resolve_context_limit(input.provider, input.model, input.context_limit);
-    let usable = compaction::usable_context_tokens(context_limit);
+/// Assemble fitted sections. An unknown limit retains legacy pass-through;
+/// an assessed zero is an error, not an unbounded input.
+pub(crate) fn assemble(
+    input: &AssemblyInput<'_>,
+) -> Result<AssembledContext, compaction::InputBudgetError> {
+    let context_limit = input.context_limit.unwrap_or(0);
+    let capacity =
+        compaction::InputCapacity::for_route(input.provider, input.model, input.context_limit);
+    capacity.check(compaction::estimate_tokens(input.system_identity))?;
     let supports_tools = supports_tools_for(input.provider, input.model);
 
     let enveloped: Vec<String> = if supports_tools {
@@ -465,8 +451,7 @@ pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
     };
     let history_full = input.history_summary.unwrap_or("");
 
-    // Unbounded or degenerate windows pass through with the hook dormant.
-    if context_limit == 0 || usable == 0 {
+    let Some(usable) = capacity.tokens() else {
         let estimated = sections_total(
             input.system_identity,
             input.task_role,
@@ -479,7 +464,7 @@ pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
             .map(|stage| stage_context_text(stage, input.state));
         let estimated =
             estimated.saturating_add(stage_text.as_deref().map_or(0, compaction::estimate_tokens));
-        return render(
+        return Ok(render(
             input,
             input.system_identity.to_string(),
             input.task_role.to_string(),
@@ -488,11 +473,11 @@ pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
             history_full.to_string(),
             estimated,
             context_limit,
-            usable,
+            0,
             false,
             0,
-        );
-    }
+        ));
+    };
 
     let requested = sections_total(
         input.system_identity,
@@ -504,7 +489,7 @@ pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
         &enveloped,
         history_full,
     );
-    let proactive_compaction_needed = crosses_proactive_threshold(requested, context_limit);
+    let proactive_compaction_needed = crosses_proactive_threshold(requested, usable);
 
     let budgets = section_budgets_for_usable(usable);
     let fitted = fit_sections(
@@ -519,7 +504,7 @@ pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
         usable,
     );
 
-    render(
+    Ok(render(
         input,
         fitted.system_identity,
         fitted.task_role,
@@ -531,7 +516,7 @@ pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
         usable,
         proactive_compaction_needed,
         fitted.dropped_tools,
-    )
+    ))
 }
 
 /// Fitted section texts after the share and global passes.
@@ -727,19 +712,31 @@ impl ProactiveHook {
         Self::default()
     }
 
-    /// Poll the hook against `estimated_tokens` under `context_limit`.
+    #[cfg(test)]
+    pub(crate) fn poll(
+        &mut self,
+        estimated_tokens: u64,
+        context_limit: u64,
+    ) -> Result<bool, AgentError> {
+        self.poll_for_input_budget(
+            estimated_tokens,
+            compaction::usable_context_tokens(context_limit),
+        )
+    }
+
+    /// Poll the hook against `estimated_tokens` under a resolved input budget.
     ///
     /// # Errors
     ///
     /// Returns [`AgentError::ContextExhausted`] when the size still crosses
     /// the threshold after the hook already fired (recovery exhausted —
     /// terminal, distinct from the retryable provider overflow).
-    pub(crate) fn poll(
+    pub(crate) fn poll_for_input_budget(
         &mut self,
         estimated_tokens: u64,
-        context_limit: u64,
+        usable_input: u64,
     ) -> Result<bool, AgentError> {
-        if !crosses_proactive_threshold(estimated_tokens, context_limit) {
+        if !crosses_proactive_threshold(estimated_tokens, usable_input) {
             return Ok(false);
         }
         if self.fired {
@@ -768,7 +765,7 @@ mod tests {
         AssemblyInput {
             provider: "openai",
             model: "gpt-4o",
-            context_limit: None,
+            context_limit: Some(context_stats::OPENAI_CONTEXT_LIMIT),
             state: RunState::Running,
             stage: Some(PipelineStage::Act),
             system_identity: AGENT_SYSTEM_PROMPT,
@@ -779,12 +776,34 @@ mod tests {
     }
 
     #[test]
+    fn verified_gemini_input_limit_is_not_reduced_by_a_combined_window_reserve() {
+        for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"] {
+            let input = AssemblyInput {
+                provider: "gemini",
+                model,
+                context_limit: Some(120_000),
+                ..full_input(&[], None)
+            };
+            assert_eq!(assemble(&input).unwrap().usable_tokens, 120_000, "{model}");
+            let other = AssemblyInput {
+                provider: "lmstudio",
+                ..input
+            };
+            assert_eq!(
+                assemble(&other).unwrap().usable_tokens,
+                100_000,
+                "same slug, separate route"
+            );
+        }
+    }
+
+    #[test]
     fn section_order_is_pinned_identity_first_history_last() {
         let tools = [
             tool_output("read_file", "content-a"),
             tool_output("search_files", "content-b"),
         ];
-        let assembled = assemble(&full_input(&tools, Some("earlier work summary")));
+        let assembled = assemble(&full_input(&tools, Some("earlier work summary"))).unwrap();
 
         let kinds: Vec<SectionKind> = assembled
             .sections
@@ -851,7 +870,7 @@ mod tests {
             .map(|index| tool_output("read_file", &format!("MARKER-{index}-{big}")))
             .collect();
         let history = format!("HISTORY-OLD-START-{}", "y".repeat(100_000));
-        let assembled = assemble(&full_input(&tools, Some(&history)));
+        let assembled = assemble(&full_input(&tools, Some(&history))).unwrap();
 
         assert!(
             assembled.estimated_tokens <= assembled.usable_tokens,
@@ -1013,7 +1032,7 @@ mod tests {
         let listed = AssemblyInput {
             provider: "openai",
             model: "gpt-5",
-            context_limit: None,
+            context_limit: Some(context_stats::OPENAI_CONTEXT_LIMIT),
             state: RunState::Running,
             stage: None,
             system_identity: AGENT_SYSTEM_PROMPT,
@@ -1021,7 +1040,7 @@ mod tests {
             tool_outputs: &tools,
             history_summary: None,
         };
-        let assembled = assemble(&listed);
+        let assembled = assemble(&listed).unwrap();
         assert!(
             assembled.section(SectionKind::ToolOutputs).is_some(),
             "listed models keep the tools section"
@@ -1031,7 +1050,7 @@ mod tests {
             model: "mystery-model-9",
             ..listed
         };
-        let gated = assemble(&unlisted);
+        let gated = assemble(&unlisted).unwrap();
         assert_eq!(
             gated.section(SectionKind::ToolOutputs),
             None,
@@ -1065,7 +1084,7 @@ mod tests {
         let input = AssemblyInput {
             provider: "gemini",
             model: "gemini-2.5-flash-lite",
-            context_limit: None,
+            context_limit: Some(context_stats::GEMINI_LITE_CONTEXT_LIMIT),
             state: RunState::Running,
             stage: Some(PipelineStage::Review),
             system_identity: AGENT_SYSTEM_PROMPT,
@@ -1073,7 +1092,7 @@ mod tests {
             tool_outputs: &tools,
             history_summary: Some(&history),
         };
-        let assembled = assemble(&input);
+        let assembled = assemble(&input).unwrap();
 
         assert!(
             assembled.estimated_tokens <= assembled.usable_tokens,
@@ -1102,12 +1121,12 @@ mod tests {
     fn unbounded_window_passes_through_with_dormant_hook() {
         let tools = [tool_output("unknown_tool_xyz", "kept")];
         let input = AssemblyInput {
-            context_limit: Some(0),
+            context_limit: None,
             tool_outputs: &tools,
             history_summary: Some("summary"),
             ..full_input(&tools, Some("summary"))
         };
-        let assembled = assemble(&input);
+        let assembled = assemble(&input).unwrap();
 
         assert_eq!(assembled.context_limit, 0);
         assert_eq!(assembled.dropped_tool_outputs, 0);

@@ -284,10 +284,12 @@ export const ru: Record<StringKey, string> = {
   "workspace.branch.loadingAria": "Загрузка веток",
   "conv.contextWindow": "Контекстное окно",
   "conv.contextAria": "Контекстное окно: использовано {percent}%",
+  "conv.contextAriaExhausted": "Контекстное окно: Нет места для входных данных",
   "conv.contextAriaNa": "Контекстное окно: н/д",
   "conv.contextAriaUnknown": "Контекстное окно: Неизвестно",
   "conv.contextTooltip": "Контекст · {used} / {limit} ({percent}%)",
   "conv.contextTooltipUnknown": "Контекст · {used} / Неизвестно",
+  "conv.contextTooltipExhausted": "Контекст · Нет места для входных данных",
   "conv.contextTooltipNa": "Контекст · Нет данных о токенах",
   "conv.hintSend": "Enter — отправить · Shift+Enter — новая строка",
   "conv.hintSetup":

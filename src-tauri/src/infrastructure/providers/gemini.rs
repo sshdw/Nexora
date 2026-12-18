@@ -289,6 +289,8 @@ pub(crate) struct GenerateContentRequest {
 
 #[derive(Debug, Serialize)]
 struct GeminiGenerationConfig {
+    #[serde(rename = "maxOutputTokens", skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<u32>,
     #[serde(
         rename = "thinkingConfig",
         skip_serializing_if = "Option::is_none",
@@ -445,13 +447,11 @@ pub(crate) fn generate_content_request(
                 .collect(),
         }]
     };
-    // Upstream model preflight chooses the effort; this codec must never
-    // substitute a different level or request thought summaries as a side effect.
-    let generation_config = match request
-        .model_config
-        .as_ref()
-        .and_then(|cfg| cfg.effort.as_deref())
-    {
+    // An explicit output cap is independent of thinking. The provider's
+    // defaults still apply when no positive cap or effort was requested.
+    let config = request.model_config.as_ref();
+    let max_output_tokens = config.and_then(|cfg| cfg.max_tokens).filter(|n| *n > 0);
+    let thinking_config = match config.and_then(|cfg| cfg.effort.as_deref()) {
         None => None,
         Some(raw) => {
             let thinking_level = match raw {
@@ -460,11 +460,15 @@ pub(crate) fn generate_content_request(
                 "high" => "HIGH",
                 _ => return Err(GeminiError::InvalidRequest),
             };
-            Some(GeminiGenerationConfig {
-                thinking_config: Some(GeminiThinkingConfig { thinking_level }),
-            })
+            Some(GeminiThinkingConfig { thinking_level })
         }
     };
+    let generation_config = (max_output_tokens.is_some() || thinking_config.is_some()).then_some(
+        GeminiGenerationConfig {
+            max_output_tokens,
+            thinking_config,
+        },
+    );
     Ok(GenerateContentRequest {
         contents,
         system_instruction: system.map(|text| SystemInstruction {
@@ -1652,6 +1656,152 @@ mod tests {
                 generate_content_request(&req),
                 Err(GeminiError::InvalidRequest)
             ));
+        }
+    }
+
+    #[test]
+    fn native_gemini_only_sends_explicit_positive_output_caps_on_both_transports() {
+        for streaming in [false, true] {
+            let json = r#"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#;
+            let response = if streaming {
+                format!("data: {json}\n\n")
+            } else {
+                json.to_owned()
+            };
+            for (model, cap, effort, expected) in [
+                (
+                    "gemini-3.8-flash",
+                    Some(4_096),
+                    None,
+                    Some(serde_json::json!({
+                        "maxOutputTokens": 4096
+                    })),
+                ),
+                (
+                    "gemini-3.5-flash-lite",
+                    Some(8_192),
+                    Some("high"),
+                    Some(serde_json::json!({
+                        "maxOutputTokens": 8192,
+                        "thinkingConfig": {"thinkingLevel": "HIGH"}
+                    })),
+                ),
+                ("gemini-3.8-flash", Some(0), None, None),
+                ("gemini-3.5-flash-lite", None, None, None),
+            ] {
+                let (url, captured, server) = spawn_server(200, &response);
+                let executor = GeminiExecutor::with_endpoint(url);
+                let mut req = sample_request();
+                req.model = model.to_owned();
+                req.model_config = Some(
+                    ModelConfig::new(model)
+                        .with_effort(effort.map(str::to_owned))
+                        .with_max_tokens(cap),
+                );
+                let token = CancellationToken::new();
+                if streaming {
+                    executor.execute_stream_events(&req, "fixture-only", &token, &|_| {})
+                } else {
+                    executor.execute(&req, "fixture-only", &token)
+                }
+                .expect("synthetic Gemini response");
+                server.join().unwrap();
+                let raw = captured.recv().unwrap();
+                let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                let wire: serde_json::Value = serde_json::from_slice(&raw[end..]).unwrap();
+                assert_eq!(
+                    wire.get("generationConfig").cloned(),
+                    expected,
+                    "{model} streaming={streaming} explicit cap={cap:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn native_gemini_retains_opaque_tool_signatures_on_both_transports() {
+        let tool_turn = r#"{"candidates":[{"content":{"parts":[
+            {"text":"Checking"},
+            {"functionCall":{"name":"inspect_fixture","args":{"key":"one"}},"thoughtSignature":"synthetic-opaque-marker"}
+        ]}}]}"#;
+        let finished = r#"{"candidates":[{"content":{"parts":[{"text":"complete"}]}}]}"#;
+        for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"] {
+            for streaming in [false, true] {
+                let call = |request: &AiRequest, response: &str| {
+                    let payload = if streaming {
+                        let json: serde_json::Value = serde_json::from_str(response).unwrap();
+                        format!("data: {json}\n\n")
+                    } else {
+                        response.to_owned()
+                    };
+                    let (url, captured, server) = spawn_server(200, &payload);
+                    let executor = GeminiExecutor::with_endpoint(url);
+                    let token = CancellationToken::new();
+                    let answer = if streaming {
+                        executor.execute_stream_events(request, "fixture-only", &token, &|_| {})
+                    } else {
+                        executor.execute(request, "fixture-only", &token)
+                    }
+                    .expect("synthetic Gemini reply");
+                    server.join().unwrap();
+                    let raw = captured.recv().unwrap();
+                    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                    let wire: serde_json::Value = serde_json::from_slice(&raw[end..]).unwrap();
+                    (answer, wire)
+                };
+                let mut request = sample_request();
+                request.model = model.to_owned();
+                request.tools = std::sync::Arc::new(vec![ToolDefinition {
+                    name: "inspect_fixture".to_owned(),
+                    description: "Inspect a synthetic test item.".to_owned(),
+                    parameters: serde_json::json!({
+                        "type": "object", "properties": {"key": {"type": "string"}}
+                    }),
+                }]);
+                let (answer, initial_wire) = call(&request, tool_turn);
+                assert!(initial_wire.get("generationConfig").is_none());
+                assert_eq!(answer.tool_calls.len(), 1);
+                let tool = &answer.tool_calls[0];
+                let messages = std::sync::Arc::get_mut(&mut request.messages).unwrap();
+                messages.push(AiMessage {
+                    role: AiRole::Assistant,
+                    content: answer.content.clone(),
+                    attachments: Vec::new(),
+                    tool_calls: answer.tool_calls.clone(),
+                    tool_result: None,
+                });
+                messages.push(AiMessage {
+                    role: AiRole::Tool,
+                    content: String::new(),
+                    attachments: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_result: Some(AiToolResult {
+                        call_id: tool.id.clone(),
+                        name: tool.name.clone(),
+                        content: "fixture observation".to_owned(),
+                    }),
+                });
+                let (answer, wire) = call(&request, finished);
+                assert_eq!(answer.content, "complete", "{model} stream={streaming}");
+                assert_eq!(
+                    wire["contents"][2]["parts"][1],
+                    serde_json::json!({
+                        "functionCall": {"name": "inspect_fixture", "args": {"key": "one"}},
+                        "thoughtSignature": "synthetic-opaque-marker"
+                    })
+                );
+                assert_eq!(
+                    wire["contents"][3]["parts"][0],
+                    serde_json::json!({
+                        "functionResponse": {"name": "inspect_fixture", "response": {
+                            "output": "fixture observation"
+                        }}
+                    })
+                );
+                assert_eq!(wire["contents"][2]["role"], "model");
+                assert_eq!(wire["contents"][3]["role"], "user");
+                assert!(wire.get("generationConfig").is_none());
+            }
         }
     }
 

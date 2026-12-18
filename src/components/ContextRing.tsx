@@ -71,10 +71,15 @@ export default function ContextRing({
   contextOpen = false,
 }: ContextRingProps) {
   const { t } = useStrings();
-  const [stats, setStats] = useState<ConversationContextStats | null>(null);
+  const scope = JSON.stringify([conversationId, selectedConnectionId, selectedModel]);
+  const [receipt, setReceipt] = useState<{
+    scope: string;
+    stats: ConversationContextStats;
+  } | null>(null);
+  const stats = receipt?.scope === scope ? receipt.stats : null;
 
   const fetchStats = useCallback(async () => {
-    const hasSelection = Boolean(selectedConnectionId && selectedModel);
+    const hasSelection = Boolean(selectedConnectionId || selectedModel);
     return hasSelection
       ? conversationContextStats(conversationId, {
           connectionId: selectedConnectionId,
@@ -87,25 +92,27 @@ export default function ContextRing({
     let cancelled = false;
     fetchStats()
       .then((next) => {
-        if (!cancelled) setStats(next);
+        if (!cancelled) setReceipt({ scope, stats: next });
       })
       .catch(() => {
-        if (!cancelled) setStats(null);
+        if (!cancelled) setReceipt(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [fetchStats, revision]);
+  }, [fetchStats, revision, scope]);
 
   const resolvedWindow = resolveContextWindow(stats);
-  const windowUnknown = stats !== null && resolvedWindow === null;
-  const known = stats !== null && stats.has_token_data && !windowUnknown;
+  const exhausted = stats?.usable_input_tokens === 0;
+  const windowUnknown = !exhausted && stats !== null && resolvedWindow === null;
+  const known = !exhausted && stats !== null && stats.has_token_data && !windowUnknown;
   const percent = known ? resolveUsagePercent(stats, resolvedWindow) : null;
   const displayPercent =
     percent !== null ? formatUsagePercent(percent) : null;
 
-  const tooltipLabel =
-    known && stats !== null && resolvedWindow !== null && displayPercent !== null
+  const tooltipLabel = exhausted
+    ? t("conv.contextTooltipExhausted")
+    : known && stats !== null && resolvedWindow !== null && displayPercent !== null
       ? t("conv.contextTooltip", {
           used: formatCompactTokens(stats.total_tokens),
           limit: formatCompactTokens(resolvedWindow),
@@ -117,8 +124,9 @@ export default function ContextRing({
           })
         : t("conv.contextTooltipNa");
 
-  const label =
-    known && displayPercent !== null
+  const label = exhausted
+    ? t("conv.contextAriaExhausted")
+    : known && displayPercent !== null
       ? t("conv.contextAria", { percent: displayPercent })
       : windowUnknown
         ? t("conv.contextAriaUnknown")
@@ -135,7 +143,7 @@ export default function ContextRing({
         }
         aria-label={label}
         aria-pressed={contextOpen || undefined}
-        data-context={known ? "value" : windowUnknown ? "unknown" : "na"}
+        data-context={exhausted ? "exhausted" : known ? "value" : windowUnknown ? "unknown" : "na"}
         onClick={onToggleContext}
       >
         <ContextRingIcon percent={percent} size={16} />
