@@ -178,6 +178,7 @@ function readInitialSidebarExpanded(narrow: boolean): boolean {
 }
 
 function AppShell() {
+  const appRef = useRef<HTMLDivElement>(null);
   const {
     conversations,
     loading,
@@ -546,13 +547,28 @@ function AppShell() {
     [router]
   );
 
+  const closeInspector = useCallback(() => {
+    const app = appRef.current;
+    // Move existing panel focus before the exit makes it inert (or unmounts
+    // immediately under reduced motion). Do not take focus from the workspace.
+    if (
+      app?.isConnected &&
+      app.querySelector(".nex-inspector")?.contains(document.activeElement)
+    ) {
+      app
+        .querySelector<HTMLButtonElement>("[data-inspector-toggle]")
+        ?.focus({ preventScroll: true });
+    }
+    setInspectorOpen(false);
+  }, []);
+
   const toggleInspector = useCallback(() => {
     if (inspectorOpen) {
-      setInspectorOpen(false);
+      closeInspector();
       return;
     }
     openInspector();
-  }, [inspectorOpen, openInspector]);
+  }, [closeInspector, inspectorOpen, openInspector]);
 
   const toggleTerminal = useCallback(() => {
     if (router.hasOverlay) {
@@ -561,11 +577,11 @@ function AppShell() {
       return;
     }
     if (inspectorOpen && inspectorTab === "terminal") {
-      setInspectorOpen(false);
+      closeInspector();
       return;
     }
     openInspector("terminal");
-  }, [router, inspectorOpen, inspectorTab, openInspector]);
+  }, [router, closeInspector, inspectorOpen, inspectorTab, openInspector]);
 
   const toggleContextInspector = useCallback(() => {
     if (router.hasOverlay) {
@@ -574,11 +590,11 @@ function AppShell() {
       return;
     }
     if (inspectorOpen && inspectorTab === "context") {
-      setInspectorOpen(false);
+      closeInspector();
       return;
     }
     openInspector("context");
-  }, [router, inspectorOpen, inspectorTab, openInspector]);
+  }, [router, closeInspector, inspectorOpen, inspectorTab, openInspector]);
 
   const handleOpenFile = useCallback(
     (path: string) => {
@@ -1545,7 +1561,10 @@ function AppShell() {
 
   return (
     <SnackbarProvider>
-      <div className={showFullOverlays ? "nex-app is-full-overlay" : "nex-app"}>
+      <div
+        ref={appRef}
+        className={showFullOverlays ? "nex-app is-full-overlay" : "nex-app"}
+      >
         <a className="nex-skip-link" href="#nex-main-content">
           {t("app.skipLink")}
         </a>
@@ -1672,7 +1691,7 @@ function AppShell() {
                 open={inspectorOpen}
                 activeTab={inspectorTab}
                 onTabChange={setInspectorTab}
-                onClose={() => setInspectorOpen(false)}
+                onClose={closeInspector}
                 overlay={narrowViewport}
                 width={inspectorWidth}
                 onWidthChange={handleInspectorWidthChange}

@@ -1351,6 +1351,81 @@ describe("App — Stage5 PR5A shell integration", () => {
     }
   });
 
+  it.each([
+    { width: 960, reduce: false },
+    { width: 1440, reduce: false },
+    { width: 960, reduce: true },
+    { width: 1440, reduce: true },
+  ])(
+    "restores focus from the closing Inspector at $width px (reduced motion: $reduce)",
+    async ({ width, reduce }) => {
+      const previousWidth = window.innerWidth;
+      const previousMatchMedia = window.matchMedia;
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: width,
+      });
+      window.matchMedia = (query) =>
+        query === "(prefers-reduced-motion: reduce)"
+          ? { ...previousMatchMedia(query), matches: reduce }
+          : previousMatchMedia(query);
+      try {
+        render(<App />);
+        const draft = await screen.findByRole("textbox", { name: "Message" });
+        const overview = screen.getByRole("button", { name: "Overview" });
+
+        // Opening with the global shortcut must not take focus from the draft.
+        act(() => draft.focus());
+        fireEvent.keyDown(draft, { key: "o", ctrlKey: true, altKey: true });
+        const panel = await screen.findByLabelText("Overview panel");
+        expect(draft).toHaveFocus();
+
+        if (width < 1180) {
+          const tab = within(panel).getByRole("tab", { name: "Subagents" });
+          act(() => tab.focus());
+          fireEvent.keyDown(tab, { key: "ArrowRight" });
+          const tasks = within(panel).getByRole("tab", {
+            name: "Background Tasks",
+          });
+          expect(tasks).toHaveFocus();
+          fireEvent.keyDown(tasks, { key: "Escape" });
+        } else {
+          const close = within(panel).getByRole("button", {
+            name: "Close overview panel",
+          });
+          act(() => close.focus());
+          // jsdom does not synthesize an activation click for Enter.
+          fireEvent.click(close);
+        }
+
+        expect(overview).toHaveFocus();
+        expect(overview).toHaveAttribute("aria-pressed", "false");
+        if (reduce) {
+          expect(panel).not.toBeInTheDocument();
+        } else {
+          expect(panel).toHaveAttribute("inert");
+        }
+        await waitFor(() => expect(panel).not.toBeInTheDocument());
+        expect(overview).toHaveFocus();
+
+        // Closing from outside leaves the currently focused control alone.
+        fireEvent.click(overview);
+        const reopened = await screen.findByLabelText("Overview panel");
+        act(() => draft.focus());
+        fireEvent.keyDown(draft, { key: "o", ctrlKey: true, altKey: true });
+        expect(draft).toHaveFocus();
+        await waitFor(() => expect(reopened).not.toBeInTheDocument());
+        expect(draft).toHaveFocus();
+      } finally {
+        window.matchMedia = previousMatchMedia;
+        Object.defineProperty(window, "innerWidth", {
+          configurable: true,
+          value: previousWidth,
+        });
+      }
+    }
+  );
+
   it("renders Settings inside a centered modal while keeping Dock, Tabs, and conversation mounted underneath", async () => {
     render(<App />);
     await screen.findByRole("textbox", { name: "Message" });
