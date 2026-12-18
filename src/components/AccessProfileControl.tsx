@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { AccessProfile } from "../lib/tauri";
 import type {
   AccessProfileStore,
@@ -6,7 +6,6 @@ import type {
 } from "../lib/useAccessProfile";
 import { useStrings } from "../lib/useLocale";
 import SegmentedGroup from "./SegmentedGroup";
-import ComposerAutonomyHint from "./ComposerAutonomyHint";
 import ConfirmDialog from "./ConfirmDialog";
 import {
   CheckIcon,
@@ -42,6 +41,10 @@ export default function AccessProfileControl({
   onProfileChange,
   showLabel = true,
   segmentedClassName,
+  activationLocked = false,
+  feedbackScope,
+  saveCompletionId,
+  onSaveCompletionShown,
   variant = "segmented",
 }: {
   store: AccessProfileStore;
@@ -51,13 +54,45 @@ export default function AccessProfileControl({
   ) => Promise<string | null>;
   showLabel?: boolean;
   segmentedClassName?: string;
+  activationLocked?: boolean;
+  feedbackScope?: string | object;
+  saveCompletionId?: number;
+  onSaveCompletionShown?: (id: number) => void;
   variant?: "segmented" | "list";
 }) {
   const { t } = useStrings();
   const baseId = useId();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [confirmFullAccessOpen, setConfirmFullAccessOpen] = useState(false);
-  const disabled = store.loading || store.saving;
+  const [confirmationFailure, setConfirmationFailure] = useState<{
+    scope: typeof feedbackScope;
+    message: string;
+  } | null>(null);
+  const scopedConfirmationFailure = confirmationFailure?.scope === feedbackScope
+    ? confirmationFailure : null;
+  const [presentedSave, setPresentedSave] = useState<{
+    id: number;
+    scope: typeof feedbackScope;
+  } | null>(null);
+  useEffect(() => {
+    if (saveCompletionId !== undefined && !store.saving && !confirmFullAccessOpen) {
+      // Present in an already-mounted live region, after Full confirmation
+      // has released its inert background. Then consume this operation's
+      // ID so a modal or pane re-entry cannot publish it again.
+      if (presentedSave?.id === saveCompletionId && presentedSave.scope === feedbackScope) {
+        onSaveCompletionShown?.(saveCompletionId);
+      } else {
+        setPresentedSave({ id: saveCompletionId, scope: feedbackScope });
+      }
+    } else if (presentedSave && (
+      presentedSave.scope !== feedbackScope || store.saving || confirmFullAccessOpen
+    )) {
+      setPresentedSave(null);
+    }
+  }, [saveCompletionId, store.saving, confirmFullAccessOpen, feedbackScope,
+    presentedSave, onSaveCompletionShown]);
+  const writeLocked = activationLocked || store.saving;
+  const disabled = store.loading || writeLocked;
 
   const applyProfile = (
     target: AccessProfile,
@@ -68,6 +103,7 @@ export default function AccessProfileControl({
   };
 
   const requestProfile = (target: AccessProfile) => {
+    setPresentedSave(null);
     if (
       target === "full_access" &&
       !store.fullAccessAcknowledged &&
@@ -76,15 +112,20 @@ export default function AccessProfileControl({
       setConfirmFullAccessOpen(true);
       return;
     }
+    setConfirmationFailure(null);
     void applyProfile(target);
   };
 
   const handleConfirmFullAccess = async () => {
+    setConfirmationFailure(null);
     const err = await applyProfile("full_access", {
       acknowledgeFullAccess: true,
+      ...(variant === "segmented" ? { failurePresentation: "caller" as const } : {}),
     });
     if (!err) {
       setConfirmFullAccessOpen(false);
+    } else if (variant === "segmented") {
+      setConfirmationFailure({ scope: feedbackScope, message: err });
     }
   };
 
@@ -94,9 +135,13 @@ export default function AccessProfileControl({
       body={t("access.fullAccessConfirmBody")}
       confirmLabel={t("access.fullAccessConfirmAction")}
       danger
-      busy={store.saving}
+      busy={writeLocked}
+      error={scopedConfirmationFailure?.message}
       onConfirm={() => void handleConfirmFullAccess()}
-      onCancel={() => setConfirmFullAccessOpen(false)}
+      onCancel={() => {
+        setConfirmationFailure(null);
+        setConfirmFullAccessOpen(false);
+      }}
     />
   ) : null;
 
@@ -133,9 +178,10 @@ export default function AccessProfileControl({
                 aria-label={title}
                 aria-describedby={descId}
                 tabIndex={selected ? 0 : -1}
-                disabled={disabled}
+                disabled={store.loading}
+                aria-disabled={writeLocked || undefined}
                 className="nex-access-option"
-                onClick={() => requestProfile(profile)}
+                onClick={() => { if (!disabled) requestProfile(profile); }}
                 onKeyDown={(event) => {
                   if (disabled) return;
                   if (event.key === "ArrowDown" || event.key === "ArrowRight") {
@@ -193,7 +239,7 @@ export default function AccessProfileControl({
   }
 
   return (
-    <div className="nex-settings-field" aria-busy={disabled}>
+    <div className="nex-settings-field">
       {showLabel && (
         <span className="nex-settings-label">{t("access.label")}</span>
       )}
@@ -202,27 +248,42 @@ export default function AccessProfileControl({
         label={t("access.label")}
         semantics="radio"
         value={store.profile}
+        activationLocked={writeLocked}
+        aria-busy={store.saving || undefined}
         onChange={requestProfile}
         options={ACCESS_PROFILES.map((profile) => ({
           value: profile,
           label: t(`access.${profile}`),
-          disabled,
+          disabled: store.loading,
         }))}
       />
-      <ComposerAutonomyHint
-        mode={store.profile}
-        text={t(`access.hint.${store.profile}`)}
-      />
-      {store.saving && (
+      {/* Stack the localized hints in one track. Its intrinsic height follows
+          the longest translation at the actual pane width, not the active mode. */}
+      <div className="nex-access-hints">
+        {ACCESS_PROFILES.map((profile) => (
+          <span
+            key={profile}
+            className="nex-autonomy-explain"
+            aria-hidden={profile !== store.profile || undefined}
+          >
+            {t(`access.hint.${profile}`)}
+          </span>
+        ))}
+      </div>
+      <div className="nex-access-feedback">
         <p className="nex-settings-hint" role="status">
-          {t("access.saving")}
+          {store.saving
+            ? t("access.saving")
+            : presentedSave && presentedSave.scope === feedbackScope && !confirmFullAccessOpen
+              ? <span key={presentedSave.id}>{t("access.saved")}</span>
+              : null}
         </p>
-      )}
-      {store.error && (
-        <p className="nex-settings-error" role="alert">
-          {store.error}
-        </p>
-      )}
+        {store.error && !store.saving && (
+          <p className="nex-settings-error" role="alert" tabIndex={0}>
+            {store.error}
+          </p>
+        )}
+      </div>
       {confirmModal}
     </div>
   );

@@ -4,6 +4,7 @@
 
 import type { Locale } from "../../lib/strings";
 import type { AccessProfile, ResolvedSettingEntry } from "../../lib/tauri";
+import type { SetAccessProfileOptions } from "../../lib/useAccessProfile";
 import type { AutonomyStore } from "../../lib/useAutonomy";
 import type { SpendLimitStore } from "../../lib/useSpendLimit";
 import { useStrings } from "../../lib/useLocale";
@@ -19,10 +20,18 @@ export interface AgentSectionProps {
   spendValue: string;
   onSpendDraftChange: (value: string) => void;
   onSpendCommit: () => void;
+  accessWriteLocked?: boolean;
+  accessFeedback?: {
+    saving: boolean;
+    error: string | null;
+    scope: string | object;
+    completionId?: number;
+    onCompletionShown: (id: number) => void;
+  };
   effectiveAccessProfile?: AccessProfile;
   onAccessProfileChange?: (
     profile: AccessProfile,
-    options?: { acknowledgeFullAccess?: boolean }
+    options?: SetAccessProfileOptions
   ) => Promise<string | null> | void;
   resolvedEntries?: Record<string, ResolvedSettingEntry> | null;
   workspaceRoot: string | null;
@@ -35,6 +44,8 @@ export default function AgentSection({
   spendValue,
   onSpendDraftChange,
   onSpendCommit,
+  accessWriteLocked,
+  accessFeedback,
   effectiveAccessProfile,
   onAccessProfileChange,
   resolvedEntries,
@@ -46,10 +57,11 @@ export default function AgentSection({
     effectiveAccessProfile !== undefined || onAccessProfileChange !== undefined
       ? {
           ...autonomy.access,
+          ...accessFeedback,
           profile: effectiveAccessProfile ?? autonomy.access.profile,
           setProfile: async (
             profile: AccessProfile,
-            options?: { acknowledgeFullAccess?: boolean }
+            options?: SetAccessProfileOptions
           ) => {
             if (onAccessProfileChange) {
               const result = await onAccessProfileChange(profile, options);
@@ -84,7 +96,14 @@ export default function AgentSection({
             </div>
           </div>
           <div className="nex-settings-row-control">
-            <AccessProfileControl store={accessStore} showLabel={false} />
+            <AccessProfileControl
+              store={accessStore}
+              showLabel={false}
+              activationLocked={accessWriteLocked}
+              feedbackScope={accessFeedback?.scope}
+              saveCompletionId={accessFeedback?.completionId}
+              onSaveCompletionShown={accessFeedback?.onCompletionShown}
+            />
           </div>
         </div>
 

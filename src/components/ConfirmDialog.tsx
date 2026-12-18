@@ -21,6 +21,7 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   danger?: boolean;
   busy?: boolean;
+  error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -32,6 +33,7 @@ export default function ConfirmDialog({
   cancelLabel,
   danger = false,
   busy = false,
+  error,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -40,6 +42,7 @@ export default function ConfirmDialog({
     <ModalShell title={title} busy={busy} onClose={onCancel}>
       <div className="nex-io-body">
         <p className="nex-io-hint">{body}</p>
+        {error && <p className="nex-settings-error" role="alert">{error}</p>}
       </div>
       <div className="nex-dialog-actions">
         <Button variant="quiet" onClick={onCancel} disabled={busy}>

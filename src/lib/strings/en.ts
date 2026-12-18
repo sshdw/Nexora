@@ -31,6 +31,7 @@ export const en = {
     "In Full access mode, the agent will edit files, run shell commands, call MCP tools, and access the internet without asking for per-action confirmation. Explicit Deny rules, secret protection, budgets, Stop, and prompt-injection pauses remain active.",
   "access.fullAccessConfirmAction": "Enable Full Access",
   "access.saving": "Saving access profile…",
+  "access.saved": "Access profile saved.",
   "access.saveFailed":
     "Could not save the access profile. The previous profile was restored.",
   "agent.allowOnce": "Allow once",
