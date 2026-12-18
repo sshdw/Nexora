@@ -207,7 +207,10 @@ describe("McpSection (M18 / P26)", () => {
       expect(screen.getByText("Streamable HTTP")).toBeInTheDocument()
     );
 
-    fireEvent.click(screen.getByText("Streamable HTTP"));
+    const http = screen.getByRole("radio", { name: "Streamable HTTP" });
+    const marker = http.closest("[role=radiogroup]")?.querySelector(".nex-seg-indicator");
+    expect(marker).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(http);
     fireEvent.change(screen.getByLabelText("Server name"), {
       target: { value: "remote" },
     });

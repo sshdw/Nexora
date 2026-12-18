@@ -490,7 +490,6 @@ export default function McpSection({ resolvedEntry }: McpSectionProps) {
           </span>
           <SegmentedGroup
             labelledBy="mcp-transport-label"
-            indicator={false}
             value={transport}
             onChange={(value) => setTransport(value as McpTransportKind)}
             options={[
