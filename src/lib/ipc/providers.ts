@@ -23,6 +23,12 @@ export interface SupportedProvider {
   name: string;
   display_name: string;
   models: string[];
+  /** The approved fresh-config choice; null is intentionally no default. */
+  default_model?: string | null;
+  /** Historical IDs on this exact connection, never selectable suggestions. */
+  retired_models?: string[];
+  redirected_models?: string[];
+  grandfathered_models?: string[];
 }
 
 /** List all configured providers (metadata only) via `list_providers`. */

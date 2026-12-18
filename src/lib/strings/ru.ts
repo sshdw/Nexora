@@ -684,6 +684,8 @@ export const ru: Record<StringKey, string> = {
   "settings.customModelPh": "напр. vendor/model-variant",
   "settings.customModelHint":
     "ID из списка или свой: 1–200 символов A–Z a–z 0–9 . _ / : - +. Используйте точный ID модели из списка моделей вашего провайдера или его дашборда.",
+  "settings.modelSelectionUnavailable": "Эту модель больше нельзя выбрать для этого подключения.",
+  "settings.capabilitiesUnknown": "Возможности этой модели в данном подключении неизвестны.",
   "settings.capabilitiesHeading": "Возможности модели и переопределения",
   "settings.capabilitiesProvenance": "Источник: {source}",
   "settings.capabilitiesContext": "Контекстное окно (токены)",

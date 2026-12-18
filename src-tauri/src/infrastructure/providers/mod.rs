@@ -61,6 +61,49 @@ pub(crate) fn supported_providers() -> Vec<SupportedProvider> {
         .collect()
 }
 
+/// Public selection UI projection. It is not the execution or saved-ID
+/// registry, and a model's display position does not confer default authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SelectableProvider {
+    pub name: String,
+    pub display_name: String,
+    pub models: Vec<String>,
+    pub default_model: Option<String>,
+    pub retired_models: &'static [&'static str],
+    pub redirected_models: &'static [&'static str],
+    pub grandfathered_models: &'static [&'static str],
+}
+
+/// A removed default is intentionally unset until a verified successor is
+/// explicitly recorded; never choose the next commercial/usable row.
+pub(crate) fn selectable_providers() -> Vec<SelectableProvider> {
+    provider_schemas()
+        .into_iter()
+        .map(|(name, display_name, known_models)| {
+            let models = known_models
+                .iter()
+                .copied()
+                .filter(|model| !catalog::is_saved_only_model(name, model))
+                .map(ToString::to_string)
+                .collect();
+            let default_model = catalog::new_configuration_default(name)
+                .filter(|model| {
+                    known_models.contains(model) && !catalog::is_saved_only_model(name, model)
+                })
+                .map(ToString::to_string);
+            SelectableProvider {
+                name: name.to_string(),
+                display_name: display_name.to_string(),
+                models,
+                default_model,
+                retired_models: catalog::retired_models(name),
+                redirected_models: catalog::redirected_models(name),
+                grandfathered_models: catalog::grandfathered_models(name),
+            }
+        })
+        .collect()
+}
+
 /// Look up the estimated cost rate for (`provider`, `model`): input/output
 /// micro-USD per 1M tokens from the provider's hardcoded `MODEL_RATES`
 /// table (abstract units matching `RunBudget`; estimates, never live pricing).
@@ -210,6 +253,61 @@ mod tests {
                 provider.name
             );
         }
+    }
+
+    #[test]
+    fn fresh_offers_do_not_reintroduce_retired_or_redirected_models() {
+        let fresh = selectable_providers();
+        assert_eq!(fresh.len(), supported_providers().len());
+        for (connection, saved_only) in [
+            ("openai", &["gpt-5", "o3", "o4-mini"][..]),
+            (
+                "anthropic",
+                &["claude-sonnet-4-20250514", "claude-opus-4-20250514"][..],
+            ),
+            ("gemini", &["gemini-2.5-flash", "gemini-2.5-pro"][..]),
+            ("qwen", &["qwq-plus", "qwen-vl-max"][..]),
+            ("xai", &["grok-3"][..]),
+            (
+                "mistral",
+                &["magistral-medium-latest", "pixtral-large-latest"][..],
+            ),
+        ] {
+            let offer = fresh.iter().find(|entry| entry.name == connection).unwrap();
+            let known = supported_providers()
+                .into_iter()
+                .find(|entry| entry.name == connection)
+                .unwrap();
+            for model in saved_only {
+                assert!(
+                    known.models.iter().any(|id| id == model),
+                    "{connection}/{model}"
+                );
+                assert!(
+                    !offer.models.iter().any(|id| id == model),
+                    "{connection}/{model}"
+                );
+            }
+        }
+        for connection in ["openai", "anthropic", "gemini", "xai"] {
+            let offer = fresh.iter().find(|entry| entry.name == connection).unwrap();
+            assert!(
+                offer.default_model.is_none(),
+                "{connection} must not select the next row"
+            );
+        }
+        let groq = fresh.iter().find(|entry| entry.name == "groq").unwrap();
+        assert_eq!(groq.default_model.as_deref(), Some("openai/gpt-oss-120b"));
+        assert!(!groq.models.iter().any(|id| id == "llama-3.3-70b-versatile"));
+        assert!(groq
+            .grandfathered_models
+            .contains(&"llama-3.3-70b-versatile"));
+        assert!(fresh
+            .iter()
+            .find(|entry| entry.name == "chatgpt_subscription")
+            .unwrap()
+            .models
+            .is_empty());
     }
 
     #[test]
