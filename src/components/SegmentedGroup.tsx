@@ -227,6 +227,10 @@ export default function SegmentedGroup<T extends string>({
     settle(previous !== null && previous !== value);
   }, [labelSignature, settle, value]);
 
+  // React keys, not the count, identify the buttons being observed.
+  // Keep observing across fresh option arrays with unchanged keys.
+  const optionKeys = JSON.stringify(options.map((option) => option.value));
+
   // Container AND every segment: a font swap can resize labels without
   // resizing the container, and a one-sided observer would miss it.
   useEffect(() => {
@@ -244,7 +248,7 @@ export default function SegmentedGroup<T extends string>({
     return () => {
       observer.disconnect();
     };
-  }, [options.length, settle]);
+  }, [optionKeys, settle]);
 
   // Geist loads late: `document.fonts.ready` is the point after which
   // label widths are final. jsdom has no FontFaceSet — guarded.

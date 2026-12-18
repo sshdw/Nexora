@@ -76,29 +76,33 @@ const THREE_WITH_DISABLED: readonly SegmentOption<Mode>[] = [
 ];
 
 /** ResizeObserver callbacks, so a test can fire a resize on demand. */
-const resizeCallbacks = new Set<ResizeObserverCallback>();
+const resizeCallbacks = new Map<ResizeObserverCallback, Set<Element>>();
 
 class ControlledResizeObserver {
   private readonly callback: ResizeObserverCallback;
 
   constructor(callback: ResizeObserverCallback) {
     this.callback = callback;
-    resizeCallbacks.add(callback);
+    resizeCallbacks.set(callback, new Set());
   }
 
-  observe(): void {}
+  observe(target: Element): void {
+    resizeCallbacks.get(this.callback)?.add(target);
+  }
 
-  unobserve(): void {}
+  unobserve(target: Element): void {
+    resizeCallbacks.get(this.callback)?.delete(target);
+  }
 
   disconnect(): void {
     resizeCallbacks.delete(this.callback);
   }
 }
 
-function fireResize(): void {
+function fireResize(target?: Element): void {
   act(() => {
-    for (const callback of [...resizeCallbacks]) {
-      callback([], {} as ResizeObserver);
+    for (const [callback, observed] of resizeCallbacks) {
+      if (!target || observed.has(target)) callback([], {} as ResizeObserver);
     }
   });
 }
@@ -332,6 +336,31 @@ describe("Glide Select measurement", () => {
     // A selection change glides: the transition stays live.
     expect(root).not.toHaveAttribute("data-no-anim");
     expect(agent).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("tracks a replacement seat when only that button resizes", () => {
+    const props = { label: "Mode", onChange: vi.fn() };
+    const { rerender } = render(
+      <SegmentedGroup {...props} options={TWO_OPTIONS} value="agent" />
+    );
+    const oldSeat = segments()[1]!;
+    setBox(oldSeat, 74, 70);
+    fireResize(oldSeat);
+
+    // Same count, different React key. No container or sibling resizes.
+    rerender(
+      <SegmentedGroup
+        {...props}
+        options={[TWO_OPTIONS[0]!, THREE_OPTIONS[2]!]}
+        value="context"
+      />
+    );
+    const newSeat = segments()[1]!;
+    expect(newSeat).not.toBe(oldSeat);
+    setBox(newSeat, 74, 56);
+    fireResize(newSeat);
+    expect(group().style.getPropertyValue("--seg-indicator-w")).toBe("56px");
+    expect(group()).toHaveAttribute("data-no-anim", "true");
   });
 
   it("re-measures on resize and jumps for exactly one frame", async () => {
