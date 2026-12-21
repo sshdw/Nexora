@@ -13,15 +13,15 @@ use nexora_core::provider::{ExecutorError, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 
 use crate::infrastructure::database::Database;
-use crate::infrastructure::providers::catalog::gemini::GEMINI_LITE_MODELS;
 use crate::infrastructure::providers::metadata::{
-    fetch_connection_metadata, probe_connection_metadata, ApiModelMetadata, MetadataProbeError,
+    fetch_connection_metadata, probe_connection_metadata, sanitize_effort_evidence,
+    ApiModelMetadata, ContextWindowSemantics, MetadataProbeError,
 };
 use crate::infrastructure::providers::openai::CompatConfig;
 use crate::infrastructure::providers::supported_providers;
 
+use super::agent::compaction;
 use super::compat::CompatEndpointService;
-use super::context_stats::context_limit_for;
 use super::execution::RequestExecutionService;
 use super::project_dir;
 use super::settings::{
@@ -29,7 +29,7 @@ use super::settings::{
     SettingScope, SettingsService,
 };
 
-/// Origin of the highest-precedence capability layer applied for `(connection_id, model_id)`.
+/// Origin of a capability layer applied for `(connection_id, model_id)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CapabilityProvenance {
@@ -39,6 +39,93 @@ pub(crate) enum CapabilityProvenance {
     Unknown,
 }
 
+impl CapabilityProvenance {
+    /// Precedence rank (`ManualOverride > ApiMetadata > BuiltInCatalog > Unknown`).
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::BuiltInCatalog => 1,
+            Self::ApiMetadata => 2,
+            Self::ManualOverride => 3,
+        }
+    }
+}
+
+/// Independent per-field provenance for every resolved capability dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) struct CapabilityFieldProvenance {
+    pub context_window: CapabilityProvenance,
+    pub max_output_tokens: CapabilityProvenance,
+    pub supported_efforts: CapabilityProvenance,
+    pub supports_thinking: CapabilityProvenance,
+    pub supports_attachments: CapabilityProvenance,
+    pub supports_tools: CapabilityProvenance,
+}
+
+impl CapabilityFieldProvenance {
+    pub(crate) const fn all(provenance: CapabilityProvenance) -> Self {
+        Self {
+            context_window: provenance,
+            max_output_tokens: provenance,
+            supported_efforts: provenance,
+            supports_thinking: provenance,
+            supports_attachments: provenance,
+            supports_tools: provenance,
+        }
+    }
+
+    /// Highest-precedence provenance across all six capability fields.
+    #[must_use]
+    pub(crate) fn summary(self) -> CapabilityProvenance {
+        [
+            self.context_window,
+            self.max_output_tokens,
+            self.supported_efforts,
+            self.supports_thinking,
+            self.supports_attachments,
+            self.supports_tools,
+        ]
+        .into_iter()
+        .max_by_key(|p| p.rank())
+        .unwrap_or(CapabilityProvenance::Unknown)
+    }
+}
+
+/// Non-authoritative heuristic family hint (remote/cloud models only; always
+/// `None` for dedicated local runtimes). Never merged into effective capability
+/// fields or serialized as wire-level proof.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HeuristicCapabilityHints {
+    pub family: String,
+    pub context_window: u32,
+    pub max_output_tokens: u32,
+    pub supported_efforts: Vec<String>,
+    pub supports_thinking: bool,
+    pub supports_attachments: bool,
+    pub supports_tools: bool,
+}
+
+/// Safe effective input capacity computed from documented window semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) struct EffectiveInputBudget {
+    /// Total safe input token capacity before reaching the documented input limit.
+    /// `None` when `context_window` is unknown (proactive compaction stays dormant).
+    pub safe_input_capacity: Option<u64>,
+    /// Remaining input tokens after subtracting `prompt_overhead_tokens`.
+    /// `None` when `context_window` is unknown.
+    pub available_prompt_tokens: Option<u64>,
+    /// Output tokens reserved out of a combined window (`0` for separate input
+    /// limits or unknown windows).
+    pub reserved_output_tokens: u64,
+    /// Counted prompt overhead tokens subtracted when computing `available_prompt_tokens`.
+    pub prompt_overhead_tokens: u64,
+    /// Documented semantics applied (`combined` vs `separate_input`), when known.
+    pub semantics: Option<ContextWindowSemantics>,
+}
+
 /// Resolved capability matrix for a single `(connection_id, model_id)` pair.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,13 +133,92 @@ pub(crate) struct ConnectionModelCapabilities {
     pub connection_id: String,
     pub model_id: String,
     pub context_window: Option<u32>,
+    /// Documented accounting semantics of `context_window` (`combined` vs `separate_input`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub context_window_semantics: Option<ContextWindowSemantics>,
     pub max_output_tokens: Option<u32>,
+    /// Effective, adapter-encodable reasoning effort levels supported for this `(connection_id, model_id)`.
     pub supported_efforts: Vec<String>,
+    /// Raw effort strings preserved as evidence from metadata/overrides (including unknown
+    /// provider strings that are never sent blindly on the wire).
+    #[serde(default)]
+    pub reported_effort_evidence: Vec<String>,
+    /// Whether the model supports thinking/reasoning (distinct from graded `supported_efforts`).
     pub supports_thinking: bool,
     pub supports_attachments: bool,
     pub supports_tools: bool,
+    /// Highest-precedence provenance summary across resolved fields.
     pub provenance: CapabilityProvenance,
+    /// Independent per-field provenance (`manual_override > api_metadata > built_in_catalog > unknown`).
+    pub field_provenance: CapabilityFieldProvenance,
+    /// Non-authoritative heuristic family hint (always `None` for local servers).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub heuristic_hints: Option<HeuristicCapabilityHints>,
     pub has_manual_override: bool,
+}
+
+impl ConnectionModelCapabilities {
+    /// Compute safe effective input capacity from compatible token units and
+    /// documented window semantics:
+    ///
+    /// - **Unknown window (`None` / `0`)**: returns `safe_input_capacity: None`
+    ///   so proactive compaction stays dormant while reactive overflow recovery remains active.
+    /// - **Separate input limit (`SeparateInput`)**: does NOT subtract output twice
+    ///   (`reserved_output_tokens = 0`, `safe_input_capacity = context_window`).
+    /// - **Combined context window (`Combined`)**: reserves output room
+    ///   (`requested_output_tokens` clamped to `max_output_tokens` if known;
+    ///   otherwise `max_output_tokens` if known; otherwise `COMPACTION_RESERVED_TOKENS`)
+    ///   and subtracts `prompt_overhead_tokens` for `available_prompt_tokens`.
+    #[must_use]
+    pub(crate) fn effective_input_budget(
+        &self,
+        requested_output_tokens: Option<u32>,
+        prompt_overhead_tokens: u64,
+    ) -> EffectiveInputBudget {
+        let Some(window) = self.context_window.filter(|&w| w > 0) else {
+            return EffectiveInputBudget {
+                safe_input_capacity: None,
+                available_prompt_tokens: None,
+                reserved_output_tokens: 0,
+                prompt_overhead_tokens,
+                semantics: None,
+            };
+        };
+        let window_u64 = u64::from(window);
+        let semantics = self
+            .context_window_semantics
+            .unwrap_or(ContextWindowSemantics::Combined);
+
+        match semantics {
+            ContextWindowSemantics::SeparateInput => EffectiveInputBudget {
+                safe_input_capacity: Some(window_u64),
+                available_prompt_tokens: Some(window_u64.saturating_sub(prompt_overhead_tokens)),
+                reserved_output_tokens: 0,
+                prompt_overhead_tokens,
+                semantics: Some(ContextWindowSemantics::SeparateInput),
+            },
+            ContextWindowSemantics::Combined => {
+                let requested = requested_output_tokens.filter(|&v| v > 0);
+                let max_out = self.max_output_tokens.filter(|&v| v > 0);
+                let reserved = match (requested, max_out) {
+                    (Some(req), Some(cap)) => u64::from(req.min(cap)),
+                    (Some(req), None) => u64::from(req),
+                    (None, Some(cap)) => u64::from(cap),
+                    (None, None) => compaction::COMPACTION_RESERVED_TOKENS,
+                };
+                let safe_input = window_u64.saturating_sub(reserved);
+                EffectiveInputBudget {
+                    safe_input_capacity: Some(safe_input),
+                    available_prompt_tokens: Some(
+                        safe_input.saturating_sub(prompt_overhead_tokens),
+                    ),
+                    reserved_output_tokens: reserved,
+                    prompt_overhead_tokens,
+                    semantics: Some(ContextWindowSemantics::Combined),
+                }
+            }
+        }
+    }
 }
 
 /// Partial or full user manual override persisted in `app_settings`.
@@ -112,17 +278,134 @@ fn override_map_key(connection_id: &str, model_id: &str) -> String {
     format!("{connection_id}::{model_id}")
 }
 
-fn normalize_efforts(efforts: &[String]) -> Vec<String> {
+/// Efforts that the outbound wire adapter for `connection_id` can actually encode.
+///
+/// Never aliases `max` to `xhigh` or downgrades `xhigh`/`max` to `high`:
+/// each provider wire contract accepts only its documented vocabulary.
+#[must_use]
+pub(crate) fn adapter_supported_efforts(connection_id: &str) -> &'static [ReasoningEffort] {
+    match connection_id {
+        "openai" | "chatgpt_subscription" | "xai" => &[
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+        ],
+        "anthropic" | "moonshot" => &[
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::Max,
+        ],
+        "gemini" => &[
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+        ],
+        _ => &[
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+            ReasoningEffort::Max,
+        ],
+    }
+}
+
+/// True when the outbound adapter for `connection_id` can faithfully serialize `effort`.
+#[must_use]
+pub(crate) fn adapter_supports_effort(connection_id: &str, effort: ReasoningEffort) -> bool {
+    adapter_supported_efforts(connection_id).contains(&effort)
+}
+
+/// Filter raw effort strings to the canonical, adapter-encodable subset for `connection_id`.
+///
+/// Unknown provider effort strings are dropped from the sendable set (while
+/// remaining preserved in `reported_effort_evidence`).
+fn filter_encodable_efforts(connection_id: &str, efforts: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for raw in efforts {
         if let Some(parsed) = ReasoningEffort::parse(raw) {
-            let s = parsed.as_str().to_string();
-            if !out.contains(&s) {
-                out.push(s);
+            if adapter_supports_effort(connection_id, parsed) {
+                let s = parsed.as_str().to_string();
+                if !out.contains(&s) {
+                    out.push(s);
+                }
             }
         }
     }
     out
+}
+
+/// Normalize effort strings stored in a user manual override while keeping
+/// canonical effort values (`low`, `medium`, `high`, `xhigh`, `max`).
+fn normalize_efforts(connection_id: &str, efforts: &[String]) -> Vec<String> {
+    filter_encodable_efforts(connection_id, efforts)
+}
+
+/// Resolve an explicit requested effort string against both the adapter's wire
+/// contract and `(connection_id, model_id)` capabilities from `db`.
+///
+/// Explicit provider default (`""` / `"default"`), unknown strings, and
+/// unsupported levels return `None` (omit effort override on the wire).
+#[must_use]
+pub(crate) fn resolve_requested_effort(
+    db: &Database,
+    connection_id: &str,
+    model_id: &str,
+    raw_effort: &str,
+) -> Option<String> {
+    if ReasoningEffort::is_provider_default(raw_effort) {
+        return None;
+    }
+    let parsed = ReasoningEffort::parse(raw_effort)?;
+    if !adapter_supports_effort(connection_id, parsed) {
+        return None;
+    }
+    let caps = resolve_model_capabilities(db, connection_id, model_id);
+    let candidate = parsed.as_str();
+    caps.supported_efforts
+        .iter()
+        .any(|e| e == candidate)
+        .then(|| candidate.to_string())
+}
+
+/// Resolve the outbound wire [`ReasoningEffort`] inside a provider adapter
+/// (streaming or non-streaming).
+///
+/// Returns `Some(effort)` ONLY when:
+/// 1. `raw_effort` is present and not the explicit provider default (`""`/`"default"`),
+/// 2. `raw_effort` parses to a canonical [`ReasoningEffort`],
+/// 3. the adapter for `connection_id` can serialize that exact level, AND
+/// 4. the exact `(connection_id, model_id)` resolved capabilities (or explicit
+///    DB-sourced `manual_effort_overrides`) advertise support for that level.
+#[must_use]
+pub(crate) fn resolve_wire_effort_for_connection(
+    connection_id: &str,
+    model_id: &str,
+    raw_effort: Option<&str>,
+    manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
+) -> Option<ReasoningEffort> {
+    let raw = raw_effort?;
+    if ReasoningEffort::is_provider_default(raw) {
+        return None;
+    }
+    let parsed = ReasoningEffort::parse(raw)?;
+    if !adapter_supports_effort(connection_id, parsed) {
+        return None;
+    }
+    let candidate = parsed.as_str();
+    if let Some(manual_supported) = manual_effort_overrides.and_then(|map| map.get(model_id)) {
+        return manual_supported
+            .iter()
+            .any(|e| e == candidate)
+            .then_some(parsed);
+    }
+    let caps = resolve_model_capabilities_opt_db(None, connection_id, model_id);
+    caps.supported_efforts
+        .iter()
+        .any(|e| e == candidate)
+        .then_some(parsed)
 }
 
 fn metadata_cache() -> &'static Mutex<HashMap<(String, String), ApiModelMetadata>> {
@@ -177,6 +460,33 @@ pub(crate) fn manual_tools_overrides_for_connection(
         .collect()
 }
 
+/// Extract explicit manual `supported_efforts` overrides for `connection_id`
+/// (`model_id -> encodable efforts`) from effective settings (`Project > Personal`).
+#[must_use]
+pub(crate) fn manual_effort_overrides_for_connection(
+    db: &Database,
+    connection_id: &str,
+) -> BTreeMap<String, Vec<String>> {
+    let prefix = format!("{connection_id}::");
+    read_effective_overrides(db)
+        .into_iter()
+        .filter_map(|(key, ov)| {
+            let model = key.strip_prefix(&prefix)?;
+            if model.is_empty() {
+                return None;
+            }
+            let efforts = if let Some(raw_efforts) = ov.supported_efforts {
+                filter_encodable_efforts(connection_id, &raw_efforts)
+            } else if ov.supports_thinking == Some(false) {
+                Vec::new()
+            } else {
+                return None;
+            };
+            Some((model.to_string(), efforts))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) fn clear_api_metadata_cache() {
     metadata_cache()
@@ -216,7 +526,7 @@ pub(crate) fn set_manual_override(
     match override_value {
         Some(mut ov) if !ov.is_empty() => {
             if let Some(efforts) = ov.supported_efforts.take() {
-                ov.supported_efforts = Some(normalize_efforts(&efforts));
+                ov.supported_efforts = Some(normalize_efforts(connection_id, &efforts));
             }
             map.insert(key, ov);
         }
@@ -267,7 +577,7 @@ pub(crate) fn set_scoped_manual_override(
     match override_value {
         Some(mut ov) if !ov.is_empty() => {
             if let Some(efforts) = ov.supported_efforts.take() {
-                ov.supported_efforts = Some(normalize_efforts(&efforts));
+                ov.supported_efforts = Some(normalize_efforts(connection_id, &efforts));
             }
             map.insert(key, ov);
         }
@@ -291,136 +601,79 @@ pub(crate) fn set_scoped_manual_override(
     Ok(resolve_model_capabilities(db, connection_id, model_id))
 }
 
+fn baseline_window_semantics(connection_id: &str) -> ContextWindowSemantics {
+    if connection_id == "gemini" {
+        ContextWindowSemantics::SeparateInput
+    } else {
+        ContextWindowSemantics::Combined
+    }
+}
+
 fn from_baseline_spec(
     connection_id: &str,
     model_id: &str,
     spec: &crate::infrastructure::providers::catalog::BaselineModelSpec,
 ) -> ConnectionModelCapabilities {
+    let raw_efforts: Vec<String> = spec
+        .supported_efforts
+        .iter()
+        .copied()
+        .map(ToString::to_string)
+        .collect();
+    let encodable = filter_encodable_efforts(connection_id, &raw_efforts);
     ConnectionModelCapabilities {
         connection_id: connection_id.to_string(),
         model_id: model_id.to_string(),
         context_window: Some(spec.context_window),
+        context_window_semantics: Some(baseline_window_semantics(connection_id)),
         max_output_tokens: Some(spec.max_output_tokens),
-        supported_efforts: spec
-            .supported_efforts
-            .iter()
-            .copied()
-            .map(ToString::to_string)
-            .collect(),
+        supported_efforts: encodable,
+        reported_effort_evidence: sanitize_effort_evidence(&raw_efforts),
         supports_thinking: spec.supports_thinking,
         supports_attachments: spec.supports_attachments,
         supports_tools: spec.supports_tools,
         provenance: CapabilityProvenance::BuiltInCatalog,
+        field_provenance: CapabilityFieldProvenance::all(CapabilityProvenance::BuiltInCatalog),
+        heuristic_hints: None,
         has_manual_override: false,
     }
 }
 
+/// Verified endpoint-specific built-in catalog lookup ONLY.
+///
+/// Unlisted or aggregator models without an endpoint-specific `BaselineModelSpec`
+/// return `None` rather than fabricating capabilities from model-name substrings.
 fn built_in_catalog_entry(
     connection_id: &str,
     model_id: &str,
 ) -> Option<ConnectionModelCapabilities> {
-    if let Some(spec) = crate::infrastructure::providers::catalog::openai::find_builtin_model_spec(
+    let spec = crate::infrastructure::providers::catalog::openai::find_builtin_model_spec(
         connection_id,
         model_id,
-    ) {
-        return Some(from_baseline_spec(connection_id, model_id, spec));
-    }
-
-    let is_listed = supported_providers()
-        .iter()
-        .any(|p| p.name == connection_id && p.models.iter().any(|m| m == model_id));
-    if !is_listed {
-        return None;
-    }
-
-    let limit_u64 = context_limit_for(Some(connection_id), Some(model_id));
-    let context_window = u32::try_from(limit_u64).ok();
-
-    let (supported_efforts, supports_thinking, supports_attachments, supports_tools) =
-        match connection_id {
-            "openai" => (
-                vec![
-                    "low".to_string(),
-                    "medium".to_string(),
-                    "high".to_string(),
-                    "xhigh".to_string(),
-                ],
-                true,
-                true,
-                true,
-            ),
-            "anthropic" => {
-                let efforts = if model_id.contains("haiku") {
-                    Vec::new()
-                } else {
-                    vec![
-                        "low".to_string(),
-                        "medium".to_string(),
-                        "high".to_string(),
-                        "xhigh".to_string(),
-                    ]
-                };
-                (efforts, true, true, true)
-            }
-            "gemini" => {
-                let is_lite = GEMINI_LITE_MODELS.contains(&model_id);
-                if is_lite {
-                    (Vec::new(), false, true, true)
-                } else {
-                    (
-                        vec!["low".to_string(), "medium".to_string(), "high".to_string()],
-                        true,
-                        true,
-                        true,
-                    )
-                }
-            }
-            _ => {
-                let thinking_capable = model_id.contains("r1")
-                    || model_id.contains("claude")
-                    || model_id.contains("gpt-5")
-                    || model_id.contains("qwen3")
-                    || model_id.contains("gemini")
-                    || model_id.contains("reasoning");
-                let efforts = if thinking_capable {
-                    vec!["low".to_string(), "medium".to_string(), "high".to_string()]
-                } else {
-                    Vec::new()
-                };
-                (efforts, thinking_capable, true, true)
-            }
-        };
-
-    Some(ConnectionModelCapabilities {
-        connection_id: connection_id.to_string(),
-        model_id: model_id.to_string(),
-        context_window,
-        max_output_tokens: None,
-        supported_efforts,
-        supports_thinking,
-        supports_attachments,
-        supports_tools,
-        provenance: CapabilityProvenance::BuiltInCatalog,
-        has_manual_override: false,
-    })
+    )?;
+    Some(from_baseline_spec(connection_id, model_id, spec))
 }
 
-/// Prefix/pattern family rules applied strictly as a lower-precedence fallback
-/// behind `ManualOverride` and concrete `ApiMetadata` fields. Never overrides
-/// explicit `ApiMetadata` `false` or `ManualOverride`.
-fn family_rules_entry(connection_id: &str, model_id: &str) -> Option<ConnectionModelCapabilities> {
+/// Non-authoritative heuristic family hint for remote/cloud models.
+///
+/// Always returns `None` for dedicated local runtimes (`ollama`, `lmstudio`,
+/// `llama_cpp`, `local_openai_compatible`) and is NEVER merged into effective
+/// capability fields.
+fn heuristic_family_hint(connection_id: &str, model_id: &str) -> Option<HeuristicCapabilityHints> {
+    if crate::infrastructure::providers::catalog::local::is_local_provider(connection_id) {
+        return None;
+    }
     let normalized = model_id.trim().to_ascii_lowercase();
     let bare = normalized
         .rsplit_once('/')
         .map_or(normalized.as_str(), |(_, tail)| tail);
     let bare = bare.split(':').next().unwrap_or(bare);
 
-    let spec = match_family_rule(bare)?;
-    Some(ConnectionModelCapabilities {
-        connection_id: connection_id.to_string(),
-        model_id: model_id.to_string(),
-        context_window: Some(spec.context_window),
-        max_output_tokens: Some(spec.max_output_tokens),
+    let (prefix, spec) = match_family_rule(bare)?;
+    Some(HeuristicCapabilityHints {
+        family: prefix.to_string(),
+        context_window: spec.context_window,
+        max_output_tokens: spec.max_output_tokens,
         supported_efforts: spec
             .supported_efforts
             .iter()
@@ -430,8 +683,6 @@ fn family_rules_entry(connection_id: &str, model_id: &str) -> Option<ConnectionM
         supports_thinking: spec.supports_thinking,
         supports_attachments: spec.supports_attachments,
         supports_tools: spec.supports_tools,
-        provenance: CapabilityProvenance::BuiltInCatalog,
-        has_manual_override: false,
     })
 }
 
@@ -533,11 +784,11 @@ const FAMILY_RULES: &[(&str, FamilyRuleSpec)] = &[
     ),
 ];
 
-fn match_family_rule(bare: &str) -> Option<FamilyRuleSpec> {
+fn match_family_rule(bare: &str) -> Option<(&'static str, FamilyRuleSpec)> {
     FAMILY_RULES
         .iter()
         .find(|(prefix, _)| bare.starts_with(prefix))
-        .map(|(_, spec)| *spec)
+        .map(|(prefix, spec)| (*prefix, *spec))
 }
 
 fn unknown_capabilities(connection_id: &str, model_id: &str) -> ConnectionModelCapabilities {
@@ -545,13 +796,30 @@ fn unknown_capabilities(connection_id: &str, model_id: &str) -> ConnectionModelC
         connection_id: connection_id.to_string(),
         model_id: model_id.to_string(),
         context_window: None,
+        context_window_semantics: None,
         max_output_tokens: None,
         supported_efforts: Vec::new(),
+        reported_effort_evidence: Vec::new(),
         supports_thinking: false,
         supports_attachments: false,
         supports_tools: false,
         provenance: CapabilityProvenance::Unknown,
+        field_provenance: CapabilityFieldProvenance::all(CapabilityProvenance::Unknown),
+        heuristic_hints: None,
         has_manual_override: false,
+    }
+}
+
+/// Drop a stale lower-layer `max_output_tokens` that contradicts a higher-layer
+/// combined `context_window` (`max_output >= context_window`).
+fn reconcile_cross_layer_limits(resolved: &mut ConnectionModelCapabilities) {
+    if resolved.context_window_semantics == Some(ContextWindowSemantics::Combined) {
+        if let (Some(cw), Some(mot)) = (resolved.context_window, resolved.max_output_tokens) {
+            if mot >= cw {
+                resolved.max_output_tokens = None;
+                resolved.field_provenance.max_output_tokens = CapabilityProvenance::Unknown;
+            }
+        }
     }
 }
 
@@ -560,24 +828,18 @@ fn resolve_capabilities_with_overrides(
     model_id: &str,
     overrides: &BTreeMap<String, ModelCapabilityOverride>,
 ) -> ConnectionModelCapabilities {
-    // 1. Built-in verified catalog, then prefix FamilyRules (cloud/compat only),
-    //    then honest Unknown. Dedicated local runtimes must never inherit cloud
-    //    family-rule defaults because served `num_ctx` and tool support depend
-    //    strictly on runtime metadata or explicit manual overrides.
-    let is_local =
-        crate::infrastructure::providers::catalog::local::is_local_provider(connection_id);
+    // 1. Verified endpoint-specific BuiltInCatalog or honest Unknown.
+    //    Heuristic family rules are computed strictly as non-authoritative hints
+    //    (and NEVER for dedicated local servers) — they never populate effective
+    //    capability fields.
     let mut resolved = built_in_catalog_entry(connection_id, model_id)
-        .or_else(|| {
-            (!is_local)
-                .then(|| family_rules_entry(connection_id, model_id))
-                .flatten()
-        })
         .unwrap_or_else(|| unknown_capabilities(connection_id, model_id));
+    resolved.heuristic_hints = heuristic_family_hint(connection_id, model_id);
 
-    // 2. Zero-token Provider API Metadata merges per-field: `Some(v)` overrides
-    //    lower layers (including explicit `false`), while `None` falls through to
-    //    `BuiltInCatalog` / `FamilyRules`. Thin `{ id }` responses with all fields
-    //    `None` do not clobber lower-layer values or provenance.
+    // 2. Zero-token Provider API Metadata merges independently per field.
+    //    `Some(v)` overrides lower layers (including explicit `false` and explicit
+    //    empty effort lists `Some(vec![])`), while `None` preserves the lower-layer
+    //    value and provenance. Thin `{ id }` responses leave every field untouched.
     let api_meta = {
         let guard = metadata_cache()
             .lock()
@@ -587,57 +849,94 @@ fn resolve_capabilities_with_overrides(
             .cloned()
     };
     if let Some(meta) = api_meta {
-        if let Some(cw) = meta.context_window {
+        if let Some(cw) = meta.context_window.filter(|&v| v > 0) {
             resolved.context_window = Some(cw);
+            resolved.context_window_semantics = Some(
+                meta.context_window_semantics
+                    .unwrap_or_else(|| baseline_window_semantics(connection_id)),
+            );
+            resolved.field_provenance.context_window = CapabilityProvenance::ApiMetadata;
         }
-        if let Some(mot) = meta.max_output_tokens {
+        if let Some(mot) = meta.max_output_tokens.filter(|&v| v > 0) {
             resolved.max_output_tokens = Some(mot);
+            resolved.field_provenance.max_output_tokens = CapabilityProvenance::ApiMetadata;
         }
         if let Some(efforts) = &meta.supported_efforts {
-            resolved.supported_efforts = normalize_efforts(efforts);
+            resolved.reported_effort_evidence = sanitize_effort_evidence(efforts);
+            resolved.supported_efforts = filter_encodable_efforts(connection_id, efforts);
+            resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
         } else if meta.supports_thinking == Some(false) {
+            resolved.reported_effort_evidence.clear();
             resolved.supported_efforts.clear();
+            resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
         }
         if let Some(thinking) = meta.supports_thinking {
             resolved.supports_thinking = thinking;
+            resolved.field_provenance.supports_thinking = CapabilityProvenance::ApiMetadata;
         }
         if let Some(attachments) = meta.supports_attachments {
             resolved.supports_attachments = attachments;
+            resolved.field_provenance.supports_attachments = CapabilityProvenance::ApiMetadata;
         }
         if let Some(tools) = meta.supports_tools {
             resolved.supports_tools = tools;
+            resolved.field_provenance.supports_tools = CapabilityProvenance::ApiMetadata;
         }
-        if meta.has_any_field() {
-            resolved.provenance = CapabilityProvenance::ApiMetadata;
-        }
+        reconcile_cross_layer_limits(&mut resolved);
     }
 
-    // 3. User Manual Override (`app_settings` / `.nexora/config.json`) strictly wins above all.
+    // 3. User Manual Override (`Project > Personal`) strictly wins per field.
     if let Some(ov) = overrides.get(&override_map_key(connection_id, model_id)) {
         if !ov.is_empty() {
-            if let Some(cw) = ov.context_window {
+            let mut applied_any = false;
+            if let Some(cw) = ov.context_window.filter(|&v| v > 0) {
                 resolved.context_window = Some(cw);
+                if resolved.context_window_semantics.is_none() {
+                    resolved.context_window_semantics =
+                        Some(baseline_window_semantics(connection_id));
+                }
+                resolved.field_provenance.context_window = CapabilityProvenance::ManualOverride;
+                applied_any = true;
             }
-            if let Some(mot) = ov.max_output_tokens {
+            if let Some(mot) = ov.max_output_tokens.filter(|&v| v > 0) {
                 resolved.max_output_tokens = Some(mot);
+                resolved.field_provenance.max_output_tokens = CapabilityProvenance::ManualOverride;
+                applied_any = true;
             }
             if let Some(efforts) = &ov.supported_efforts {
-                resolved.supported_efforts = normalize_efforts(efforts);
+                resolved.reported_effort_evidence = sanitize_effort_evidence(efforts);
+                resolved.supported_efforts = filter_encodable_efforts(connection_id, efforts);
+                resolved.field_provenance.supported_efforts = CapabilityProvenance::ManualOverride;
+                applied_any = true;
+            } else if ov.supports_thinking == Some(false) {
+                resolved.reported_effort_evidence.clear();
+                resolved.supported_efforts.clear();
+                resolved.field_provenance.supported_efforts = CapabilityProvenance::ManualOverride;
             }
             if let Some(thinking) = ov.supports_thinking {
                 resolved.supports_thinking = thinking;
+                resolved.field_provenance.supports_thinking = CapabilityProvenance::ManualOverride;
+                applied_any = true;
             }
             if let Some(attachments) = ov.supports_attachments {
                 resolved.supports_attachments = attachments;
+                resolved.field_provenance.supports_attachments =
+                    CapabilityProvenance::ManualOverride;
+                applied_any = true;
             }
             if let Some(tools) = ov.supports_tools {
                 resolved.supports_tools = tools;
+                resolved.field_provenance.supports_tools = CapabilityProvenance::ManualOverride;
+                applied_any = true;
             }
-            resolved.provenance = CapabilityProvenance::ManualOverride;
-            resolved.has_manual_override = true;
+            if applied_any {
+                resolved.has_manual_override = true;
+            }
+            reconcile_cross_layer_limits(&mut resolved);
         }
     }
 
+    resolved.provenance = resolved.field_provenance.summary();
     resolved
 }
 
@@ -1106,6 +1405,7 @@ mod tests {
             &[ApiModelMetadata {
                 model_id: model_id.to_string(),
                 context_window: Some(512_000),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
                 max_output_tokens: Some(64_000),
                 supported_efforts: Some(vec!["low".to_string(), "high".to_string()]),
                 supports_thinking: Some(true),
@@ -1656,6 +1956,7 @@ mod tests {
             &[ApiModelMetadata {
                 model_id: "deepseek-v4-pro".to_string(),
                 context_window: Some(256_000),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
                 max_output_tokens: Some(32_000),
                 supported_efforts: Some(vec!["low".to_string(), "high".to_string()]),
                 supports_thinking: Some(true),
@@ -1772,7 +2073,8 @@ mod tests {
     }
 
     #[test]
-    fn thin_api_metadata_falls_through_per_field_to_builtin_and_family_rules() {
+    fn thin_api_metadata_falls_through_per_field_to_verified_catalog_and_keeps_family_rules_as_hints_only(
+    ) {
         let _guard = TEST_CACHE_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1787,27 +2089,32 @@ mod tests {
                 ApiModelMetadata {
                     model_id: "gpt-4o".to_string(),
                     context_window: None,
+                    context_window_semantics: None,
                     max_output_tokens: None,
                     supported_efforts: None,
                     supports_thinking: None,
                     supports_attachments: None,
                     supports_tools: None,
                 },
-                // Thin entry for an unlisted dated variant resolved via FamilyRules.
+                // Thin entry for an unlisted dated variant stays honest Unknown in effective
+                // fields while exposing the heuristic family rule strictly as a hint.
                 ApiModelMetadata {
                     model_id: "gpt-4o-2024-11-20".to_string(),
                     context_window: None,
+                    context_window_semantics: None,
                     max_output_tokens: None,
                     supported_efforts: None,
                     supports_thinking: None,
                     supports_attachments: None,
                     supports_tools: None,
                 },
-                // Partial API metadata supplies context_window only; remaining
-                // fields fall through to FamilyRules while provenance upgrades to ApiMetadata.
+                // Partial API metadata supplies context_window only; omitted fields stay
+                // Unknown (with Unknown per-field provenance) instead of silently inheriting
+                // heuristic family capabilities.
                 ApiModelMetadata {
                     model_id: "claude-sonnet-4-20260101".to_string(),
                     context_window: Some(1_000_000),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
                     max_output_tokens: None,
                     supported_efforts: None,
                     supports_thinking: None,
@@ -1819,6 +2126,10 @@ mod tests {
 
         let exact = resolve_model_capabilities(&db, "openai", "gpt-4o");
         assert_eq!(exact.provenance, CapabilityProvenance::BuiltInCatalog);
+        assert_eq!(
+            exact.field_provenance,
+            CapabilityFieldProvenance::all(CapabilityProvenance::BuiltInCatalog)
+        );
         assert_eq!(exact.context_window, Some(128_000));
         assert_eq!(exact.max_output_tokens, Some(16_384));
         assert!(exact.supports_tools);
@@ -1826,49 +2137,57 @@ mod tests {
         assert!(!exact.supports_thinking);
 
         let dated = resolve_model_capabilities(&db, "openai", "gpt-4o-2024-11-20");
-        assert_eq!(dated.provenance, CapabilityProvenance::BuiltInCatalog);
-        assert_eq!(dated.context_window, Some(128_000));
-        assert_eq!(dated.max_output_tokens, Some(16_384));
-        assert!(dated.supports_tools);
-        assert!(dated.supports_attachments);
+        assert_eq!(dated.provenance, CapabilityProvenance::Unknown);
+        assert_eq!(dated.context_window, None);
+        assert_eq!(dated.max_output_tokens, None);
+        assert!(!dated.supports_tools);
+        assert!(!dated.supports_attachments);
+        assert!(dated.supported_efforts.is_empty());
+        let dated_hint = dated.heuristic_hints.as_ref().expect("remote family hint");
+        assert_eq!(dated_hint.family, "gpt-4o");
+        assert_eq!(dated_hint.context_window, 128_000);
 
         let partial = resolve_model_capabilities(&db, "openai", "claude-sonnet-4-20260101");
         assert_eq!(partial.provenance, CapabilityProvenance::ApiMetadata);
-        assert_eq!(partial.context_window, Some(1_000_000));
-        assert_eq!(partial.max_output_tokens, Some(64_000));
-        assert!(partial.supports_thinking);
-        assert!(partial.supports_tools);
-        assert!(partial.supports_attachments);
         assert_eq!(
-            partial.supported_efforts,
-            vec!["low", "medium", "high", "xhigh"]
+            partial.field_provenance.context_window,
+            CapabilityProvenance::ApiMetadata
         );
-
-        // Legacy DeepSeek aliases stay covered by FamilyRules.
-        let legacy_ds = resolve_model_capabilities(&db, "deepseek", "deepseek-reasoner");
-        assert_eq!(legacy_ds.provenance, CapabilityProvenance::BuiltInCatalog);
-        assert_eq!(legacy_ds.context_window, Some(128_000));
-        assert_eq!(legacy_ds.max_output_tokens, Some(64_000));
-        assert!(legacy_ds.supports_thinking);
+        assert_eq!(
+            partial.field_provenance.max_output_tokens,
+            CapabilityProvenance::Unknown
+        );
+        assert_eq!(
+            partial.field_provenance.supported_efforts,
+            CapabilityProvenance::Unknown
+        );
+        assert_eq!(partial.context_window, Some(1_000_000));
+        assert_eq!(partial.max_output_tokens, None);
+        assert!(!partial.supports_thinking);
+        assert!(partial.supported_efforts.is_empty());
+        assert!(partial.heuristic_hints.is_some());
 
         clear_api_metadata_cache();
     }
 
     #[test]
-    fn family_rules_never_override_explicit_api_false_or_manual_override() {
+    fn explicit_api_false_and_empty_efforts_win_per_field_over_catalog_and_manual_override_wins_all(
+    ) {
         let _guard = TEST_CACHE_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         clear_api_metadata_cache();
         let db = in_memory_db();
 
-        // FamilyRules would say `gpt-5*` supports tools=true, thinking=true, attachments=true.
-        // Explicit API `false` must strictly win over FamilyRules.
+        // Verified catalog says `openai / gpt-5` supports tools, thinking, attachments,
+        // and `[low, medium, high, xhigh]`. Explicit API `false` must override those
+        // fields while omitted limit fields still preserve `BuiltInCatalog` provenance.
         cache_api_metadata(
             "openai",
             &[ApiModelMetadata {
-                model_id: "gpt-5-restricted".to_string(),
+                model_id: "gpt-5".to_string(),
                 context_window: None,
+                context_window_semantics: None,
                 max_output_tokens: None,
                 supported_efforts: None,
                 supports_thinking: Some(false),
@@ -1876,22 +2195,36 @@ mod tests {
                 supports_tools: Some(false),
             }],
         );
-        let api_false = resolve_model_capabilities(&db, "openai", "gpt-5-restricted");
+        let api_false = resolve_model_capabilities(&db, "openai", "gpt-5");
         assert_eq!(api_false.provenance, CapabilityProvenance::ApiMetadata);
-        // Omitted fields fall through to FamilyRules...
+        assert_eq!(
+            api_false.field_provenance.context_window,
+            CapabilityProvenance::BuiltInCatalog
+        );
+        assert_eq!(
+            api_false.field_provenance.max_output_tokens,
+            CapabilityProvenance::BuiltInCatalog
+        );
+        assert_eq!(
+            api_false.field_provenance.supports_thinking,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert_eq!(
+            api_false.field_provenance.supported_efforts,
+            CapabilityProvenance::ApiMetadata
+        );
         assert_eq!(api_false.context_window, Some(400_000));
         assert_eq!(api_false.max_output_tokens, Some(128_000));
-        // ...while explicit false is never overridden by FamilyRules, and efforts clear.
         assert!(!api_false.supports_thinking);
         assert!(api_false.supported_efforts.is_empty());
         assert!(!api_false.supports_attachments);
         assert!(!api_false.supports_tools);
 
-        // ManualOverride strictly beats API false.
+        // ManualOverride strictly beats API false for the overridden field only.
         let manual = set_manual_override(
             &db,
             "openai",
-            "gpt-5-restricted",
+            "gpt-5",
             Some(ModelCapabilityOverride {
                 supports_tools: Some(true),
                 ..ModelCapabilityOverride::default()
@@ -1899,6 +2232,18 @@ mod tests {
         )
         .expect("manual override");
         assert_eq!(manual.provenance, CapabilityProvenance::ManualOverride);
+        assert_eq!(
+            manual.field_provenance.supports_tools,
+            CapabilityProvenance::ManualOverride
+        );
+        assert_eq!(
+            manual.field_provenance.supports_thinking,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert_eq!(
+            manual.field_provenance.context_window,
+            CapabilityProvenance::BuiltInCatalog
+        );
         assert!(manual.supports_tools);
         assert!(!manual.supports_thinking);
 
@@ -2071,6 +2416,7 @@ mod tests {
                 ApiModelMetadata {
                     model_id: "qwen3:8b".to_string(),
                     context_window: None,
+                    context_window_semantics: None,
                     max_output_tokens: None,
                     supported_efforts: None,
                     supports_thinking: None,
@@ -2080,6 +2426,7 @@ mod tests {
                 ApiModelMetadata {
                     model_id: "gemma4:latest".to_string(),
                     context_window: Some(8192),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
                     max_output_tokens: None,
                     supported_efforts: None,
                     supports_thinking: Some(true),
@@ -2097,6 +2444,10 @@ mod tests {
         assert_eq!(thin.provenance, CapabilityProvenance::Unknown);
         assert_eq!(thin.context_window, None);
         assert!(!thin.supports_tools);
+        assert_eq!(
+            thin.heuristic_hints, None,
+            "local servers must never receive heuristic family hints"
+        );
 
         let rich = all
             .iter()
@@ -2107,6 +2458,8 @@ mod tests {
         assert!(rich.supports_tools);
         assert!(rich.supports_attachments);
         assert!(rich.supports_thinking);
+        assert!(rich.supported_efforts.is_empty());
+        assert_eq!(rich.heuristic_hints, None);
 
         // Manual override takes highest precedence over Unknown/ApiMetadata.
         set_manual_override(
@@ -2128,8 +2481,196 @@ mod tests {
         assert_eq!(overridden.provenance, CapabilityProvenance::ManualOverride);
         assert_eq!(overridden.context_window, Some(16_384));
         assert!(overridden.supports_tools);
+        assert_eq!(overridden.heuristic_hints, None);
 
         clear_api_metadata_cache();
         crate::application::local_models::clear_local_inventory_cache();
+    }
+
+    #[test]
+    fn pr03_per_field_provenance_unknown_effort_evidence_and_cross_layer_contradiction() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // 1. Rich Kimi row on NVIDIA (not in NVIDIA_SPECS): top-level context_window,
+        //    supports_tools, supports_thinking come from ApiMetadata; omitted fields stay Unknown.
+        cache_api_metadata(
+            "nvidia",
+            &[
+                ApiModelMetadata {
+                    model_id: "moonshotai/kimi-k3.1-pro".to_string(),
+                    context_window: Some(1_048_576),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    max_output_tokens: None,
+                    supported_efforts: None,
+                    supports_thinking: Some(true),
+                    supports_attachments: None,
+                    supports_tools: Some(true),
+                },
+                // 2. Sparse unlisted NVIDIA row stays completely Unknown with no guessed effort.
+                ApiModelMetadata {
+                    model_id: "nvidia/unlisted-ultra-candidate".to_string(),
+                    context_window: None,
+                    context_window_semantics: None,
+                    max_output_tokens: None,
+                    supported_efforts: None,
+                    supports_thinking: None,
+                    supports_attachments: None,
+                    supports_tools: None,
+                },
+                // 3. Cross-layer contradiction: API reports hosted 8k combined window on a catalog
+                //    model whose baseline `max_output_tokens` was 16_384 -> drop stale output cap.
+                ApiModelMetadata {
+                    model_id: "nvidia/nemotron-3-ultra-550b-a55b".to_string(),
+                    context_window: Some(8_192),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    max_output_tokens: None,
+                    supported_efforts: None,
+                    supports_thinking: None,
+                    supports_attachments: None,
+                    supports_tools: None,
+                },
+            ],
+        );
+
+        let kimi = resolve_model_capabilities(&db, "nvidia", "moonshotai/kimi-k3.1-pro");
+        assert_eq!(kimi.context_window, Some(1_048_576));
+        assert!(kimi.supports_tools);
+        assert!(kimi.supports_thinking);
+        assert!(kimi.supported_efforts.is_empty());
+        assert_eq!(
+            kimi.field_provenance.context_window,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert_eq!(
+            kimi.field_provenance.supports_tools,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert_eq!(
+            kimi.field_provenance.supports_thinking,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert_eq!(
+            kimi.field_provenance.max_output_tokens,
+            CapabilityProvenance::Unknown
+        );
+        assert_eq!(
+            kimi.field_provenance.supported_efforts,
+            CapabilityProvenance::Unknown
+        );
+
+        let sparse = resolve_model_capabilities(&db, "nvidia", "nvidia/unlisted-ultra-candidate");
+        assert_eq!(sparse.provenance, CapabilityProvenance::Unknown);
+        assert_eq!(
+            sparse.field_provenance,
+            CapabilityFieldProvenance::all(CapabilityProvenance::Unknown)
+        );
+        assert_eq!(sparse.context_window, None);
+        assert!(sparse.supported_efforts.is_empty());
+
+        let contra = resolve_model_capabilities(&db, "nvidia", "nvidia/nemotron-3-ultra-550b-a55b");
+        assert_eq!(contra.context_window, Some(8_192));
+        assert_eq!(
+            contra.field_provenance.context_window,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert_eq!(
+            contra.max_output_tokens, None,
+            "stale catalog max_output_tokens >= hosted combined window must be dropped"
+        );
+        assert_eq!(
+            contra.field_provenance.max_output_tokens,
+            CapabilityProvenance::Unknown
+        );
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_unknown_provider_effort_strings_preserved_as_evidence_never_sent() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // Unknown provider effort strings preserved as evidence while filtered out of sendable efforts.
+        cache_api_metadata(
+            "moonshot",
+            &[ApiModelMetadata {
+                model_id: "kimi-k3.1-pro".to_string(),
+                context_window: Some(262_144),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                max_output_tokens: Some(32_768),
+                supported_efforts: Some(vec![
+                    "low".to_string(),
+                    "high".to_string(),
+                    "max".to_string(),
+                    "vendor_turbo".to_string(),
+                    "xhigh".to_string(),
+                ]),
+                supports_thinking: Some(true),
+                supports_attachments: Some(false),
+                supports_tools: Some(true),
+            }],
+        );
+        let direct_kimi = resolve_model_capabilities(&db, "moonshot", "kimi-k3.1-pro");
+        assert_eq!(
+            direct_kimi.reported_effort_evidence,
+            vec!["low", "high", "max", "vendor_turbo", "xhigh"]
+        );
+        // Moonshot adapter accepts `low`, `high`, `max` — never `vendor_turbo` or `xhigh`.
+        assert_eq!(direct_kimi.supported_efforts, vec!["low", "high", "max"]);
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_effective_input_budget_combined_vs_separate_vs_unknown() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // 1. Combined context window reserves requested output (or max_output_tokens) + prompt overhead.
+        let openai_caps = resolve_model_capabilities(&db, "openai", "gpt-5");
+        let combined_default = openai_caps.effective_input_budget(None, 4_000);
+        assert_eq!(
+            combined_default.semantics,
+            Some(ContextWindowSemantics::Combined)
+        );
+        assert_eq!(combined_default.reserved_output_tokens, 128_000);
+        assert_eq!(combined_default.safe_input_capacity, Some(272_000));
+        assert_eq!(combined_default.available_prompt_tokens, Some(268_000));
+
+        let combined_requested = openai_caps.effective_input_budget(Some(16_384), 4_000);
+        assert_eq!(combined_requested.reserved_output_tokens, 16_384);
+        assert_eq!(combined_requested.safe_input_capacity, Some(383_616));
+        assert_eq!(combined_requested.available_prompt_tokens, Some(379_616));
+
+        // 2. Separate input limit (Gemini `inputTokenLimit`) does NOT subtract output twice.
+        let gemini_caps = resolve_model_capabilities(&db, "gemini", "gemini-2.5-pro");
+        let separate = gemini_caps.effective_input_budget(Some(32_768), 4_000);
+        assert_eq!(
+            separate.semantics,
+            Some(ContextWindowSemantics::SeparateInput)
+        );
+        assert_eq!(separate.reserved_output_tokens, 0);
+        assert_eq!(separate.safe_input_capacity, Some(1_048_576));
+        assert_eq!(separate.available_prompt_tokens, Some(1_044_576));
+
+        // 3. Unknown limits preserve compaction safety (`safe_input_capacity: None`).
+        let unknown_caps = resolve_model_capabilities(&db, "openai_compat", "unlisted-model");
+        let unknown = unknown_caps.effective_input_budget(Some(8_192), 4_000);
+        assert_eq!(unknown.safe_input_capacity, None);
+        assert_eq!(unknown.available_prompt_tokens, None);
+        assert_eq!(unknown.reserved_output_tokens, 0);
+        assert_eq!(unknown.semantics, None);
+
+        clear_api_metadata_cache();
     }
 }

@@ -124,6 +124,24 @@ pub(crate) fn usable_context_tokens(context_limit: u64) -> u64 {
     context_limit.saturating_sub(COMPACTION_RESERVED_TOKENS)
 }
 
+/// Proactive trigger over an already-computed usable input token budget:
+/// true once provider-reported input tokens exceed `threshold` of `usable_tokens`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn should_compact_usable(
+    usage: Option<TokenUsage>,
+    usable_tokens: u64,
+    threshold: f64,
+) -> bool {
+    if threshold <= 0.0 || threshold >= 1.0 || usable_tokens == 0 {
+        return false;
+    }
+    match usage {
+        None => false,
+        Some(report) => (report.input_tokens as f64) / (usable_tokens as f64) > threshold,
+    }
+}
+
 /// Proactive trigger: true once the provider-reported input tokens exceed
 /// `threshold` of the usable window.
 ///
@@ -131,27 +149,12 @@ pub(crate) fn usable_context_tokens(context_limit: u64) -> u64 {
 /// 0.0 || threshold >= 1.0` disables auto-compaction, and a `0` usable
 /// window disables it as well.
 #[must_use]
-#[allow(clippy::cast_precision_loss)] // windows far below 2^53 stay exact; above, the comparison only gets earlier
 pub(crate) fn should_compact(
     usage: Option<TokenUsage>,
     context_limit: u64,
     threshold: f64,
 ) -> bool {
-    if threshold <= 0.0 || threshold >= 1.0 {
-        return false;
-    }
-    let usable = usable_context_tokens(context_limit);
-    if usable == 0 {
-        return false;
-    }
-    match usage {
-        None => false,
-        Some(report) => {
-            // Exact for every realistic window (u64 -> f64 is lossless below
-            // 2^53); the allow covers the abstract conversion, not a real error.
-            (report.input_tokens as f64) / (usable as f64) > threshold
-        }
-    }
+    should_compact_usable(usage, usable_context_tokens(context_limit), threshold)
 }
 
 /// Retained-tail budget: `min(MAX, max(MIN, floor(usable * RATIO)))`.
@@ -836,18 +839,25 @@ impl ContextGovernor {
     /// unknown model windows always proceed.
     #[must_use]
     pub(crate) fn decide(&self, messages: &[AiMessage], context_limit: u64) -> ContextAction {
+        self.decide_usable(messages, usable_context_tokens(context_limit))
+    }
+
+    /// Decide at the step boundary using an explicit precomputed usable input
+    /// budget (`0` keeps proactive compaction dormant while reactive overflow
+    /// recovery remains active).
+    #[must_use]
+    pub(crate) fn decide_usable(&self, messages: &[AiMessage], usable: u64) -> ContextAction {
         if self.exhausted {
             return ContextAction::Exhausted;
         }
         if messages.len() <= 2 {
             return ContextAction::Proceed;
         }
-        let usable = usable_context_tokens(context_limit);
         if usable == 0 {
             return ContextAction::Proceed;
         }
         match self.last_usage {
-            Some(usage) if should_compact(Some(usage), context_limit, COMPACTION_THRESHOLD) => {
+            Some(usage) if should_compact_usable(Some(usage), usable, COMPACTION_THRESHOLD) => {
                 ContextAction::Compact(CompactionReason::Threshold {
                     ratio_milli: usage_ratio_milli(usage.input_tokens, usable),
                 })
@@ -1385,5 +1395,91 @@ mod tests {
         assert!(SUMMARY_TEMPLATE.contains("2. Active Plan"));
         assert!(SUMMARY_TEMPLATE.contains("3. Key Decisions"));
         assert!(SUMMARY_TEMPLATE.contains("4. Touched Files / Open Tasks"));
+    }
+
+    #[test]
+    fn pr03_r2_should_compact_and_decide_usable_respect_semantics_and_zero() {
+        let msgs = vec![
+            user("system-ish first"),
+            AiMessage {
+                role: AiRole::Assistant,
+                content: "middle reply".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            },
+            user("follow-up"),
+        ];
+
+        // Unknown / disabled usable budget (0) never compacts proactively.
+        assert!(!should_compact_usable(
+            Some(TokenUsage {
+                input_tokens: 500_000,
+                output_tokens: 0,
+                cached_tokens: 0,
+            }),
+            0,
+            COMPACTION_THRESHOLD,
+        ));
+        let mut gov_zero = ContextGovernor::new();
+        gov_zero.observe(Some(TokenUsage {
+            input_tokens: 500_000,
+            output_tokens: 0,
+            cached_tokens: 0,
+        }));
+        assert_eq!(gov_zero.decide_usable(&msgs, 0), ContextAction::Proceed);
+
+        // Combined window: 400k total - 128k max output = 272k usable (0.8 = 217_600).
+        // Usage 220k crosses 217_600 -> compacts, even though 0.8 * (400k - 20k) = 304k would not.
+        let combined_usage = TokenUsage {
+            input_tokens: 220_000,
+            output_tokens: 0,
+            cached_tokens: 0,
+        };
+        assert!(should_compact_usable(
+            Some(combined_usage),
+            272_000,
+            COMPACTION_THRESHOLD
+        ));
+        assert!(!should_compact(
+            Some(combined_usage),
+            400_000,
+            COMPACTION_THRESHOLD
+        ));
+        let mut gov_combined = ContextGovernor::new();
+        gov_combined.observe(Some(combined_usage));
+        assert!(matches!(
+            gov_combined.decide_usable(&msgs, 272_000),
+            ContextAction::Compact(_)
+        ));
+        assert_eq!(gov_combined.decide(&msgs, 400_000), ContextAction::Proceed);
+
+        // SeparateInput window (100k input, no second 20k reserve): 0.8 * 100k = 80k.
+        // Usage 70k stays under 80k -> does NOT compact, even though 0.8 * (100k - 20k) = 64k would.
+        let separate_usage = TokenUsage {
+            input_tokens: 70_000,
+            output_tokens: 0,
+            cached_tokens: 0,
+        };
+        assert!(!should_compact_usable(
+            Some(separate_usage),
+            100_000,
+            COMPACTION_THRESHOLD
+        ));
+        assert!(should_compact(
+            Some(separate_usage),
+            100_000,
+            COMPACTION_THRESHOLD
+        ));
+        let mut gov_sep = ContextGovernor::new();
+        gov_sep.observe(Some(separate_usage));
+        assert_eq!(
+            gov_sep.decide_usable(&msgs, 100_000),
+            ContextAction::Proceed
+        );
+        assert!(matches!(
+            gov_sep.decide(&msgs, 100_000),
+            ContextAction::Compact(_)
+        ));
     }
 }

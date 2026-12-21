@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use nexora_core::provider::{
@@ -18,13 +19,29 @@ const TOOL_NAMESPACE: &str = "nexora";
 
 pub(crate) struct ChatGptPlanExecutor {
     http: Option<HttpClient>,
+    manual_effort_overrides: BTreeMap<String, Vec<String>>,
 }
 
 impl ChatGptPlanExecutor {
     pub(crate) fn new() -> Self {
         Self {
             http: HttpClient::single_stream_attempt(),
+            manual_effort_overrides: BTreeMap::new(),
         }
+    }
+
+    /// Attach DB-resolved manual `supported_efforts` overrides (`model_id -> efforts`).
+    #[must_use]
+    pub(crate) fn with_manual_effort_overrides(
+        mut self,
+        overrides: BTreeMap<String, Vec<String>>,
+    ) -> Self {
+        self.manual_effort_overrides = overrides;
+        self
+    }
+
+    fn manual_effort_overrides(&self) -> Option<&BTreeMap<String, Vec<String>>> {
+        (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides)
     }
 
     fn send(
@@ -39,8 +56,11 @@ impl ChatGptPlanExecutor {
             return Err(ExecutorError::Authentication);
         }
         let http = self.http.as_ref().ok_or(ExecutorError::Network)?;
-        let body = serde_json::to_vec(&request_body(request)?)
-            .map_err(|_| ExecutorError::InvalidRequest)?;
+        let body = serde_json::to_vec(&request_body_with_overrides(
+            request,
+            self.manual_effort_overrides(),
+        )?)
+        .map_err(|_| ExecutorError::InvalidRequest)?;
         let exchange = http.post_stream(
             token,
             &PostRequest {
@@ -213,7 +233,15 @@ fn encode_input_message(
     Ok(())
 }
 
+#[cfg(test)]
 fn request_body(request: &AiRequest) -> Result<Value, ExecutorError> {
+    request_body_with_overrides(request, None)
+}
+
+fn request_body_with_overrides(
+    request: &AiRequest,
+    manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
+) -> Result<Value, ExecutorError> {
     let mut input = Vec::new();
     for message in request.messages.iter() {
         encode_input_message(&mut input, message)?;
@@ -225,8 +253,16 @@ fn request_body(request: &AiRequest) -> Result<Value, ExecutorError> {
             return Err(ExecutorError::InvalidRequest);
         }
         if let Some(effort) = config.effort.as_deref() {
-            let effort = ReasoningEffort::parse(effort).ok_or(ExecutorError::InvalidRequest)?;
-            payload["reasoning"] = json!({"effort": effort.as_str()});
+            if !ReasoningEffort::is_provider_default(effort) {
+                let effort = crate::application::capabilities::resolve_wire_effort_for_connection(
+                    PROVIDER_NAME,
+                    &request.model,
+                    Some(effort),
+                    manual_effort_overrides,
+                )
+                .ok_or(ExecutorError::InvalidRequest)?;
+                payload["reasoning"] = json!({"effort": effort.as_str()});
+            }
         }
     }
     if !request.tools.is_empty() {
@@ -714,6 +750,63 @@ mod tests {
         assert!(matches!(
             turn_foreign.into_response(&request),
             Err(ExecutorError::UnexpectedResponse)
+        ));
+    }
+
+    #[test]
+    fn pr03_p6_chatgpt_plan_omits_default_and_rejects_unsupported_max_effort() {
+        let mut req_default = fixture_request();
+        req_default.model_config = Some(
+            nexora_core::provider::ModelConfig::new("fixture-model")
+                .with_effort(Some("default".into())),
+        );
+        let body_default = request_body(&req_default).expect("default effort omits reasoning");
+        assert!(body_default.get("reasoning").is_none());
+
+        // Without exact model-level metadata or manual override, `resolve_wire_effort_for_connection`
+        // rejects `xhigh` even for a model name whose adapter supports `xhigh`.
+        let mut req_unverified = fixture_request();
+        req_unverified.model = "gpt-5".to_owned();
+        req_unverified.model_config = Some(
+            nexora_core::provider::ModelConfig::new("gpt-5").with_effort(Some("xhigh".into())),
+        );
+        assert!(matches!(
+            request_body(&req_unverified),
+            Err(ExecutorError::InvalidRequest)
+        ));
+
+        // Unknown model without manual override is gated out by resolve_wire_effort_for_connection.
+        let mut req_unknown = fixture_request();
+        req_unknown.model_config = Some(
+            nexora_core::provider::ModelConfig::new("fixture-model")
+                .with_effort(Some("xhigh".into())),
+        );
+        assert!(matches!(
+            request_body(&req_unknown),
+            Err(ExecutorError::InvalidRequest)
+        ));
+
+        // Manual override enables `xhigh` for that exact model.
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "fixture-model".to_owned(),
+            vec!["xhigh".to_owned(), "max".to_owned()],
+        );
+        let exec = ChatGptPlanExecutor::new().with_manual_effort_overrides(overrides);
+        let body_override =
+            request_body_with_overrides(&req_unknown, exec.manual_effort_overrides())
+                .expect("manual override permits xhigh");
+        assert_eq!(body_override["reasoning"]["effort"], "xhigh");
+
+        // Adapter gating still rejects `max` on the Responses API even if manually listed.
+        let mut req_max = fixture_request();
+        req_max.model_config = Some(
+            nexora_core::provider::ModelConfig::new("fixture-model")
+                .with_effort(Some("max".into())),
+        );
+        assert!(matches!(
+            request_body_with_overrides(&req_max, exec.manual_effort_overrides()),
+            Err(ExecutorError::InvalidRequest)
         ));
     }
 }

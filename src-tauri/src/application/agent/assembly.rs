@@ -439,6 +439,18 @@ fn crosses_proactive_threshold(estimated_tokens: u64, context_limit: u64) -> boo
     )
 }
 
+fn crosses_proactive_threshold_usable(estimated_tokens: u64, usable_tokens: u64) -> bool {
+    compaction::should_compact_usable(
+        Some(TokenUsage {
+            input_tokens: estimated_tokens,
+            output_tokens: 0,
+            cached_tokens: 0,
+        }),
+        usable_tokens,
+        compaction::COMPACTION_THRESHOLD,
+    )
+}
+
 /// Assemble the fitted input window for `input`.
 ///
 /// Never fails and — for any non-degenerate window — the returned estimate
@@ -740,6 +752,28 @@ impl ProactiveHook {
         context_limit: u64,
     ) -> Result<bool, AgentError> {
         if !crosses_proactive_threshold(estimated_tokens, context_limit) {
+            return Ok(false);
+        }
+        if self.fired {
+            return Err(AgentError::ContextExhausted);
+        }
+        self.fired = true;
+        Ok(true)
+    }
+
+    /// Poll the hook against `estimated_tokens` using a precomputed usable
+    /// input budget (`Combined` vs `SeparateInput` semantics already applied).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AgentError::ContextExhausted`] when the size still crosses
+    /// the threshold after the hook already fired.
+    pub(crate) fn poll_usable(
+        &mut self,
+        estimated_tokens: u64,
+        usable_tokens: u64,
+    ) -> Result<bool, AgentError> {
+        if !crosses_proactive_threshold_usable(estimated_tokens, usable_tokens) {
             return Ok(false);
         }
         if self.fired {

@@ -1590,19 +1590,21 @@ pub(crate) fn resolve_model_and_effort(
 
     let caps = resolve_model_capabilities_opt_db(db, provider, &model);
     let effort = match requested_effort.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(raw) if ReasoningEffort::is_provider_default(raw) => None,
         Some(raw) => {
             let parsed = ReasoningEffort::parse(raw).ok_or_else(|| {
-                format!("invalid effort '{raw}'; expected one of: low, medium, high, xhigh")
+                format!("invalid effort '{raw}'; expected one of: low, medium, high, xhigh, max")
             })?;
             if caps.supported_efforts.is_empty() {
                 return Err(format!(
                     "model '{model}' does not support reasoning effort overrides"
                 ));
             }
-            if !caps
-                .supported_efforts
-                .iter()
-                .any(|supported| supported == parsed.as_str())
+            if !crate::application::capabilities::adapter_supports_effort(provider, parsed)
+                || !caps
+                    .supported_efforts
+                    .iter()
+                    .any(|supported| supported == parsed.as_str())
             {
                 return Err(format!(
                     "effort '{}' is not supported by model '{}' (supported: {})",
@@ -1614,11 +1616,16 @@ pub(crate) fn resolve_model_and_effort(
             Some(parsed.as_str().to_string())
         }
         None => parent_effort.and_then(|pe| {
+            if ReasoningEffort::is_provider_default(pe) {
+                return None;
+            }
             let parsed = ReasoningEffort::parse(pe)?;
-            caps.supported_efforts
-                .iter()
-                .any(|supported| supported == parsed.as_str())
-                .then(|| parsed.as_str().to_string())
+            (crate::application::capabilities::adapter_supports_effort(provider, parsed)
+                && caps
+                    .supported_efforts
+                    .iter()
+                    .any(|supported| supported == parsed.as_str()))
+            .then(|| parsed.as_str().to_string())
         }),
     };
 

@@ -628,7 +628,13 @@ pub(crate) fn resolve_effective_effort_for_workspace(
         nexora_core::config::SELECTED_EFFORT_KEY,
         None,
     )?;
+    if ReasoningEffort::is_provider_default(&raw) {
+        return None;
+    }
     let parsed = ReasoningEffort::parse(&raw)?;
+    if !crate::application::capabilities::adapter_supports_effort(provider, parsed) {
+        return None;
+    }
     let caps = crate::application::capabilities::resolve_model_capabilities(db, provider, model);
     let candidate = parsed.as_str();
     caps.supported_efforts
@@ -1262,17 +1268,17 @@ fn spawn_run(
                 // and reports. Nothing here ever fails the run.
                 let audit_log = Arc::new(super::governance::AuditLog::new());
                 note_routing_fallback(&db, &workspace_root, &audit_log);
-                // Task T4 / M16 wiring: resolve authoritative model window from
-                // `(connection_id, model_id)` capabilities (`ManualOverride >
-                // ApiMetadata > BuiltInCatalog > Unknown(0)`). Unknown stays `0`
-                // so proactive threshold compaction stays dormant.
-                let context_limit = crate::application::capabilities::resolve_model_capabilities(
+                // Task T4 / M16 / PR 03 wiring: resolve authoritative model window
+                // and semantics-aware effective input budget from `(connection_id, model_id)`
+                // capabilities (`ManualOverride > ApiMetadata > BuiltInCatalog > Unknown(0)`).
+                // Unknown stays `0` (`None` budget) so proactive threshold compaction stays dormant.
+                let model_caps = crate::application::capabilities::resolve_model_capabilities(
                     &db,
                     run_request.provider.as_str(),
                     run_request.model.as_str(),
-                )
-                .context_window
-                .map_or(0, u64::from);
+                );
+                let context_limit = model_caps.context_window.map_or(0, u64::from);
+                let input_budget = model_caps.effective_input_budget(None, 0);
                 let active_plan_text = RunPlanRepository::new(&db)
                     .list_for_conversation(run_request.conversation_id)
                     .ok()
@@ -1348,6 +1354,7 @@ fn spawn_run(
                     .with_prompt_context(prompt_context)
                     .with_action_summary(action_summary)
                     .with_context_limit(context_limit)
+                    .with_usable_input_budget(input_budget.safe_input_capacity)
                     .with_run_flags(resolved_flags.run_flags())
                     .with_audit_log(Arc::clone(&audit_log))
                     .with_event_sender(tx_for_recorder.clone())

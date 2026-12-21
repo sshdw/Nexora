@@ -316,6 +316,10 @@ impl<'a> RequestExecutionService<'a> {
     /// validating and building the dynamic OpenAI-compatible executor when
     /// `provider == "openai_compat"`.
     pub(crate) fn resolve_executor_for(&self, provider: &str) -> Result<SharedExecutor> {
+        let effort_overrides =
+            crate::application::capabilities::manual_effort_overrides_for_connection(
+                self.db, provider,
+            );
         if provider == OPENAI_COMPAT_NAME {
             let config = crate::application::compat::CompatEndpointService::new(self.db)
                 .read_config()
@@ -325,12 +329,21 @@ impl<'a> RequestExecutionService<'a> {
                 .map_err(|err| RequestError::InvalidCompatEndpoint {
                     reason: err.to_string(),
                 })?;
-            return Ok(self.sources.executors.compat_executor(&CompatEndpoint {
+            let endpoint = CompatEndpoint {
                 endpoint: config.normalized_endpoint(),
                 organization: config.organization.clone(),
                 headers: config.headers.clone(),
                 supports_tools: config.supports_tools,
-            }));
+            };
+            if !effort_overrides.is_empty() {
+                return Ok(
+                    crate::infrastructure::providers::registry::build_compat_executor(
+                        &endpoint,
+                        effort_overrides,
+                    ),
+                );
+            }
+            return Ok(self.sources.executors.compat_executor(&endpoint));
         }
         if crate::infrastructure::providers::catalog::local::is_local_provider(provider) {
             if !local_models::has_custom_local_settings(self.db, provider) {
@@ -343,6 +356,16 @@ impl<'a> RequestExecutionService<'a> {
                     reason: err.to_string(),
                 }
             });
+        }
+        if !effort_overrides.is_empty() {
+            if let Some(executor) =
+                crate::infrastructure::providers::registry::build_remote_executor(
+                    provider,
+                    effort_overrides,
+                )
+            {
+                return Ok(executor);
+            }
         }
         self.sources
             .executors
@@ -833,6 +856,49 @@ mod tests {
                 supports_tools: true,
             })
             .expect("write valid compat config");
+        assert!(service.resolve_executor_for(OPENAI_COMPAT_NAME).is_ok());
+    }
+
+    #[test]
+    fn pr03_r2_resolve_executor_for_wires_manual_effort_overrides_for_remote_and_compat() {
+        let db = crate::infrastructure::database::in_memory_database();
+        let sources = sources_for(ExecutorRegistry::new(), StubCredentials::without_secret());
+        let service = RequestExecutionService::with_sources(&db, sources);
+
+        // Remote provider with empty stub registry still resolves through build_remote_executor
+        // when a manual effort override is configured in app_settings.
+        crate::application::capabilities::set_manual_override(
+            &db,
+            "deepseek",
+            "custom-deepseek",
+            Some(crate::application::capabilities::ModelCapabilityOverride {
+                supported_efforts: Some(vec!["low".to_string(), "high".to_string()]),
+                ..Default::default()
+            }),
+        )
+        .expect("set remote override");
+        assert!(service.resolve_executor_for("deepseek").is_ok());
+
+        // Same for openai_compat.
+        crate::application::compat::CompatEndpointService::new(&db)
+            .write_config(&crate::infrastructure::providers::openai::CompatConfig {
+                base_url: "https://api.example.com/v1/chat/completions".to_string(),
+                model: "custom-model".to_string(),
+                organization: None,
+                headers: Vec::new(),
+                supports_tools: true,
+            })
+            .expect("write compat config");
+        crate::application::capabilities::set_manual_override(
+            &db,
+            OPENAI_COMPAT_NAME,
+            "custom-model",
+            Some(crate::application::capabilities::ModelCapabilityOverride {
+                supported_efforts: Some(vec!["low".to_string()]),
+                ..Default::default()
+            }),
+        )
+        .expect("set compat override");
         assert!(service.resolve_executor_for(OPENAI_COMPAT_NAME).is_ok());
     }
 }

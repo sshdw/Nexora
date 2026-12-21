@@ -223,6 +223,9 @@ export interface ConversationContextStats {
     | "api_metadata"
     | "built_in_catalog"
     | "unknown";
+  context_window_semantics?: "combined" | "separate_input" | null;
+  safe_input_capacity?: number | null;
+  reserved_output_tokens?: number | null;
   category_breakdown?: ContextCategoryBreakdown;
   compaction_count?: number;
   last_compacted_at?: number | null;

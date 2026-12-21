@@ -285,15 +285,19 @@ pub(crate) fn build_local_executor(
     endpoint: &ValidatedLocalEndpoint,
     timeout: Option<Duration>,
     local_tools_overrides: BTreeMap<String, bool>,
+    manual_effort_overrides: BTreeMap<String, Vec<String>>,
 ) -> Option<SharedExecutor> {
     let descriptor = find_local_provider(provider)?;
     let chat_url = chat_completions_url(&endpoint.base_url);
-    Some(Arc::new(OpenAiExecutor::local_with_policy(
-        descriptor.name,
-        chat_url,
-        timeout,
-        endpoint.is_loopback,
-        endpoint.pinned_host.clone(),
-        local_tools_overrides,
-    )))
+    Some(Arc::new(
+        OpenAiExecutor::local_with_policy(
+            descriptor.name,
+            chat_url,
+            timeout,
+            endpoint.is_loopback,
+            endpoint.pinned_host.clone(),
+            local_tools_overrides,
+        )
+        .with_manual_effort_overrides(manual_effort_overrides),
+    ))
 }

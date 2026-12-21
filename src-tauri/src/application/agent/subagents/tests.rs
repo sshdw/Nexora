@@ -664,6 +664,83 @@ fn model_defaults_to_parent_and_validates_m06_supported_efforts() {
 }
 
 #[test]
+fn pr03_r2_subagent_effort_handles_max_provider_default_and_adapter_gating() {
+    let db = in_memory_database();
+    crate::application::capabilities::set_manual_override(
+        &db,
+        "anthropic",
+        "claude-sonnet-4-20250514",
+        Some(crate::application::capabilities::ModelCapabilityOverride {
+            supported_efforts: Some(vec!["low".to_string(), "max".to_string()]),
+            ..Default::default()
+        }),
+    )
+    .expect("set anthropic override");
+    crate::application::capabilities::set_manual_override(
+        &db,
+        "gemini",
+        "gemini-2.5-flash",
+        Some(crate::application::capabilities::ModelCapabilityOverride {
+            // Adapter does not encode `max` on Gemini even if manually listed.
+            supported_efforts: Some(vec!["low".to_string(), "max".to_string()]),
+            ..Default::default()
+        }),
+    )
+    .expect("set gemini override");
+
+    // `max` allowed when both model override and adapter support it.
+    let (m_max, e_max) = resolve_model_and_effort(
+        Some(&db),
+        "anthropic",
+        "claude-sonnet-4-20250514",
+        Some("low"),
+        None,
+        Some("max"),
+    )
+    .expect("anthropic max succeeds");
+    assert_eq!(m_max, "claude-sonnet-4-20250514");
+    assert_eq!(e_max.as_deref(), Some("max"));
+
+    // Explicit provider default clears parent effort -> None.
+    let (_m_def, e_def) = resolve_model_and_effort(
+        Some(&db),
+        "anthropic",
+        "claude-sonnet-4-20250514",
+        Some("max"),
+        None,
+        Some("default"),
+    )
+    .expect("provider default succeeds");
+    assert_eq!(e_def, None);
+
+    let (_inherited_model, inherited_effort) = resolve_model_and_effort(
+        Some(&db),
+        "anthropic",
+        "claude-sonnet-4-20250514",
+        Some("default"),
+        None,
+        None,
+    )
+    .expect("inherited provider default succeeds");
+    assert_eq!(inherited_effort, None);
+
+    // Adapter gating rejects `max` on Gemini even if present in override.
+    let err_gemini_max = resolve_model_and_effort(
+        Some(&db),
+        "gemini",
+        "gemini-2.5-flash",
+        None,
+        None,
+        Some("max"),
+    )
+    .expect_err("gemini adapter must reject max");
+    assert!(
+        err_gemini_max.contains("not supported"),
+        "got {err_gemini_max}"
+    );
+}
+
+#[test]
 fn lifetime_child_access_ceiling_enforces_parent_downgrade_and_plan_mode() {
     let db = in_memory_database();
     let ws = temp_dir("ceiling");

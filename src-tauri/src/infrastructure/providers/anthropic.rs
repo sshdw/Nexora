@@ -52,6 +52,8 @@ use nexora_core::provider::{
 #[cfg(test)]
 use nexora_core::provider::{AiAttachment, AiToolResult, ModelConfig, ToolDefinition};
 
+use std::collections::BTreeMap;
+
 use super::transport::{
     Credential, HttpClient, PostOutcome, PostRequest, StreamOutcome, StreamPostError,
 };
@@ -134,6 +136,7 @@ pub(crate) fn rate_for_model(model: &str) -> Option<(u64, u64)> {
 pub(crate) struct AnthropicExecutor {
     client: HttpClient,
     endpoint: String,
+    manual_effort_overrides: BTreeMap<String, Vec<String>>,
 }
 
 impl AnthropicExecutor {
@@ -149,7 +152,22 @@ impl AnthropicExecutor {
         Self {
             client: HttpClient::new(),
             endpoint,
+            manual_effort_overrides: BTreeMap::new(),
         }
+    }
+
+    /// Attach DB-resolved manual `supported_efforts` overrides (`model_id -> efforts`).
+    #[must_use]
+    pub(crate) fn with_manual_effort_overrides(
+        mut self,
+        overrides: BTreeMap<String, Vec<String>>,
+    ) -> Self {
+        self.manual_effort_overrides = overrides;
+        self
+    }
+
+    fn manual_effort_overrides(&self) -> Option<&BTreeMap<String, Vec<String>>> {
+        (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides)
     }
 
     /// Translate, send, and normalize one request.
@@ -162,7 +180,7 @@ impl AnthropicExecutor {
         credential: &str,
         token: &CancellationToken,
     ) -> Result<AiResponse, AnthropicError> {
-        let body = anthropic_request(request);
+        let body = anthropic_request_with_overrides(request, self.manual_effort_overrides());
         let wire = serde_json::to_vec(&body).map_err(|_| AnthropicError::UnexpectedResponse)?;
         let outcome = self
             .client
@@ -210,7 +228,7 @@ impl AnthropicExecutor {
         token: &CancellationToken,
         on_event: &dyn Fn(StreamEvent),
     ) -> Result<AiResponse, AnthropicError> {
-        let mut body = anthropic_request(request);
+        let mut body = anthropic_request_with_overrides(request, self.manual_effort_overrides());
         body.stream = Some(true);
         let wire = serde_json::to_vec(&body).map_err(|_| AnthropicError::UnexpectedResponse)?;
         let mut acc = AnthropicStreamAccumulator::new(&request.model);
@@ -425,7 +443,15 @@ struct AnthropicSource {
 /// substituted (FR-004). [`AiRole::System`] messages are aggregated into the
 /// top-level `system` parameter; `user` and `assistant` messages map to the
 /// corresponding Anthropic `messages.role` and remain in chronological order.
+#[cfg(test)]
 fn anthropic_request(request: &AiRequest) -> AnthropicRequest {
+    anthropic_request_with_overrides(request, None)
+}
+
+fn anthropic_request_with_overrides(
+    request: &AiRequest,
+    manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
+) -> AnthropicRequest {
     let system = collect_system(&request.messages)
         .map(|text| {
             vec![AnthropicSystemBlock {
@@ -478,19 +504,26 @@ fn anthropic_request(request: &AiRequest) -> AnthropicRequest {
         .and_then(|cfg| cfg.max_tokens)
         .filter(|&n| n > 0)
         .unwrap_or(DEFAULT_MAX_TOKENS);
-    let output_config = request
+    let raw_effort = request
         .model_config
         .as_ref()
-        .and_then(|cfg| cfg.effort.as_deref())
-        .and_then(ReasoningEffort::parse)
-        .map(|effort| AnthropicOutputConfig {
-            effort: match effort {
-                ReasoningEffort::Low => "low",
-                ReasoningEffort::Medium => "medium",
-                ReasoningEffort::High => "high",
-                ReasoningEffort::XHigh => "max",
-            },
-        });
+        .and_then(|cfg| cfg.effort.as_deref());
+    let output_config = crate::application::capabilities::resolve_wire_effort_for_connection(
+        PROVIDER_NAME,
+        &request.model,
+        raw_effort,
+        manual_effort_overrides,
+    )
+    .and_then(|effort| {
+        let wire = match effort {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+            ReasoningEffort::Max => "max",
+            ReasoningEffort::XHigh => return None,
+        };
+        Some(AnthropicOutputConfig { effort: wire })
+    });
     AnthropicRequest {
         model: request.model.clone(),
         max_tokens,
@@ -1376,6 +1409,7 @@ mod tests {
         let executor = AnthropicExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(), // unreachable -> network failure
+            manual_effort_overrides: BTreeMap::new(),
         };
         // The boundary surfaces the classified category (here: network), never an
         // Anthropic-specific or secret-bearing type.
@@ -1392,6 +1426,7 @@ mod tests {
         let executor = AnthropicExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(),
+            manual_effort_overrides: BTreeMap::new(),
         };
         let credential = "sk-secret-example";
         let err = executor
@@ -2369,8 +2404,9 @@ mod tests {
         let endpoint = format!("http://{addr}/v1/messages");
         let executor = AnthropicExecutor::with_endpoint(endpoint);
         let mut req = sample_request();
+        req.model = "claude-sonnet-4-20250514".to_string();
         req.model_config =
-            Some(ModelConfig::new("claude-sonnet-5").with_effort(Some("xhigh".to_string())));
+            Some(ModelConfig::new("claude-sonnet-4-20250514").with_effort(Some("max".to_string())));
         let events = std::sync::Mutex::new(Vec::new());
         let resp = executor
             .execute_stream_events(&req, "sk-secret", &CancellationToken::new(), &|ev| {
@@ -2400,6 +2436,57 @@ mod tests {
         let evs = events.into_inner().expect("lock");
         assert!(evs.contains(&StreamEvent::ThinkingDelta("step 1".to_string())));
         assert!(evs.contains(&StreamEvent::TextDelta("Done.".to_string())));
+    }
+
+    #[test]
+    fn pr03_p6_anthropic_wire_effort_gating_default_max_and_haiku_thinking_only() {
+        let serialize_both = |model: &str, effort: Option<&str>| {
+            let mut req = sample_request();
+            req.model = model.to_string();
+            req.model_config = effort.map(|e| ModelConfig::new(model).with_effort(Some(e.into())));
+            let non_stream = serde_json::to_value(anthropic_request(&req)).expect("json");
+            let mut stream_body = anthropic_request(&req);
+            stream_body.stream = Some(true);
+            let stream = serde_json::to_value(stream_body).expect("json");
+            assert_eq!(
+                non_stream.get("output_config"),
+                stream.get("output_config"),
+                "streaming and non-streaming output_config must match for {model} ({effort:?})"
+            );
+            non_stream.get("output_config").cloned()
+        };
+
+        // Explicit provider default omits `output_config`.
+        assert_eq!(serialize_both("claude-sonnet-4-20250514", None), None);
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("default")),
+            None
+        );
+        // Supported efforts (`low`, `high`, `max`).
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("low")),
+            Some(serde_json::json!({ "effort": "low" }))
+        );
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("high")),
+            Some(serde_json::json!({ "effort": "high" }))
+        );
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("max")),
+            Some(serde_json::json!({ "effort": "max" }))
+        );
+        // `xhigh` is not silently substituted on Anthropic.
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("xhigh")),
+            None
+        );
+        // Haiku 4.5 supports extended thinking on/off only (`supported_efforts: []`) -> omitted.
+        assert_eq!(
+            serialize_both("claude-haiku-4-5-20251001", Some("high")),
+            None
+        );
+        // Unlisted model with no verified effort metadata omits `output_config`.
+        assert_eq!(serialize_both("claude-unlisted", Some("high")), None);
     }
 
     #[test]
@@ -2476,5 +2563,35 @@ mod tests {
                 cached_tokens: 900,
             })
         );
+    }
+
+    #[test]
+    fn pr03_r2_anthropic_manual_effort_overrides_gate_wire_output_config() {
+        let req = AiRequest {
+            provider: PROVIDER_NAME.to_string(),
+            model: "custom-claude-proxy".to_string(),
+            messages: std::sync::Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hi".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: std::sync::Arc::new(Vec::new()),
+            model_config: Some(
+                ModelConfig::new("custom-claude-proxy").with_effort(Some("max".to_string())),
+            ),
+            request_timeout: None,
+        };
+        assert!(anthropic_request(&req).output_config.is_none());
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "custom-claude-proxy".to_string(),
+            vec!["low".to_string(), "max".to_string()],
+        );
+        let exec = AnthropicExecutor::new().with_manual_effort_overrides(overrides);
+        let body = anthropic_request_with_overrides(&req, exec.manual_effort_overrides());
+        assert_eq!(body.output_config.as_ref().map(|c| c.effort), Some("max"));
     }
 }

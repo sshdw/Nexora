@@ -14,6 +14,7 @@
 //! unregistered name resolves to nothing — there is deliberately no fallback
 //! to an arbitrary available provider.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use nexora_core::provider::{
@@ -86,19 +87,7 @@ impl ProviderExecutorResolver for NexoraProviderExecutors {
     }
 
     fn compat_executor(&self, config: &CompatEndpoint) -> SharedExecutor {
-        // The endpoint settings arrive pre-validated from the application
-        // service (and are re-validated fail-closed inside the executor on
-        // every send). `model` is unused by the constructor — the request's
-        // own `model` field governs the wire value — so the shim leaves it
-        // blank.
-        let shim = CompatConfig {
-            base_url: config.endpoint.clone(),
-            model: String::new(),
-            organization: config.organization.clone(),
-            headers: config.headers.clone(),
-            supports_tools: config.supports_tools,
-        };
-        Arc::new(OpenAiExecutor::compatible_with_config(COMPAT_NAME, &shim))
+        build_compat_executor(config, BTreeMap::new())
     }
 }
 
@@ -108,6 +97,68 @@ impl ProviderExecutorResolver for NexoraProviderExecutors {
 /// the full pair.
 pub(crate) fn provider_executors() -> Arc<dyn ProviderExecutorResolver> {
     Arc::new(NexoraProviderExecutors::new())
+}
+
+/// Construct a remote executor (`openai`, `chatgpt_subscription`, `anthropic`,
+/// `gemini`, or any preset in [`OPENAI_COMPAT_PRESETS`]) with DB-resolved
+/// manual `supported_efforts` overrides attached.
+#[must_use]
+pub(crate) fn build_remote_executor(
+    name: &str,
+    manual_effort_overrides: BTreeMap<String, Vec<String>>,
+) -> Option<SharedExecutor> {
+    if name == PROVIDER_NAME {
+        return Some(Arc::new(
+            OpenAiExecutor::new().with_manual_effort_overrides(manual_effort_overrides),
+        ));
+    }
+    if name == CHATGPT_PLAN_PROVIDER {
+        return Some(Arc::new(
+            ChatGptPlanExecutor::new().with_manual_effort_overrides(manual_effort_overrides),
+        ));
+    }
+    if name == ANTHROPIC_PROVIDER_NAME {
+        return Some(Arc::new(
+            AnthropicExecutor::new().with_manual_effort_overrides(manual_effort_overrides),
+        ));
+    }
+    if name == GEMINI_PROVIDER_NAME {
+        return Some(Arc::new(
+            GeminiExecutor::new().with_manual_effort_overrides(manual_effort_overrides),
+        ));
+    }
+    let preset = OPENAI_COMPAT_PRESETS.iter().find(|p| p.name == name)?;
+    let executor = if preset.extra_headers.is_empty() {
+        OpenAiExecutor::compatible(preset.name, preset.endpoint.to_string())
+    } else {
+        OpenAiExecutor::compatible_with_headers(
+            preset.name,
+            preset.endpoint.to_string(),
+            preset.extra_headers,
+        )
+    }
+    .with_manual_effort_overrides(manual_effort_overrides);
+    Some(Arc::new(executor))
+}
+
+/// Construct the user-configured `openai_compat` executor with DB-resolved
+/// manual `supported_efforts` overrides attached.
+#[must_use]
+pub(crate) fn build_compat_executor(
+    config: &CompatEndpoint,
+    manual_effort_overrides: BTreeMap<String, Vec<String>>,
+) -> SharedExecutor {
+    let shim = CompatConfig {
+        base_url: config.endpoint.clone(),
+        model: String::new(),
+        organization: config.organization.clone(),
+        headers: config.headers.clone(),
+        supports_tools: config.supports_tools,
+    };
+    Arc::new(
+        OpenAiExecutor::compatible_with_config(COMPAT_NAME, &shim)
+            .with_manual_effort_overrides(manual_effort_overrides),
+    )
 }
 
 /// Build the process-wide execution sources for the composition root: the
@@ -227,5 +278,37 @@ mod tests {
         assert!(r.resolve("llama_cpp").is_some());
         // `local_openai_compatible` has no default URL and is constructed per request from settings.
         assert!(r.resolve("local_openai_compatible").is_none());
+    }
+
+    #[test]
+    fn pr03_r2_build_remote_and_compat_executors_cover_all_remote_providers() {
+        for name in [
+            "openai",
+            "chatgpt_subscription",
+            "anthropic",
+            "gemini",
+            "moonshot",
+            "xai",
+            "deepseek",
+            "nvidia",
+            "openrouter",
+        ] {
+            let mut overrides = BTreeMap::new();
+            overrides.insert("custom-model".to_string(), vec!["low".to_string()]);
+            assert!(
+                build_remote_executor(name, overrides).is_some(),
+                "remote executor must build for {name}"
+            );
+        }
+        assert!(build_remote_executor("unknown-provider", BTreeMap::new()).is_none());
+        let cfg = CompatEndpoint {
+            endpoint: "https://example.com/v1/chat/completions".to_string(),
+            organization: None,
+            headers: Vec::new(),
+            supports_tools: true,
+        };
+        let mut overrides = BTreeMap::new();
+        overrides.insert("custom-model".to_string(), vec!["high".to_string()]);
+        let _compat = build_compat_executor(&cfg, overrides);
     }
 }

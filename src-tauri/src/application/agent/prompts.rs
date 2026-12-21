@@ -143,6 +143,10 @@ pub(crate) struct AssemblyBudget<'a> {
     /// Model window override (`None` resolves via `context_limit_for`,
     /// `Some(0)` disables budgeting — the legacy byte-identical path).
     pub context_limit: Option<u64>,
+    /// Optional precomputed usable input budget (`Combined` vs `SeparateInput`
+    /// semantics already applied). When `Some`, drives both opening assembly
+    /// and system-content budgeting without subtracting reserved output twice.
+    pub usable_input_budget: Option<u64>,
     /// Lifecycle state framing the stage section (fixed vocabulary only).
     pub state: RunState,
     /// Current pipeline stage (`None` omits the stage section).
@@ -160,6 +164,7 @@ impl AssemblyBudget<'_> {
             provider: "",
             model: "",
             context_limit: Some(0),
+            usable_input_budget: None,
             state: RunState::Running,
             stage: None,
             project_instructions: None,
@@ -207,10 +212,20 @@ fn system_content_for(
             task_role.push_str(&injection::envelope_prior_actions(&note));
         }
     }
+    let effective_assembly_limit = budget
+        .usable_input_budget
+        .map(|u| {
+            if u == 0 {
+                0
+            } else {
+                u.saturating_add(compaction::COMPACTION_RESERVED_TOKENS)
+            }
+        })
+        .or(budget.context_limit);
     let input = assembly::AssemblyInput {
         provider: budget.provider,
         model: budget.model,
-        context_limit: budget.context_limit,
+        context_limit: effective_assembly_limit,
         state: budget.state,
         stage: budget.stage,
         system_identity: AGENT_SYSTEM_PROMPT,
@@ -280,7 +295,9 @@ pub(crate) fn build_initial_messages_budgeted(
     let windowed = history::window(prior_messages, history::DEFAULT_HISTORY_WINDOW);
     let resolved =
         assembly::resolve_context_limit(budget.provider, budget.model, budget.context_limit);
-    let usable = compaction::usable_context_tokens(resolved);
+    let usable = budget
+        .usable_input_budget
+        .unwrap_or_else(|| compaction::usable_context_tokens(resolved));
     let mut extra_dropped = 0_usize;
     let mut request_text = user_request.to_string();
     loop {
@@ -300,7 +317,8 @@ pub(crate) fn build_initial_messages_budgeted(
         let total = compaction::estimate_tokens(&system_content)
             .saturating_add(assembly::messages_size_tokens(retained))
             .saturating_add(compaction::estimate_tokens(&request_text));
-        if resolved == 0 || usable == 0 || total <= usable {
+        if (budget.usable_input_budget.is_none() && resolved == 0) || usable == 0 || total <= usable
+        {
             return render_opening(system_content, retained, &request_text);
         }
         if start < windowed.messages.len() {
@@ -702,6 +720,7 @@ mod tests {
             provider: "openai",
             model: "gpt-5.6-terra",
             context_limit: Some(28_000),
+            usable_input_budget: None,
             state: RunState::Running,
             stage: None,
             project_instructions: None,
@@ -752,6 +771,7 @@ mod tests {
             provider: "openai",
             model: "gpt-5.6-terra",
             context_limit: Some(0),
+            usable_input_budget: None,
             state: RunState::Running,
             stage: Some(crate::application::agent::pipeline::PipelineStage::Act),
             project_instructions: None,

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use nexora_core::provider::CancellationToken;
 use serde::{Deserialize, Serialize};
 
-use crate::infrastructure::providers::metadata::ApiModelMetadata;
+use crate::infrastructure::providers::metadata::{ApiModelMetadata, ContextWindowSemantics};
 use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOutcome};
 
 use super::{
@@ -147,19 +147,17 @@ pub(crate) fn parse_ollama_show(
             (None, None, thinking_from_spec)
         };
 
-    let supported_efforts = match supports_thinking {
-        Some(true) => Some(vec![
-            "low".to_string(),
-            "medium".to_string(),
-            "high".to_string(),
-        ]),
-        Some(false) => Some(Vec::new()),
-        None => None,
+    // Ollama advertises boolean thinking capability, not graded effort levels.
+    let supported_efforts = if supports_thinking == Some(false) {
+        Some(Vec::new())
+    } else {
+        None
     };
 
     Ok(ApiModelMetadata {
         model_id: model_id.to_string(),
         context_window,
+        context_window_semantics: context_window.map(|_| ContextWindowSemantics::Combined),
         max_output_tokens: None,
         supported_efforts,
         supports_thinking,
@@ -260,6 +258,7 @@ pub(crate) fn discover_ollama_models(
                 ApiModelMetadata {
                     model_id: model_id.clone(),
                     context_window: None,
+                    context_window_semantics: None,
                     max_output_tokens: None,
                     supported_efforts: None,
                     supports_thinking: None,
@@ -278,4 +277,29 @@ pub(crate) fn discover_ollama_models(
     }
 
     Ok(discovered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr03_r2_ollama_show_bare_thinking_does_not_fabricate_efforts() {
+        let thinking = parse_ollama_show(
+            "qwen3:8b",
+            br#"{"capabilities":["thinking","tools"],"thinking":{"values":[false,true]}}"#,
+        )
+        .expect("parse thinking ollama show");
+        assert_eq!(thinking.supports_thinking, Some(true));
+        assert_eq!(thinking.supports_tools, Some(true));
+        assert_eq!(thinking.supported_efforts, None);
+
+        let no_thinking = parse_ollama_show(
+            "llama3:8b",
+            br#"{"capabilities":["completion"],"thinking":{"values":[false]}}"#,
+        )
+        .expect("parse non-thinking ollama show");
+        assert_eq!(no_thinking.supports_thinking, Some(false));
+        assert_eq!(no_thinking.supported_efforts.as_deref(), Some(&[][..]));
+    }
 }

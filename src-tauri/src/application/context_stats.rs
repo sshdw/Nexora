@@ -19,6 +19,7 @@ use crate::application::capabilities::{self, CapabilityProvenance};
 use crate::application::conversations::{ConversationError, Result};
 use crate::application::{project_dir, settings};
 use crate::infrastructure::database::Database;
+use crate::infrastructure::providers::metadata::ContextWindowSemantics;
 use crate::infrastructure::providers::{anthropic, gemini, openai};
 use crate::infrastructure::repository::agent_runs::AgentRunRepository;
 use crate::infrastructure::repository::attachments::AttachmentRepository;
@@ -170,8 +171,18 @@ pub(crate) struct ConversationContextStats {
     /// Authoritative context window from `(connection_id, model_id)` capabilities;
     /// `None` when unknown (never fabricated).
     pub context_window: Option<u64>,
-    /// Provenance of `context_window` (`manual_override | api_metadata | built_in_catalog | unknown`).
+    /// Per-field provenance of `context_window` (`manual_override | api_metadata | built_in_catalog | unknown`).
     pub context_window_provenance: CapabilityProvenance,
+    /// Documented accounting semantics of `context_window` (`combined` vs `separate_input`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window_semantics: Option<ContextWindowSemantics>,
+    /// Safe effective input token capacity computed from documented window semantics
+    /// (`None` when `context_window` is unknown; separate input limits do not lose output twice).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_input_capacity: Option<u64>,
+    /// Output tokens reserved out of a combined context window (`0` for separate input or unknown).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserved_output_tokens: Option<u64>,
     /// Per-category token breakdown (`System/Skills`, `Messages`, `Attachments/@Context`, `Tool Output`).
     pub category_breakdown: ContextCategoryBreakdown,
     /// Number of recorded compactions in this conversation.
@@ -325,13 +336,28 @@ pub(crate) fn conversation_context_stats_for_selection(
         .or(model.as_deref())
         .or_else(|| runs.first().map(|r| r.model.as_str()));
 
-    let (context_window, context_window_provenance) = match (effective_conn, effective_model) {
+    let resolved_caps = match (effective_conn, effective_model) {
         (Some(conn), Some(mod_id)) => {
-            let caps = capabilities::resolve_model_capabilities(db, conn, mod_id);
-            (caps.context_window.map(u64::from), caps.provenance)
+            Some(capabilities::resolve_model_capabilities(db, conn, mod_id))
         }
-        _ => (None, CapabilityProvenance::Unknown),
+        _ => None,
     };
+    let (context_window, context_window_provenance, context_window_semantics, input_budget) =
+        match &resolved_caps {
+            Some(caps) => {
+                let budget = caps.effective_input_budget(None, 0);
+                (
+                    caps.context_window.map(u64::from),
+                    caps.field_provenance.context_window,
+                    budget.semantics,
+                    Some(budget),
+                )
+            }
+            None => (None, CapabilityProvenance::Unknown, None, None),
+        };
+    let safe_input_capacity = input_budget.and_then(|b| b.safe_input_capacity);
+    let reserved_output_tokens =
+        input_budget.and_then(|b| b.safe_input_capacity.map(|_| b.reserved_output_tokens));
 
     let context_limit =
         context_window.unwrap_or_else(|| context_limit_for(provider.as_deref(), model.as_deref()));
@@ -473,6 +499,9 @@ pub(crate) fn conversation_context_stats_for_selection(
         context_limit,
         context_window,
         context_window_provenance,
+        context_window_semantics,
+        safe_input_capacity,
+        reserved_output_tokens,
         category_breakdown,
         compaction_count,
         last_compacted_at,
@@ -1215,5 +1244,82 @@ mod tests {
             unknown.context_window_provenance,
             CapabilityProvenance::Unknown
         );
+        assert_eq!(unknown.safe_input_capacity, None);
+        assert_eq!(unknown.context_window_semantics, None);
+    }
+
+    #[test]
+    fn pr03_context_stats_uses_per_field_provenance_and_window_semantics() {
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+        };
+        use crate::infrastructure::providers::metadata::ApiModelMetadata;
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        let db = in_memory_database();
+        let id = seed_conversation(&db, "PR03 Ring Semantics");
+
+        // Partial API metadata sets `supports_tools: true` ONLY (no `context_window`).
+        // `context_window_provenance` must stay `Unknown` (never falsely `ApiMetadata`).
+        cache_api_metadata(
+            "nvidia",
+            &[ApiModelMetadata {
+                model_id: "nvidia/partial-no-window".to_string(),
+                context_window: None,
+                context_window_semantics: None,
+                max_output_tokens: None,
+                supported_efforts: None,
+                supports_thinking: Some(true),
+                supports_attachments: None,
+                supports_tools: Some(true),
+            }],
+        );
+        let partial = conversation_context_stats_for_selection(
+            &db,
+            id,
+            Some("nvidia"),
+            Some("nvidia/partial-no-window"),
+        )
+        .expect("partial stats");
+        assert_eq!(partial.context_window, None);
+        assert_eq!(
+            partial.context_window_provenance,
+            CapabilityProvenance::Unknown
+        );
+        assert_eq!(partial.safe_input_capacity, None);
+
+        // Combined context (OpenAI gpt-5: 400k window, 128k output -> 272k safe input).
+        let combined =
+            conversation_context_stats_for_selection(&db, id, Some("openai"), Some("gpt-5"))
+                .expect("combined stats");
+        assert_eq!(combined.context_window, Some(400_000));
+        assert_eq!(
+            combined.context_window_semantics,
+            Some(ContextWindowSemantics::Combined)
+        );
+        assert_eq!(combined.reserved_output_tokens, Some(128_000));
+        assert_eq!(combined.safe_input_capacity, Some(272_000));
+
+        // Separate input limit (Gemini 2.5 Pro: 1_048_576 input -> 0 reserved output, no double subtraction).
+        let separate = conversation_context_stats_for_selection(
+            &db,
+            id,
+            Some("gemini"),
+            Some("gemini-2.5-pro"),
+        )
+        .expect("separate stats");
+        assert_eq!(separate.context_window, Some(1_048_576));
+        assert_eq!(
+            separate.context_window_semantics,
+            Some(ContextWindowSemantics::SeparateInput)
+        );
+        assert_eq!(separate.reserved_output_tokens, Some(0));
+        assert_eq!(separate.safe_input_capacity, Some(1_048_576));
+
+        clear_api_metadata_cache();
     }
 }

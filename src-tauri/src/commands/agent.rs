@@ -156,7 +156,12 @@ fn resolve_shell_target(
     effort: Option<&str>,
 ) -> Result<ResolvedShellTarget, CommandError> {
     if let Some(raw_effort) = effort {
-        if let Some(parsed) = crate::application::execution::ReasoningEffort::parse(raw_effort) {
+        if crate::application::execution::ReasoningEffort::is_provider_default(raw_effort) {
+            let _ = crate::application::settings::SettingsService::new(db_ref)
+                .delete(nexora_core::config::SELECTED_EFFORT_KEY);
+        } else if let Some(parsed) =
+            crate::application::execution::ReasoningEffort::parse(raw_effort)
+        {
             let _ = crate::application::settings::SettingsService::new(db_ref).write(
                 nexora_core::config::SELECTED_EFFORT_KEY,
                 Some(parsed.as_str()),

@@ -172,6 +172,10 @@ pub(crate) struct AgentRunner<'a> {
     /// against — while reactive overflow recovery stays live. Applied via
     /// [`Self::with_context_limit`].
     context_limit_tokens: Option<u64>,
+    /// Optional semantics-aware usable input token budget computed from
+    /// [`crate::application::capabilities::ConnectionModelCapabilities::effective_input_budget`].
+    /// When `None`, falls back to [`compaction::usable_context_tokens`].
+    usable_input_budget_tokens: Option<u64>,
     /// Per-request model selection overrides (temperature / output-token
     /// cap). `None` (the default) keeps the historical wire shape; applied
     /// via [`Self::with_model_config`] and threaded into every provider
@@ -250,7 +254,7 @@ struct CompactionScope<'a> {
     model: &'a str,
     credential: &'a str,
     token: &'a CancellationToken,
-    context_limit: u64,
+    usable_budget: u64,
 }
 
 impl<'a> AgentRunner<'a> {
@@ -277,6 +281,7 @@ impl<'a> AgentRunner<'a> {
             action_summary: None,
             assembly_stage: None,
             context_limit_tokens: None,
+            usable_input_budget_tokens: None,
             model_config: None,
             run_flags: RunFlags::default(),
             checkpoint_ctx: None,
@@ -583,6 +588,14 @@ impl<'a> AgentRunner<'a> {
         self
     }
 
+    /// Supply a semantics-aware usable input budget (separate input limits do
+    /// not subtract output twice; combined windows reserve output headroom).
+    #[must_use]
+    pub(crate) fn with_usable_input_budget(mut self, usable_input_budget: Option<u64>) -> Self {
+        self.usable_input_budget_tokens = usable_input_budget;
+        self
+    }
+
     /// Attach per-request model selection overrides (temperature /
     /// output-token cap). `None` (the default) keeps the historical wire
     /// shape: no `temperature` or `max_tokens` member is sent. Executors
@@ -743,7 +756,7 @@ impl<'a> AgentRunner<'a> {
         reason: CompactionReason,
         scope: &CompactionScope<'_>,
     ) -> CompactionOutcome {
-        let usable = compaction::usable_context_tokens(scope.context_limit);
+        let usable = scope.usable_budget;
         let budget = compaction::preserve_recent_budget(usable);
         let plan = compaction::plan_compaction(messages, budget);
         if plan.summarize.is_empty() {
@@ -926,6 +939,9 @@ impl<'a> AgentRunner<'a> {
         // trigger dormant; reactive overflow recovery needs no window).
         let mut governor = ContextGovernor::new();
         let context_limit = self.context_limit_tokens.unwrap_or(0);
+        let usable_budget = self
+            .usable_input_budget_tokens
+            .unwrap_or_else(|| compaction::usable_context_tokens(context_limit));
         // History opens with the fixed agent system prompt, the retained
         // conversation tail and the user request, budgeted to the model
         // window (smart context assembly in `prompts`). With the `assembly`
@@ -934,6 +950,7 @@ impl<'a> AgentRunner<'a> {
             provider,
             model,
             context_limit: self.context_limit_tokens,
+            usable_input_budget: self.usable_input_budget_tokens,
             state: RunState::Running,
             stage: self.assembly_stage,
             project_instructions: self.project_instructions.as_deref(),
@@ -977,24 +994,22 @@ impl<'a> AgentRunner<'a> {
         // seeded exactly once via the hook; a run without an explicit window
         // stays dormant and the first real turn overwrites the seed). Part of
         // the smart-assembly path: skipped with the `assembly` flag off.
-        if self.run_flags.assembly {
-            if let Some(window) = self.context_limit_tokens.filter(|window| *window > 0) {
-                let estimated = assembly::messages_size_tokens(&messages);
-                let mut hook = ProactiveHook::new();
-                // Loud terminal arm: a fresh hook cannot have fired, so an
-                // `Err` here is a model bug — surface it through the existing
-                // `ContextExhausted` terminal instead of silently proceeding.
-                match hook.poll(estimated, window) {
-                    Ok(true) => governor.observe(Some(TokenUsage {
-                        input_tokens: estimated,
-                        output_tokens: 0,
-                        cached_tokens: 0,
-                    })),
-                    Ok(false) => {}
-                    Err(err) => {
-                        observe_transition(RunState::Running, RunState::Failed);
-                        return Err(err);
-                    }
+        if self.run_flags.assembly && usable_budget > 0 {
+            let estimated = assembly::messages_size_tokens(&messages);
+            let mut hook = ProactiveHook::new();
+            // Loud terminal arm: a fresh hook cannot have fired, so an
+            // `Err` here is a model bug — surface it through the existing
+            // `ContextExhausted` terminal instead of silently proceeding.
+            match hook.poll_usable(estimated, usable_budget) {
+                Ok(true) => governor.observe(Some(TokenUsage {
+                    input_tokens: estimated,
+                    output_tokens: 0,
+                    cached_tokens: 0,
+                })),
+                Ok(false) => {}
+                Err(err) => {
+                    observe_transition(RunState::Running, RunState::Failed);
+                    return Err(err);
                 }
             }
         }
@@ -1067,7 +1082,7 @@ impl<'a> AgentRunner<'a> {
                     model,
                     credential,
                     token: control.map_or(&idle_token, RunControl::token),
-                    context_limit,
+                    usable_budget,
                 };
                 self.execute_compaction_cycle(
                     &mut messages,
@@ -1077,7 +1092,7 @@ impl<'a> AgentRunner<'a> {
                     &mut record,
                 )?;
             }
-            match governor.decide(&messages, context_limit) {
+            match governor.decide_usable(&messages, usable_budget) {
                 ContextAction::Proceed => {}
                 ContextAction::Exhausted => {
                     observe_transition(RunState::Running, RunState::Failed);
@@ -1089,7 +1104,7 @@ impl<'a> AgentRunner<'a> {
                         model,
                         credential,
                         token: control.map_or(&idle_token, RunControl::token),
-                        context_limit,
+                        usable_budget,
                     };
                     self.execute_compaction_cycle(
                         &mut messages,
@@ -1199,7 +1214,7 @@ impl<'a> AgentRunner<'a> {
                         model,
                         credential,
                         token,
-                        context_limit,
+                        usable_budget,
                     };
                     self.execute_compaction_cycle(
                         &mut messages,
@@ -2801,6 +2816,82 @@ mod tests {
             calls.load(Ordering::SeqCst),
             0,
             "ReadOnly access profile must never execute web runtime on dispatch"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn pr03_r2_runner_with_usable_input_budget_drives_compaction_and_hook() {
+        let ws = temp_workspace();
+
+        // 1. Combined window (400k total, 128k output -> 272k usable; 0.8 = 217_600).
+        //    Reported usage 220k crosses 217_600 -> compacts (3 executor calls: turn, summarizer, final),
+        //    whereas raw context_limit (400k - 20k = 380k; 0.8 = 304k) would NOT compact.
+        //    Sized past `MAX_PRESERVE_RECENT_TOKENS` (15k) so the plan folds `h1` cleanly.
+        let mut history = history_exchange("h1", &format!("OLD-WORK {}", "a".repeat(30_000)));
+        history.extend(history_exchange(
+            "h2",
+            &format!("MID-WORK {}", "b".repeat(30_000)),
+        ));
+        history.extend(history_exchange(
+            "h3",
+            &format!("NEW-WORK {}", "c".repeat(30_000)),
+        ));
+        let fake_combined = FakeExecutor::new(vec![
+            Ok(usage_tool_response("t0", 220_000, 10)),
+            Ok(text_response("folded combined summary")),
+            Ok(usage_response("combined done", 100, 10)),
+        ]);
+        let ans = AgentRunner::new(&fake_combined, &ws)
+            .with_history(history.clone())
+            .with_context_limit(400_000)
+            .with_usable_input_budget(Some(272_000))
+            .run("openai", "m", "cred", "continue task")
+            .expect("combined run completes");
+        assert_eq!(ans, "combined done");
+        assert_eq!(
+            fake_combined.requests.borrow().len(),
+            3,
+            "combined usable_input_budget=272k must trigger compaction at 220k input tokens"
+        );
+
+        // 2. SeparateInput window (100k input, no second 20k reserve; 0.8 = 80k).
+        //    Reported usage 70k stays under 80k -> does NOT compact (2 executor calls),
+        //    whereas raw context_limit (100k - 20k = 80k; 0.8 = 64k) WOULD compact.
+        let fake_separate = FakeExecutor::new(vec![
+            Ok(usage_tool_response("t0", 70_000, 10)),
+            Ok(usage_response("separate done", 70_500, 10)),
+        ]);
+        let ans_sep = AgentRunner::new(&fake_separate, &ws)
+            .with_history(history)
+            .with_context_limit(100_000)
+            .with_usable_input_budget(Some(100_000))
+            .run("gemini", "m", "cred", "continue task")
+            .expect("separate input run completes");
+        assert_eq!(ans_sep, "separate done");
+        assert_eq!(
+            fake_separate.requests.borrow().len(),
+            2,
+            "separate_input usable_input_budget=100k must not subtract 20k twice or compact at 70k"
+        );
+
+        // 3. Opening seed check uses usable_input_budget (not raw context_limit).
+        let big_history = history_exchange("hb1", &format!("TRIM-ME {}", "z".repeat(20_000)));
+        let fake_seed = FakeExecutor::new(vec![Ok(usage_response("seed done", 50, 10))]);
+        let ans_seed = AgentRunner::new(&fake_seed, &ws)
+            .with_history(big_history)
+            .with_context_limit(400_000)
+            .with_usable_input_budget(Some(1_000))
+            .run("openai", "m", "cred", "short goal")
+            .expect("seed run completes");
+        assert_eq!(ans_seed, "seed done");
+        let first_req = &fake_seed.requests.borrow()[0];
+        assert!(
+            !first_req
+                .messages
+                .iter()
+                .any(|m| m.content.contains("TRIM-ME")),
+            "opening assembly must trim history against usable_input_budget=1_000, not raw 400k"
         );
         let _ = fs::remove_dir_all(&ws);
     }

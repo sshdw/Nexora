@@ -31,8 +31,8 @@ use crate::infrastructure::providers::metadata::ApiModelMetadata;
 use crate::infrastructure::providers::transport::TransportProbeError;
 
 use super::capabilities::{
-    cache_api_metadata, manual_tools_overrides_for_connection, ConnectionTestCategory,
-    ConnectionTestResult,
+    cache_api_metadata, manual_effort_overrides_for_connection,
+    manual_tools_overrides_for_connection, ConnectionTestCategory, ConnectionTestResult,
 };
 use super::providers::ProviderService;
 use super::settings::SettingsService;
@@ -94,7 +94,8 @@ pub(crate) fn has_custom_local_settings(db: &Database, provider: &str) -> bool {
         .flatten()
         .is_some_and(|s| !s.trim().is_empty());
     let has_tools_override = !manual_tools_overrides_for_connection(db, provider).is_empty();
-    has_url || has_timeout || has_tools_override
+    let has_effort_override = !manual_effort_overrides_for_connection(db, provider).is_empty();
+    has_url || has_timeout || has_tools_override || has_effort_override
 }
 
 /// Resolve the effective inference timeout for a local provider identity
@@ -131,8 +132,15 @@ pub(crate) fn build_local_executor_for(
     let endpoint = effective_local_endpoint(db, provider)?;
     let timeout = effective_local_timeout(db, provider);
     let tools_overrides = manual_tools_overrides_for_connection(db, provider);
-    build_local_executor(provider, &endpoint, Some(timeout), tools_overrides)
-        .ok_or(LocalEndpointError::InvalidSyntax)
+    let effort_overrides = manual_effort_overrides_for_connection(db, provider);
+    build_local_executor(
+        provider,
+        &endpoint,
+        Some(timeout),
+        tools_overrides,
+        effort_overrides,
+    )
+    .ok_or(LocalEndpointError::InvalidSyntax)
 }
 
 #[derive(Debug, Clone)]
@@ -1069,6 +1077,7 @@ mod tests {
         let meta = |id: &str, supports_tools: Option<bool>| ApiModelMetadata {
             model_id: id.to_string(),
             context_window: Some(8192),
+            context_window_semantics: None,
             max_output_tokens: None,
             supported_efforts: None,
             supports_thinking: None,
@@ -1179,6 +1188,7 @@ mod tests {
             &[ApiModelMetadata {
                 model_id: "lmstudio-keep".to_string(),
                 context_window: Some(8192),
+                context_window_semantics: None,
                 max_output_tokens: None,
                 supported_efforts: None,
                 supports_thinking: None,

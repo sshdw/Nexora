@@ -57,6 +57,8 @@ use nexora_core::provider::{
 #[cfg(test)]
 use nexora_core::provider::{AiAttachment, AiToolResult, ModelConfig, ToolDefinition};
 
+use std::collections::BTreeMap;
+
 use super::transport::{
     Credential, HttpClient, PostOutcome, PostRequest, StreamOutcome, StreamPostError,
 };
@@ -95,6 +97,7 @@ pub(crate) fn rate_for_model(model: &str) -> Option<(u64, u64)> {
 pub(crate) struct GeminiExecutor {
     client: HttpClient,
     endpoint: String,
+    manual_effort_overrides: BTreeMap<String, Vec<String>>,
 }
 
 impl GeminiExecutor {
@@ -110,7 +113,22 @@ impl GeminiExecutor {
         Self {
             client: HttpClient::new(),
             endpoint,
+            manual_effort_overrides: BTreeMap::new(),
         }
+    }
+
+    /// Attach DB-resolved manual `supported_efforts` overrides (`model_id -> efforts`).
+    #[must_use]
+    pub(crate) fn with_manual_effort_overrides(
+        mut self,
+        overrides: BTreeMap<String, Vec<String>>,
+    ) -> Self {
+        self.manual_effort_overrides = overrides;
+        self
+    }
+
+    fn manual_effort_overrides(&self) -> Option<&BTreeMap<String, Vec<String>>> {
+        (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides)
     }
 
     /// Translate, send, and normalize one request.
@@ -123,7 +141,7 @@ impl GeminiExecutor {
         credential: &str,
         token: &CancellationToken,
     ) -> Result<AiResponse, GeminiError> {
-        let body = generate_content_request(request);
+        let body = generate_content_request_with_overrides(request, self.manual_effort_overrides());
         let wire = serde_json::to_vec(&body).map_err(|_| GeminiError::UnexpectedResponse)?;
         let outcome = self
             .client
@@ -171,7 +189,7 @@ impl GeminiExecutor {
         token: &CancellationToken,
         on_event: &dyn Fn(StreamEvent),
     ) -> Result<AiResponse, GeminiError> {
-        let body = generate_content_request(request);
+        let body = generate_content_request_with_overrides(request, self.manual_effort_overrides());
         let wire = serde_json::to_vec(&body).map_err(|_| GeminiError::UnexpectedResponse)?;
         let mut acc = GeminiStreamAccumulator::new(&request.model);
         let outcome = self.client.post_stream(
@@ -403,7 +421,15 @@ struct SystemInstruction {
 /// Crate-visible so the shared tool definitions can pin their Gemini wire
 /// reduction from the application side (`agent::tools`), where the
 /// definitions live.
+#[cfg(test)]
 pub(crate) fn generate_content_request(request: &AiRequest) -> GenerateContentRequest {
+    generate_content_request_with_overrides(request, None)
+}
+
+fn generate_content_request_with_overrides(
+    request: &AiRequest,
+    manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
+) -> GenerateContentRequest {
     let system = collect_system(&request.messages);
     let contents: Vec<GeminiContent> = request
         .messages
@@ -445,21 +471,30 @@ pub(crate) fn generate_content_request(request: &AiRequest) -> GenerateContentRe
                 .collect(),
         }]
     };
-    let generation_config = request
+    let raw_effort = request
         .model_config
         .as_ref()
-        .and_then(|cfg| cfg.effort.as_deref())
-        .and_then(ReasoningEffort::parse)
-        .map(|effort| GeminiGenerationConfig {
+        .and_then(|cfg| cfg.effort.as_deref());
+    let generation_config = crate::application::capabilities::resolve_wire_effort_for_connection(
+        PROVIDER_NAME,
+        &request.model,
+        raw_effort,
+        manual_effort_overrides,
+    )
+    .and_then(|effort| {
+        let thinking_level = match effort {
+            ReasoningEffort::Low => "LOW",
+            ReasoningEffort::Medium => "MEDIUM",
+            ReasoningEffort::High => "HIGH",
+            ReasoningEffort::XHigh | ReasoningEffort::Max => return None,
+        };
+        Some(GeminiGenerationConfig {
             thinking_config: Some(GeminiThinkingConfig {
-                thinking_level: match effort {
-                    ReasoningEffort::Low => "LOW",
-                    ReasoningEffort::Medium => "MEDIUM",
-                    ReasoningEffort::High | ReasoningEffort::XHigh => "HIGH",
-                },
+                thinking_level,
                 include_thoughts: true,
             }),
-        });
+        })
+    });
     GenerateContentRequest {
         contents,
         system_instruction: system.map(|text| SystemInstruction {
@@ -1382,6 +1417,7 @@ mod tests {
         let executor = GeminiExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(), // unreachable -> network failure
+            manual_effort_overrides: BTreeMap::new(),
         };
         // The boundary surfaces the classified category (here: network), never a
         // Gemini-specific or secret-bearing type.
@@ -1398,6 +1434,7 @@ mod tests {
         let executor = GeminiExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(),
+            manual_effort_overrides: BTreeMap::new(),
         };
         let credential = "sk-secret-example";
         let err = executor
@@ -2507,10 +2544,9 @@ mod tests {
 
         let executor = GeminiExecutor::with_endpoint(format!("http://{addr}/v1beta"));
         let mut req = sample_request();
-        req.model = "gemini-3.1-pro-preview".to_string();
-        req.model_config = Some(
-            ModelConfig::new("gemini-3.1-pro-preview").with_effort(Some("medium".to_string())),
-        );
+        req.model = "gemini-2.5-pro".to_string();
+        req.model_config =
+            Some(ModelConfig::new("gemini-2.5-pro").with_effort(Some("medium".to_string())));
         let events = std::sync::Mutex::new(Vec::new());
         let resp = executor
             .execute_stream_events(&req, "sk-secret", &CancellationToken::new(), &|ev| {
@@ -2522,7 +2558,7 @@ mod tests {
         assert!(captured_path
             .lock()
             .expect("lock")
-            .contains("/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse"));
+            .contains("/models/gemini-2.5-pro:streamGenerateContent?alt=sse"));
         let sent: serde_json::Value =
             serde_json::from_str(&captured_body.lock().expect("lock")).expect("json");
         assert_eq!(
@@ -2551,6 +2587,43 @@ mod tests {
         assert!(evs.contains(&StreamEvent::ThinkingDelta("thinking...".to_string())));
         assert!(evs.contains(&StreamEvent::TextDelta("Hi ".to_string())));
         assert!(evs.contains(&StreamEvent::TextDelta("there".to_string())));
+    }
+
+    #[test]
+    fn pr03_p6_gemini_wire_effort_gating_omits_default_unsupported_and_lite() {
+        let serialize_gen_cfg = |model: &str, effort: Option<&str>| {
+            let mut req = sample_request();
+            req.model = model.to_string();
+            req.model_config = effort.map(|e| ModelConfig::new(model).with_effort(Some(e.into())));
+            let body = serde_json::to_value(generate_content_request(&req)).expect("json");
+            body.get("generationConfig").cloned()
+        };
+
+        // Explicit provider default omits `generationConfig`.
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", None), None);
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", Some("default")), None);
+        // Supported levels (`low`, `medium`, `high`).
+        assert_eq!(
+            serialize_gen_cfg("gemini-2.5-pro", Some("low")),
+            Some(serde_json::json!({
+                "thinkingConfig": { "thinkingLevel": "LOW", "includeThoughts": true }
+            }))
+        );
+        assert_eq!(
+            serialize_gen_cfg("gemini-2.5-pro", Some("high")),
+            Some(serde_json::json!({
+                "thinkingConfig": { "thinkingLevel": "HIGH", "includeThoughts": true }
+            }))
+        );
+        // Unsupported levels (`xhigh`, `max`, unknown) must NOT downgrade to `HIGH`.
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", Some("xhigh")), None);
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", Some("max")), None);
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", Some("turbo")), None);
+        // Optional-thinking lite model (`supported_efforts: []`) omits `thinkingConfig`.
+        assert_eq!(
+            serialize_gen_cfg("gemini-2.5-flash-lite", Some("high")),
+            None
+        );
     }
 
     #[test]
@@ -2660,5 +2733,39 @@ mod tests {
                 cached_tokens: 1400,
             })
         );
+    }
+
+    #[test]
+    fn pr03_r2_gemini_manual_effort_overrides_gate_wire_thinking_config() {
+        let req = AiRequest {
+            provider: PROVIDER_NAME.to_string(),
+            model: "custom-gemini-model".to_string(),
+            messages: std::sync::Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hi".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: std::sync::Arc::new(Vec::new()),
+            model_config: Some(
+                ModelConfig::new("custom-gemini-model").with_effort(Some("high".to_string())),
+            ),
+            request_timeout: None,
+        };
+        assert!(generate_content_request(&req).generation_config.is_none());
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "custom-gemini-model".to_string(),
+            vec!["low".to_string(), "high".to_string()],
+        );
+        let exec = GeminiExecutor::new().with_manual_effort_overrides(overrides);
+        let body = generate_content_request_with_overrides(&req, exec.manual_effort_overrides());
+        let level = body
+            .generation_config
+            .and_then(|g| g.thinking_config)
+            .map(|t| t.thinking_level);
+        assert_eq!(level, Some("HIGH"));
     }
 }

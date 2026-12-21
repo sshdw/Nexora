@@ -7,6 +7,7 @@
 //! All HTTP errors are mapped to secret-free categories; credentials and raw
 //! URLs/error bodies never leave this module.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use nexora_core::provider::{CancellationToken, ExecutorError};
@@ -17,16 +18,36 @@ use super::transport::{Credential, HttpClient, PostOutcome, TransportProbeError}
 
 pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Documented token-window accounting semantics for a model's context limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ContextWindowSemantics {
+    /// Combined context window shared by input and output tokens.
+    #[default]
+    Combined,
+    /// Separate input token limit independent of `max_output_tokens`
+    /// (e.g. Gemini `inputTokenLimit`, Anthropic `max_input_tokens`).
+    SeparateInput,
+}
+
 /// Capability fields discovered from a provider's zero-token `/models` endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ApiModelMetadata {
     /// Upstream model identifier.
     pub model_id: String,
-    /// Reported input/context window in tokens, when exposed by the API.
+    /// Reported effective input/context window in tokens (> 0), when exposed by the API.
     pub context_window: Option<u32>,
-    /// Reported maximum output/completion tokens, when exposed by the API.
+    /// Documented semantics of `context_window` (`combined` vs `separate_input`), when known.
+    #[serde(default)]
+    pub context_window_semantics: Option<ContextWindowSemantics>,
+    /// Reported maximum output/completion tokens (> 0), when exposed by the API.
     pub max_output_tokens: Option<u32>,
-    /// Supported reasoning efforts inferred from API metadata parameters, if any.
+    /// Explicit supported reasoning effort strings from API metadata, if any.
+    ///
+    /// - `None` = absent/unknown (never fabricated from a bare thinking boolean).
+    /// - `Some(vec![])` = explicitly unsupported or empty effort list.
+    /// - `Some(non_empty)` = provider-reported effort strings preserved as evidence
+    ///   (including unknown provider strings, which are never sent blindly on the wire).
     pub supported_efforts: Option<Vec<String>>,
     /// Whether the API metadata explicitly advertises thinking/reasoning support.
     pub supports_thinking: Option<bool>,
@@ -39,6 +60,7 @@ pub(crate) struct ApiModelMetadata {
 impl ApiModelMetadata {
     /// True when the API response supplied at least one concrete capability
     /// field (not a thin `{ id }` listing where every field is `None`).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn has_any_field(&self) -> bool {
         self.context_window.is_some()
@@ -271,6 +293,8 @@ struct OpenAiModelLimit {
     #[serde(default)]
     context: Option<u32>,
     #[serde(default)]
+    input: Option<u32>,
+    #[serde(default)]
     output: Option<u32>,
 }
 
@@ -296,17 +320,43 @@ struct OpenAiModelEntry {
     #[serde(default)]
     max_context_length: Option<u32>,
     #[serde(default)]
+    max_input_tokens: Option<u32>,
+    #[serde(default)]
+    input_token_limit: Option<u32>,
+    #[serde(default)]
     max_output_tokens: Option<u32>,
     #[serde(default)]
     max_completion_tokens: Option<u32>,
+    #[serde(default)]
+    output_token_limit: Option<u32>,
     #[serde(default)]
     top_provider: Option<OpenAiTopProvider>,
     #[serde(default)]
     limit: Option<OpenAiModelLimit>,
     #[serde(default)]
-    supported_parameters: Vec<String>,
+    supported_parameters: Option<Vec<String>>,
     #[serde(default)]
     supported_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    reasoning_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    effort_levels: Option<Vec<String>>,
+    #[serde(default)]
+    supports_tools: Option<CapabilityFlag>,
+    #[serde(default)]
+    supports_function_calling: Option<CapabilityFlag>,
+    #[serde(default)]
+    supports_thinking: Option<CapabilityFlag>,
+    #[serde(default)]
+    supports_reasoning: Option<CapabilityFlag>,
+    #[serde(default)]
+    thinking: Option<CapabilityFlag>,
+    #[serde(default)]
+    reasoning: Option<CapabilityFlag>,
+    #[serde(default)]
+    supports_attachments: Option<CapabilityFlag>,
+    #[serde(default)]
+    supports_vision: Option<CapabilityFlag>,
     #[serde(default)]
     architecture: Option<OpenAiModelArchitecture>,
     #[serde(default)]
@@ -316,31 +366,41 @@ struct OpenAiModelEntry {
 #[derive(Deserialize)]
 struct OpenAiModelArchitecture {
     #[serde(default)]
-    input_modalities: Vec<String>,
+    input_modalities: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
 struct OpenAiModelCapabilities {
     #[serde(default)]
-    thinking: Option<bool>,
+    thinking: Option<CapabilityFlag>,
     #[serde(default)]
-    reasoning: Option<bool>,
+    reasoning: Option<CapabilityFlag>,
     #[serde(default)]
-    tools: Option<bool>,
+    supports_thinking: Option<CapabilityFlag>,
     #[serde(default)]
-    function_calling: Option<bool>,
+    tools: Option<CapabilityFlag>,
     #[serde(default)]
-    toolcall: Option<bool>,
+    supports_tools: Option<CapabilityFlag>,
     #[serde(default)]
-    vision: Option<bool>,
+    function_calling: Option<CapabilityFlag>,
     #[serde(default)]
-    attachments: Option<bool>,
+    toolcall: Option<CapabilityFlag>,
     #[serde(default)]
-    attachment: Option<bool>,
+    vision: Option<CapabilityFlag>,
+    #[serde(default)]
+    attachments: Option<CapabilityFlag>,
+    #[serde(default)]
+    attachment: Option<CapabilityFlag>,
+    #[serde(default)]
+    supports_attachments: Option<CapabilityFlag>,
     #[serde(default)]
     input: Option<OpenAiCapabilityInput>,
     #[serde(default)]
     supported_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    reasoning_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    effort_levels: Option<Vec<String>>,
 }
 
 impl OpenAiModelCapabilities {
@@ -357,92 +417,219 @@ impl OpenAiModelCapabilities {
     }
 }
 
-fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
-    let context_window = entry
-        .context_length
-        .or(entry.context_window)
-        .or(entry.max_context_len)
-        .or(entry.max_context_length)
-        .or_else(|| entry.limit.as_ref().and_then(|l| l.context))
-        .or_else(|| entry.top_provider.as_ref().and_then(|tp| tp.context_length));
-    let max_output_tokens = entry
-        .max_output_tokens
-        .or(entry.max_completion_tokens)
-        .or_else(|| {
-            entry
-                .top_provider
-                .as_ref()
-                .and_then(|tp| tp.max_completion_tokens)
-        })
-        .or_else(|| entry.limit.as_ref().and_then(|l| l.output));
-    let params_lower: Vec<String> = entry
-        .supported_parameters
+/// Normalize raw provider effort strings while preserving unknown strings as evidence.
+///
+/// Trims whitespace, lowercases ASCII, drops empty strings, and deduplicates
+/// in original order without filtering through a closed enum.
+pub(crate) fn sanitize_effort_evidence(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let normalized = item.trim().to_ascii_lowercase();
+        if !normalized.is_empty() && !out.contains(&normalized) {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+/// Select the tightest positive token limit across multiple reported fields so a
+/// larger model-card ceiling never overrides a tighter effective hosted limit.
+fn min_positive(candidates: &[Option<u32>]) -> Option<u32> {
+    candidates
         .iter()
-        .map(|p| p.to_ascii_lowercase())
-        .collect();
-    let supports_tools = entry
-        .capabilities
+        .flatten()
+        .copied()
+        .filter(|&v| v > 0)
+        .min()
+}
+
+/// Reconcile separate input, combined context, and output token limits while
+/// guarding against contradictory metadata (e.g. `max_output >= combined_context`
+/// or `separate_input > combined_context`).
+fn resolve_window_limits(
+    separate_input: Option<u32>,
+    combined_context: Option<u32>,
+    raw_max_output: Option<u32>,
+) -> (Option<u32>, Option<ContextWindowSemantics>, Option<u32>) {
+    match (separate_input, combined_context) {
+        (Some(inp), Some(comb)) => {
+            if inp <= comb {
+                match raw_max_output {
+                    Some(out) if out >= comb => {
+                        // Output cap contradicts combined ceiling; drop it and preserve `inp`.
+                        (Some(inp), Some(ContextWindowSemantics::SeparateInput), None)
+                    }
+                    Some(out) if inp.saturating_add(out) > comb => {
+                        // Combined ceiling is tighter than `inp + out`; preserve the tighter
+                        // effective input limit so `effective_input + output <= comb`.
+                        (
+                            Some(inp.min(comb.saturating_sub(out))),
+                            Some(ContextWindowSemantics::SeparateInput),
+                            Some(out),
+                        )
+                    }
+                    other => (
+                        Some(inp),
+                        Some(ContextWindowSemantics::SeparateInput),
+                        other,
+                    ),
+                }
+            } else {
+                // Contradictory: reported input limit exceeds total context window;
+                // stay conservative at the smaller combined total.
+                let out = raw_max_output.filter(|&o| o < comb);
+                (Some(comb), Some(ContextWindowSemantics::Combined), out)
+            }
+        }
+        (Some(inp), None) => (
+            Some(inp),
+            Some(ContextWindowSemantics::SeparateInput),
+            raw_max_output,
+        ),
+        (None, Some(comb)) => {
+            // Contradictory combined window: output cap cannot equal or exceed the
+            // total combined window. Drop the contradictory output value rather than
+            // poisoning the effective input budget to zero.
+            let out = raw_max_output.filter(|&o| o < comb);
+            (Some(comb), Some(ContextWindowSemantics::Combined), out)
+        }
+        (None, None) => (None, None, raw_max_output),
+    }
+}
+
+fn flag_bool(flag: Option<&CapabilityFlag>) -> Option<bool> {
+    flag.and_then(CapabilityFlag::as_bool)
+}
+
+fn extract_openai_limits(
+    entry: &OpenAiModelEntry,
+) -> (Option<u32>, Option<ContextWindowSemantics>, Option<u32>) {
+    let separate_input = min_positive(&[
+        entry.max_input_tokens,
+        entry.input_token_limit,
+        entry.limit.as_ref().and_then(|l| l.input),
+    ]);
+    let combined_context = min_positive(&[
+        entry.context_length,
+        entry.context_window,
+        entry.max_context_len,
+        entry.max_context_length,
+        entry.limit.as_ref().and_then(|l| l.context),
+        entry.top_provider.as_ref().and_then(|tp| tp.context_length),
+    ]);
+    let raw_max_output = min_positive(&[
+        entry.max_output_tokens,
+        entry.max_completion_tokens,
+        entry.output_token_limit,
+        entry
+            .top_provider
+            .as_ref()
+            .and_then(|tp| tp.max_completion_tokens),
+        entry.limit.as_ref().and_then(|l| l.output),
+    ]);
+    resolve_window_limits(separate_input, combined_context, raw_max_output)
+}
+
+fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
+    let (context_window, context_window_semantics, max_output_tokens) =
+        extract_openai_limits(&entry);
+
+    let params_lower: Option<Vec<String>> = entry
+        .supported_parameters
         .as_ref()
-        .and_then(|c| c.tools.or(c.function_calling).or(c.toolcall))
-        .or_else(|| (!params_lower.is_empty()).then(|| params_lower.iter().any(|p| p == "tools")));
-    let supports_thinking = entry
-        .capabilities
-        .as_ref()
-        .and_then(|c| c.thinking.or(c.reasoning))
+        .map(|params| params.iter().map(|p| p.to_ascii_lowercase()).collect());
+
+    let caps = entry.capabilities.as_ref();
+    let supports_tools = flag_bool(entry.supports_tools.as_ref())
+        .or_else(|| flag_bool(entry.supports_function_calling.as_ref()))
         .or_else(|| {
-            (!params_lower.is_empty()).then(|| {
-                params_lower.iter().any(|p| {
+            caps.and_then(|c| {
+                flag_bool(c.supports_tools.as_ref())
+                    .or_else(|| flag_bool(c.tools.as_ref()))
+                    .or_else(|| flag_bool(c.function_calling.as_ref()))
+                    .or_else(|| flag_bool(c.toolcall.as_ref()))
+            })
+        })
+        .or_else(|| {
+            params_lower
+                .as_ref()
+                .map(|params| params.iter().any(|p| p == "tools" || p == "functions"))
+        });
+
+    let supports_thinking = flag_bool(entry.supports_thinking.as_ref())
+        .or_else(|| flag_bool(entry.supports_reasoning.as_ref()))
+        .or_else(|| flag_bool(entry.thinking.as_ref()))
+        .or_else(|| flag_bool(entry.reasoning.as_ref()))
+        .or_else(|| {
+            caps.and_then(|c| {
+                flag_bool(c.supports_thinking.as_ref())
+                    .or_else(|| flag_bool(c.thinking.as_ref()))
+                    .or_else(|| flag_bool(c.reasoning.as_ref()))
+            })
+        })
+        .or_else(|| {
+            params_lower.as_ref().map(|params| {
+                params.iter().any(|p| {
                     p == "reasoning" || p == "reasoning_effort" || p == "include_reasoning"
                 })
             })
         });
-    let supports_attachments = entry
-        .capabilities
-        .as_ref()
-        .and_then(|c| {
-            c.attachments
-                .or(c.attachment)
-                .or(c.vision)
-                .or_else(|| c.input_supports_attachments())
-        })
+
+    let supports_attachments = flag_bool(entry.supports_attachments.as_ref())
+        .or_else(|| flag_bool(entry.supports_vision.as_ref()))
         .or_else(|| {
-            entry.architecture.as_ref().map(|arch| {
-                arch.input_modalities.iter().any(|m| {
-                    matches!(
-                        m.to_ascii_lowercase().as_str(),
-                        "image" | "file" | "pdf" | "audio"
-                    )
-                })
+            caps.and_then(|c| {
+                flag_bool(c.supports_attachments.as_ref())
+                    .or_else(|| flag_bool(c.attachments.as_ref()))
+                    .or_else(|| flag_bool(c.attachment.as_ref()))
+                    .or_else(|| flag_bool(c.vision.as_ref()))
+                    .or_else(|| c.input_supports_attachments())
             })
-        });
-    let supported_efforts = entry
-        .supported_efforts
+        })
         .or_else(|| {
             entry
-                .capabilities
+                .architecture
                 .as_ref()
-                .and_then(|c| c.supported_efforts.clone())
-        })
-        .or_else(|| {
-            if supports_thinking == Some(true)
-                || params_lower
-                    .iter()
-                    .any(|p| p == "reasoning_effort" || p == "reasoning")
-            {
-                Some(vec![
-                    "low".to_string(),
-                    "medium".to_string(),
-                    "high".to_string(),
-                ])
-            } else if supports_thinking == Some(false) {
-                Some(Vec::new())
-            } else {
-                None
-            }
+                .and_then(|arch| arch.input_modalities.as_ref())
+                .map(|modalities| {
+                    modalities.iter().any(|m| {
+                        matches!(
+                            m.to_ascii_lowercase().as_str(),
+                            "image" | "file" | "pdf" | "audio"
+                        )
+                    })
+                })
         });
+
+    // Explicit effort lists only (preserving unknown provider strings as evidence).
+    // Never fabricate `["low", "medium", "high"]` from a bare thinking/reasoning boolean
+    // or a generic `supported_parameters: ["reasoning_effort"]` entry.
+    let explicit_efforts = entry
+        .supported_efforts
+        .or(entry.reasoning_efforts)
+        .or(entry.effort_levels)
+        .or_else(|| {
+            caps.and_then(|c| {
+                c.supported_efforts
+                    .clone()
+                    .or_else(|| c.reasoning_efforts.clone())
+                    .or_else(|| c.effort_levels.clone())
+            })
+        })
+        .map(|raw| sanitize_effort_evidence(&raw));
+
+    let supported_efforts = explicit_efforts.or_else(|| {
+        if supports_thinking == Some(false) {
+            Some(Vec::new())
+        } else {
+            None
+        }
+    });
+
     ApiModelMetadata {
         model_id: entry.id,
         context_window,
+        context_window_semantics,
         max_output_tokens,
         supported_efforts,
         supports_thinking,
@@ -473,6 +660,10 @@ enum CapabilityFlag {
         #[serde(default)]
         supported: Option<bool>,
     },
+    /// Ignore unexpected JSON shapes (e.g. strings/arrays/numbers) so one
+    /// non-boolean provider extension never fails the whole `/models` payload.
+    #[allow(dead_code)]
+    Other(serde_json::Value),
 }
 
 impl CapabilityFlag {
@@ -480,6 +671,7 @@ impl CapabilityFlag {
         match self {
             Self::Bool(v) => Some(*v),
             Self::Object { supported } => *supported,
+            Self::Other(_) => None,
         }
     }
 }
@@ -498,6 +690,9 @@ struct AnthropicEffortCapabilities {
     xhigh: Option<CapabilityFlag>,
     #[serde(default)]
     max: Option<CapabilityFlag>,
+    /// Capture any additional provider-specific effort level keys as raw evidence.
+    #[serde(flatten)]
+    extra: BTreeMap<String, CapabilityFlag>,
 }
 
 impl AnthropicEffortCapabilities {
@@ -506,25 +701,37 @@ impl AnthropicEffortCapabilities {
             return Some(Vec::new());
         }
         let mut efforts = Vec::new();
+        let mut saw_any_level_flag = false;
         for (name, flag) in [
             ("low", self.low.as_ref()),
             ("medium", self.medium.as_ref()),
             ("high", self.high.as_ref()),
-            ("xhigh", self.xhigh.as_ref().or(self.max.as_ref())),
+            ("xhigh", self.xhigh.as_ref()),
+            ("max", self.max.as_ref()),
         ] {
-            if flag.and_then(CapabilityFlag::as_bool) == Some(true) {
-                efforts.push(name.to_string());
+            if let Some(enabled) = flag.and_then(CapabilityFlag::as_bool) {
+                saw_any_level_flag = true;
+                if enabled {
+                    efforts.push(name.to_string());
+                }
             }
         }
-        if !efforts.is_empty() {
+        for (name, flag) in &self.extra {
+            if let Some(enabled) = flag.as_bool() {
+                saw_any_level_flag = true;
+                if enabled {
+                    let normalized = name.trim().to_ascii_lowercase();
+                    if !normalized.is_empty() && !efforts.contains(&normalized) {
+                        efforts.push(normalized);
+                    }
+                }
+            }
+        }
+        if !efforts.is_empty() || saw_any_level_flag {
             Some(efforts)
-        } else if self.supported == Some(true) {
-            Some(vec![
-                "low".to_string(),
-                "medium".to_string(),
-                "high".to_string(),
-            ])
         } else {
+            // Bare `effort: { "supported": true }` with no level breakdown does NOT
+            // fabricate `["low", "medium", "high"]`.
             None
         }
     }
@@ -579,6 +786,12 @@ pub(crate) fn parse_anthropic_models_metadata(
         #[serde(default)]
         supported_efforts: Option<Vec<String>>,
         #[serde(default)]
+        supports_thinking: Option<CapabilityFlag>,
+        #[serde(default)]
+        supports_tools: Option<CapabilityFlag>,
+        #[serde(default)]
+        supports_attachments: Option<CapabilityFlag>,
+        #[serde(default)]
         capabilities: Option<AnthropicCapabilities>,
     }
 
@@ -590,37 +803,37 @@ pub(crate) fn parse_anthropic_models_metadata(
         .filter(|e| !e.id.trim().is_empty())
         .map(|entry| {
             let caps = entry.capabilities.as_ref();
-            let supports_thinking = caps
-                .and_then(|c| c.thinking.as_ref())
-                .and_then(CapabilityFlag::as_bool);
-            let supports_tools = caps.and_then(|c| {
-                c.supports_tools
-                    .as_ref()
-                    .and_then(CapabilityFlag::as_bool)
-                    .or_else(|| c.tools.as_ref().and_then(CapabilityFlag::as_bool))
-                    .or_else(|| c.tool_use.as_ref().and_then(CapabilityFlag::as_bool))
+            let supports_thinking = flag_bool(entry.supports_thinking.as_ref())
+                .or_else(|| caps.and_then(|c| flag_bool(c.thinking.as_ref())));
+            let supports_tools = flag_bool(entry.supports_tools.as_ref()).or_else(|| {
+                caps.and_then(|c| {
+                    flag_bool(c.supports_tools.as_ref())
+                        .or_else(|| flag_bool(c.tools.as_ref()))
+                        .or_else(|| flag_bool(c.tool_use.as_ref()))
+                })
             });
-            let supports_attachments = caps.and_then(|c| {
-                let explicit = c
-                    .supports_attachments
-                    .as_ref()
-                    .and_then(CapabilityFlag::as_bool)
-                    .or_else(|| c.attachments.as_ref().and_then(CapabilityFlag::as_bool))
-                    .or_else(|| c.vision.as_ref().and_then(CapabilityFlag::as_bool));
-                if explicit.is_some() {
-                    return explicit;
-                }
-                let img = c.image_input.as_ref().and_then(CapabilityFlag::as_bool);
-                let pdf = c.pdf_input.as_ref().and_then(CapabilityFlag::as_bool);
-                match (img, pdf) {
-                    (Some(true), _) | (_, Some(true)) => Some(true),
-                    (Some(false), _) | (_, Some(false)) => Some(false),
-                    (None, None) => None,
-                }
-            });
+            let supports_attachments =
+                flag_bool(entry.supports_attachments.as_ref()).or_else(|| {
+                    caps.and_then(|c| {
+                        let explicit = flag_bool(c.supports_attachments.as_ref())
+                            .or_else(|| flag_bool(c.attachments.as_ref()))
+                            .or_else(|| flag_bool(c.vision.as_ref()));
+                        if explicit.is_some() {
+                            return explicit;
+                        }
+                        let img = flag_bool(c.image_input.as_ref());
+                        let pdf = flag_bool(c.pdf_input.as_ref());
+                        match (img, pdf) {
+                            (Some(true), _) | (_, Some(true)) => Some(true),
+                            (Some(false), _) | (_, Some(false)) => Some(false),
+                            (None, None) => None,
+                        }
+                    })
+                });
             let supported_efforts = entry
                 .supported_efforts
                 .or_else(|| caps.and_then(|c| c.supported_efforts.clone()))
+                .map(|raw| sanitize_effort_evidence(&raw))
                 .or_else(|| {
                     caps.and_then(|c| {
                         c.effort
@@ -628,19 +841,23 @@ pub(crate) fn parse_anthropic_models_metadata(
                             .and_then(AnthropicEffortCapabilities::to_efforts)
                     })
                 })
-                .or_else(|| match supports_thinking {
-                    Some(true) => Some(vec![
-                        "low".to_string(),
-                        "medium".to_string(),
-                        "high".to_string(),
-                    ]),
-                    Some(false) => Some(Vec::new()),
-                    None => None,
+                .or_else(|| {
+                    if supports_thinking == Some(false) {
+                        Some(Vec::new())
+                    } else {
+                        None
+                    }
                 });
+            let separate_input = min_positive(&[entry.max_input_tokens]);
+            let combined_context = min_positive(&[entry.context_window]);
+            let raw_max_output = min_positive(&[entry.max_tokens, entry.max_output_tokens]);
+            let (context_window, context_window_semantics, max_output_tokens) =
+                resolve_window_limits(separate_input, combined_context, raw_max_output);
             ApiModelMetadata {
                 model_id: entry.id,
-                context_window: entry.max_input_tokens.or(entry.context_window),
-                max_output_tokens: entry.max_tokens.or(entry.max_output_tokens),
+                context_window,
+                context_window_semantics,
+                max_output_tokens,
                 supported_efforts,
                 supports_thinking,
                 supports_attachments,
@@ -669,7 +886,7 @@ pub(crate) fn parse_gemini_models_metadata(
         #[serde(default)]
         thinking: Option<bool>,
         #[serde(rename = "supportedGenerationMethods", default)]
-        supported_generation_methods: Vec<String>,
+        supported_generation_methods: Option<Vec<String>>,
     }
 
     let parsed: Root =
@@ -689,27 +906,28 @@ pub(crate) fn parse_gemini_models_metadata(
             }
             let supports_generate = entry
                 .supported_generation_methods
-                .iter()
-                .any(|m| m == "generateContent");
-            let supported_efforts = if entry.thinking == Some(true) {
-                Some(vec![
-                    "low".to_string(),
-                    "medium".to_string(),
-                    "high".to_string(),
-                ])
-            } else if entry.thinking == Some(false) {
+                .as_ref()
+                .map(|methods| methods.iter().any(|m| m == "generateContent"));
+            // Bare `thinking: true` indicates thinking support without naming
+            // graded effort levels; explicit `thinking: false` marks efforts empty.
+            let supported_efforts = if entry.thinking == Some(false) {
                 Some(Vec::new())
             } else {
                 None
             };
+            let context_window = min_positive(&[entry.input_token_limit]);
+            let context_window_semantics =
+                context_window.map(|_| ContextWindowSemantics::SeparateInput);
+            let max_output_tokens = min_positive(&[entry.output_token_limit]);
             Some(ApiModelMetadata {
                 model_id,
-                context_window: entry.input_token_limit,
-                max_output_tokens: entry.output_token_limit,
+                context_window,
+                context_window_semantics,
+                max_output_tokens,
                 supported_efforts,
                 supports_thinking: entry.thinking,
-                supports_attachments: supports_generate.then_some(true),
-                supports_tools: supports_generate.then_some(true),
+                supports_attachments: supports_generate,
+                supports_tools: supports_generate,
             })
         })
         .collect())
@@ -740,13 +958,15 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].model_id, "gpt-5.6-terra");
         assert_eq!(items[0].context_window, Some(400_000));
+        assert_eq!(
+            items[0].context_window_semantics,
+            Some(ContextWindowSemantics::Combined)
+        );
         assert_eq!(items[0].supports_thinking, Some(true));
         assert_eq!(items[0].supports_attachments, Some(true));
         assert_eq!(items[0].supports_tools, Some(true));
-        assert_eq!(
-            items[0].supported_efforts.as_deref(),
-            Some(["low".to_string(), "medium".to_string(), "high".to_string()].as_slice())
-        );
+        // Bare `reasoning_effort` in `supported_parameters` does NOT fabricate `[low, medium, high]`.
+        assert_eq!(items[0].supported_efforts, None);
 
         assert_eq!(items[1].model_id, "legacy-text");
         assert_eq!(items[1].context_window, Some(16_384));
@@ -856,6 +1076,10 @@ mod tests {
         assert_eq!(a_items.len(), 2);
         assert_eq!(a_items[0].model_id, "claude-sonnet-4-20250514");
         assert_eq!(a_items[0].context_window, Some(200_000));
+        assert_eq!(
+            a_items[0].context_window_semantics,
+            Some(ContextWindowSemantics::SeparateInput)
+        );
         assert_eq!(a_items[0].max_output_tokens, Some(64_000));
         assert_eq!(a_items[0].supports_thinking, Some(true));
         assert_eq!(a_items[0].supports_tools, Some(true));
@@ -867,7 +1091,7 @@ mod tests {
                     "low".to_string(),
                     "medium".to_string(),
                     "high".to_string(),
-                    "xhigh".to_string()
+                    "max".to_string()
                 ]
                 .as_slice()
             )
@@ -901,12 +1125,135 @@ mod tests {
         assert_eq!(g_items.len(), 2);
         assert_eq!(g_items[0].model_id, "gemini-2.5-pro");
         assert_eq!(g_items[0].context_window, Some(1_048_576));
+        assert_eq!(
+            g_items[0].context_window_semantics,
+            Some(ContextWindowSemantics::SeparateInput)
+        );
         assert_eq!(g_items[0].max_output_tokens, Some(65_536));
         assert_eq!(g_items[0].supports_thinking, Some(true));
+        assert_eq!(g_items[0].supported_efforts, None);
         assert_eq!(g_items[1].model_id, "gemini-2.5-flash-lite");
         assert_eq!(g_items[1].max_output_tokens, Some(65_536));
         assert_eq!(g_items[1].supports_thinking, Some(false));
         assert_eq!(g_items[1].supported_efforts.as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn pr03_p1_sparse_nvidia_rich_kimi_contradictory_limits_explicit_false_and_unknown_efforts() {
+        let raw = br#"{
+            "data": [
+                {
+                    "id": "nvidia/nemotron-3-ultra-550b-a55b"
+                },
+                {
+                    "id": "moonshotai/kimi-k3.1-pro",
+                    "context_window": 1048576,
+                    "supports_tools": true,
+                    "supports_thinking": true
+                },
+                {
+                    "id": "moonshot/kimi-direct-efforts",
+                    "context_length": 262144,
+                    "max_output_tokens": 32768,
+                    "supports_tools": true,
+                    "supports_thinking": true,
+                    "supported_efforts": ["low", "high", "max", "vendor_turbo"]
+                },
+                {
+                    "id": "hosted-tighter-than-model-card",
+                    "context_length": 1000000,
+                    "top_provider": { "context_length": 131072, "max_completion_tokens": 16384 },
+                    "max_output_tokens": 65536
+                },
+                {
+                    "id": "contradictory-output-gt-context",
+                    "context_window": 8192,
+                    "max_output_tokens": 32768
+                },
+                {
+                    "id": "explicit-false-and-empty-lists",
+                    "context_window": 0,
+                    "max_output_tokens": 0,
+                    "supports_tools": false,
+                    "supports_thinking": true,
+                    "supported_efforts": [],
+                    "supported_parameters": [],
+                    "architecture": { "input_modalities": [] }
+                },
+                {
+                    "id": "absent-nested-modalities",
+                    "architecture": {}
+                }
+            ]
+        }"#;
+
+        let items = parse_openai_models_metadata(raw).expect("parse p1 fixture");
+        assert_eq!(items.len(), 7);
+
+        // 1. Sparse NVIDIA Ultra row: all fields absent/unknown, no guessed effort.
+        let ultra = &items[0];
+        assert_eq!(ultra.model_id, "nvidia/nemotron-3-ultra-550b-a55b");
+        assert!(!ultra.has_any_field());
+        assert_eq!(ultra.context_window, None);
+        assert_eq!(ultra.max_output_tokens, None);
+        assert_eq!(ultra.supported_efforts, None);
+        assert_eq!(ultra.supports_thinking, None);
+        assert_eq!(ultra.supports_tools, None);
+        assert_eq!(ultra.supports_attachments, None);
+
+        // 2. Rich Kimi row: top-level supports_tools + supports_thinking preserved,
+        //    no fabricated [low, medium, high] effort list.
+        let kimi = &items[1];
+        assert_eq!(kimi.model_id, "moonshotai/kimi-k3.1-pro");
+        assert_eq!(kimi.context_window, Some(1_048_576));
+        assert_eq!(
+            kimi.context_window_semantics,
+            Some(ContextWindowSemantics::Combined)
+        );
+        assert_eq!(kimi.supports_tools, Some(true));
+        assert_eq!(kimi.supports_thinking, Some(true));
+        assert_eq!(kimi.supported_efforts, None);
+        assert_eq!(kimi.max_output_tokens, None);
+        assert_eq!(kimi.supports_attachments, None);
+
+        // 3. Explicit effort list preserves `max` and unknown `vendor_turbo` as evidence.
+        let kimi_direct = &items[2];
+        assert_eq!(
+            kimi_direct.supported_efforts.as_deref(),
+            Some(
+                [
+                    "low".to_string(),
+                    "high".to_string(),
+                    "max".to_string(),
+                    "vendor_turbo".to_string()
+                ]
+                .as_slice()
+            )
+        );
+
+        // 4. Tighter hosted limit beats larger model-card ceiling for both context and output.
+        let hosted = &items[3];
+        assert_eq!(hosted.context_window, Some(131_072));
+        assert_eq!(hosted.max_output_tokens, Some(16_384));
+
+        // 5. Contradictory combined window (`max_output >= context_window`) drops bad output cap.
+        let contra = &items[4];
+        assert_eq!(contra.context_window, Some(8_192));
+        assert_eq!(contra.max_output_tokens, None);
+
+        // 6. Explicit false, zero token limits (ignored -> None), explicit empty lists.
+        let explicit = &items[5];
+        assert_eq!(explicit.context_window, None);
+        assert_eq!(explicit.max_output_tokens, None);
+        assert_eq!(explicit.supports_tools, Some(false));
+        assert_eq!(explicit.supports_thinking, Some(true));
+        assert_eq!(explicit.supported_efforts.as_deref(), Some(&[][..]));
+        assert_eq!(explicit.supports_attachments, Some(false));
+
+        // 7. Absent nested `input_modalities` stays unknown (`None`), distinct from `[]`.
+        let absent = &items[6];
+        assert_eq!(absent.supports_attachments, None);
+        assert!(!absent.has_any_field());
     }
 
     #[test]
@@ -924,5 +1271,89 @@ mod tests {
                 preset.name
             );
         }
+    }
+
+    #[test]
+    fn pr03_r2_resolve_window_limits_clamps_separate_input_against_combined_ceiling() {
+        // inp 90k + out 20k = 110k > comb 100k -> effective input clamped to 80k.
+        assert_eq!(
+            resolve_window_limits(Some(90_000), Some(100_000), Some(20_000)),
+            (
+                Some(80_000),
+                Some(ContextWindowSemantics::SeparateInput),
+                Some(20_000)
+            )
+        );
+        // inp 90k + out 5k = 95k <= comb 100k -> keeps 90k unmodified.
+        assert_eq!(
+            resolve_window_limits(Some(90_000), Some(100_000), Some(5_000)),
+            (
+                Some(90_000),
+                Some(ContextWindowSemantics::SeparateInput),
+                Some(5_000)
+            )
+        );
+        // out 120k >= comb 100k -> drops contradictory output cap.
+        assert_eq!(
+            resolve_window_limits(Some(90_000), Some(100_000), Some(120_000)),
+            (
+                Some(90_000),
+                Some(ContextWindowSemantics::SeparateInput),
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn pr03_r2_anthropic_parser_handles_top_level_flags_bare_effort_and_extra_keys() {
+        let raw = br#"{
+            "data": [
+                {
+                    "id": "claude-top-level",
+                    "supports_tools": true,
+                    "supports_thinking": true,
+                    "capabilities": {
+                        "effort": { "supported": true }
+                    }
+                },
+                {
+                    "id": "claude-extra-effort",
+                    "capabilities": {
+                        "thinking": { "supported": true },
+                        "effort": {
+                            "supported": true,
+                            "low": { "supported": true },
+                            "high": { "supported": true },
+                            "max": true,
+                            "Vendor_Ultra": true,
+                            "disabled_custom": false
+                        }
+                    }
+                }
+            ]
+        }"#;
+
+        let items = parse_anthropic_models_metadata(raw).expect("parse anthropic metadata");
+        assert_eq!(items.len(), 2);
+
+        let top = &items[0];
+        assert_eq!(top.supports_tools, Some(true));
+        assert_eq!(top.supports_thinking, Some(true));
+        assert_eq!(top.supported_efforts, None);
+
+        let extra = &items[1];
+        assert_eq!(extra.supports_thinking, Some(true));
+        assert_eq!(
+            extra.supported_efforts.as_deref(),
+            Some(
+                [
+                    "low".to_string(),
+                    "high".to_string(),
+                    "max".to_string(),
+                    "vendor_ultra".to_string(),
+                ]
+                .as_slice()
+            )
+        );
     }
 }

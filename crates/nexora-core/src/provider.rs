@@ -330,9 +330,11 @@ pub enum ReasoningEffort {
     Medium,
     /// Thorough reasoning effort (`high`).
     High,
-    /// Maximum reasoning effort (`xhigh`).
+    /// Extended high reasoning effort (`xhigh`, e.g. `OpenAI` / `xAI`).
     #[serde(rename = "xhigh")]
     XHigh,
+    /// Maximum reasoning effort (`max`, e.g. Anthropic / Moonshot Kimi).
+    Max,
 }
 
 impl ReasoningEffort {
@@ -344,10 +346,14 @@ impl ReasoningEffort {
             Self::Medium => "medium",
             Self::High => "high",
             Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 
     /// Parse a case-insensitive trimmed effort string.
+    ///
+    /// Never aliases `max` to `xhigh` or vice versa: each provider wire
+    /// protocol enforces its own accepted effort vocabulary.
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -355,8 +361,18 @@ impl ReasoningEffort {
             "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
             "xhigh" => Some(Self::XHigh),
+            "max" => Some(Self::Max),
             _ => None,
         }
+    }
+
+    /// True when `raw` explicitly selects the provider default (empty string
+    /// or `"default"`, case-insensitive), meaning no effort override should be
+    /// serialized on the wire.
+    #[must_use]
+    pub fn is_provider_default(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default")
     }
 }
 
@@ -403,7 +419,8 @@ pub struct ModelConfig {
     pub temperature: Option<f32>,
     /// Explicit output-token cap override, if any.
     pub max_tokens: Option<u32>,
-    /// Explicit reasoning/thinking effort override (`low` | `medium` | `high` | `xhigh`), if any.
+    /// Explicit reasoning/thinking effort override (`low` | `medium` | `high` | `xhigh` | `max`),
+    /// if any. `None` (or explicit `"default"`) omits any effort override on the wire.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub effort: Option<String>,
 }
@@ -1448,11 +1465,23 @@ mod tests {
 
     #[test]
     fn reasoning_effort_round_trips_and_model_config_carries_effort() {
-        for raw in ["low", "medium", "high", "xhigh", " HIGH "] {
-            assert!(ReasoningEffort::parse(raw).is_some());
+        for raw in ["low", "medium", "high", "xhigh", "max", " HIGH ", " MAX "] {
+            let parsed = ReasoningEffort::parse(raw).expect("valid effort");
+            assert_eq!(ReasoningEffort::parse(parsed.as_str()), Some(parsed));
         }
+        assert_ne!(
+            ReasoningEffort::parse("max"),
+            ReasoningEffort::parse("xhigh"),
+            "max and xhigh must remain distinct"
+        );
+        assert!(ReasoningEffort::is_provider_default(""));
+        assert!(ReasoningEffort::is_provider_default("  "));
+        assert!(ReasoningEffort::is_provider_default("default"));
+        assert!(ReasoningEffort::is_provider_default(" DEFAULT "));
+        assert!(!ReasoningEffort::is_provider_default("high"));
+        assert_eq!(ReasoningEffort::parse("default"), None);
         assert_eq!(ReasoningEffort::parse("invalid"), None);
-        let cfg = ModelConfig::new("gpt-5.6-terra").with_effort(Some("high".to_string()));
-        assert_eq!(cfg.effort.as_deref(), Some("high"));
+        let cfg = ModelConfig::new("gpt-5.6-terra").with_effort(Some("max".to_string()));
+        assert_eq!(cfg.effort.as_deref(), Some("max"));
     }
 }

@@ -35,8 +35,7 @@
 
 use nexora_core::provider::{
     AiAttachmentPayload, AiMessage, AiRequest, AiResponse, AiRole, CancellationToken,
-    ExecutorError, ModelConfig, ProviderExecutor, ReasoningEffort, StreamEvent, TokenUsage,
-    ToolCall,
+    ExecutorError, ModelConfig, ProviderExecutor, StreamEvent, TokenUsage, ToolCall,
 };
 // `AiAttachment`, `ToolDefinition`, and `AiToolResult` are referenced only by
 // this module's unit tests.
@@ -513,6 +512,9 @@ pub(crate) struct OpenAiExecutor {
     /// Explicit manual `supports_tools` overrides for local models
     /// (`model_id -> bool`), taking precedence over discovered API metadata.
     local_tools_overrides: BTreeMap<String, bool>,
+    /// Explicit manual `supported_efforts` overrides (`model_id -> efforts`)
+    /// resolved from effective settings (`Project > Personal`).
+    manual_effort_overrides: BTreeMap<String, Vec<String>>,
 }
 
 impl OpenAiExecutor {
@@ -543,6 +545,7 @@ impl OpenAiExecutor {
             default_timeout: None,
             stream_idle_timeout: None,
             local_tools_overrides: BTreeMap::new(),
+            manual_effort_overrides: BTreeMap::new(),
         }
     }
 
@@ -565,6 +568,7 @@ impl OpenAiExecutor {
             default_timeout: None,
             stream_idle_timeout: None,
             local_tools_overrides: BTreeMap::new(),
+            manual_effort_overrides: BTreeMap::new(),
         }
     }
 
@@ -588,6 +592,7 @@ impl OpenAiExecutor {
             default_timeout: None,
             stream_idle_timeout: None,
             local_tools_overrides: BTreeMap::new(),
+            manual_effort_overrides: BTreeMap::new(),
         }
     }
 
@@ -642,7 +647,58 @@ impl OpenAiExecutor {
             default_timeout: Some(super::local::clamp_local_inference_timeout(timeout)),
             stream_idle_timeout: Some(super::local::LOCAL_STREAM_IDLE_TIMEOUT),
             local_tools_overrides,
+            manual_effort_overrides: BTreeMap::new(),
         }
+    }
+
+    /// Attach DB-resolved manual `supported_efforts` overrides (`model_id -> efforts`).
+    #[must_use]
+    pub(crate) fn with_manual_effort_overrides(
+        mut self,
+        overrides: BTreeMap<String, Vec<String>>,
+    ) -> Self {
+        self.manual_effort_overrides = overrides;
+        self
+    }
+
+    /// Resolve the wire `reasoning_effort` string for `request` against both
+    /// this connection's adapter contract and exact `(connection_id, model_id)`
+    /// capabilities. Explicit provider default (`None` / `""` / `"default"`),
+    /// unknown strings, and unsupported levels omit `reasoning_effort`.
+    fn resolve_wire_effort(&self, request: &AiRequest) -> Option<String> {
+        let raw_effort = request
+            .model_config
+            .as_ref()
+            .and_then(|cfg| cfg.effort.as_deref());
+        let overrides =
+            (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides);
+        crate::application::capabilities::resolve_wire_effort_for_connection(
+            self.name,
+            &request.model,
+            raw_effort,
+            overrides,
+        )
+        .map(|effort| effort.as_str().to_string())
+    }
+
+    /// Build the non-streaming request body for `request`.
+    fn build_chat_completion_request(&self, request: &AiRequest) -> ChatCompletionRequest {
+        let tools_supported = self.resolve_tools_supported(&request.model);
+        let reasoning_effort = self.resolve_wire_effort(request);
+        chat_completion_request_with_effort(request, tools_supported, reasoning_effort)
+    }
+
+    /// Build the streaming request body for `request`, keeping wire-level
+    /// `reasoning_effort` parity with [`Self::build_chat_completion_request`].
+    fn build_stream_chat_completion_request(&self, request: &AiRequest) -> ChatCompletionRequest {
+        let mut body = self.build_chat_completion_request(request);
+        body.stream = Some(true);
+        if self.name == PROVIDER_NAME {
+            body.stream_options = Some(OpenAiStreamOptions {
+                include_usage: true,
+            });
+        }
+        body
     }
 
     /// Resolve whether `tools` should be serialized in `/v1/chat/completions`
@@ -703,12 +759,10 @@ impl OpenAiExecutor {
             );
             return Err(OpenAiError::InvalidRequest);
         }
-        // Capability-gated tool calling: an endpoint without function-calling
-        // support never receives the `tools` member (graceful degrade). The
-        // user-configured endpoint honors its own toggle; curated providers
-        // derive the verdict from the local capability projection.
-        let tools_supported = self.resolve_tools_supported(&request.model);
-        let body = chat_completion_request(request, tools_supported);
+        // Capability-gated tool calling and reasoning effort: an endpoint or
+        // model without function-calling or graded-effort support never receives
+        // an incompatible `tools` or `reasoning_effort` member.
+        let body = self.build_chat_completion_request(request);
         let wire = serde_json::to_vec(&body).map_err(|_| OpenAiError::UnexpectedResponse)?;
         // The organization rides its own header value, validated upstream.
         let mut owned_headers = self.owned_headers.clone();
@@ -772,14 +826,7 @@ impl OpenAiExecutor {
             );
             return Err(OpenAiError::InvalidRequest);
         }
-        let tools_supported = self.resolve_tools_supported(&request.model);
-        let mut body = chat_completion_request(request, tools_supported);
-        body.stream = Some(true);
-        if self.name == PROVIDER_NAME {
-            body.stream_options = Some(OpenAiStreamOptions {
-                include_usage: true,
-            });
-        }
+        let body = self.build_stream_chat_completion_request(request);
         let wire = serde_json::to_vec(&body).map_err(|_| OpenAiError::UnexpectedResponse)?;
         let mut owned_headers = self.owned_headers.clone();
         if let Some(organization) = self.organization.as_deref() {
@@ -990,22 +1037,37 @@ struct OpenAiImageUrl {
     url: String,
 }
 
-/// Translate a provider-independent request into an OpenAI request body.
+/// Translate a provider-independent request into an OpenAI request body
+/// using capability-gated `reasoning_effort` resolution for `request.provider`.
 ///
 /// `tools_supported` is the capability verdict for this endpoint: when
 /// `false`, the `tools` member is omitted entirely (graceful degrade).
 ///
-/// The selected model is passed through unchanged вЂ” it is never silently
+/// The selected model is passed through unchanged — it is never silently
 /// substituted (FR-004). System, user, and assistant messages map to the
 /// corresponding OpenAI `role`.
+#[cfg(test)]
 fn chat_completion_request(request: &AiRequest, tools_supported: bool) -> ChatCompletionRequest {
-    let (temperature, max_tokens) = sampling_params(request.model_config.as_ref());
-    let reasoning_effort = request
+    let raw_effort = request
         .model_config
         .as_ref()
-        .and_then(|cfg| cfg.effort.as_deref())
-        .and_then(ReasoningEffort::parse)
-        .map(|effort| effort.as_str().to_string());
+        .and_then(|cfg| cfg.effort.as_deref());
+    let reasoning_effort = crate::application::capabilities::resolve_wire_effort_for_connection(
+        &request.provider,
+        &request.model,
+        raw_effort,
+        None,
+    )
+    .map(|effort| effort.as_str().to_string());
+    chat_completion_request_with_effort(request, tools_supported, reasoning_effort)
+}
+
+fn chat_completion_request_with_effort(
+    request: &AiRequest,
+    tools_supported: bool,
+    reasoning_effort: Option<String>,
+) -> ChatCompletionRequest {
+    let (temperature, max_tokens) = sampling_params(request.model_config.as_ref());
     ChatCompletionRequest {
         model: request.model.clone(),
         messages: request.messages.iter().map(openai_message).collect(),
@@ -1754,6 +1816,7 @@ mod tests {
             default_timeout: None,
             stream_idle_timeout: None,
             local_tools_overrides: BTreeMap::new(),
+            manual_effort_overrides: BTreeMap::new(),
         };
         // The boundary surfaces the classified category (here: network), never an
         // OpenAI-specific or secret-bearing type.
@@ -3482,8 +3545,8 @@ mod tests {
 
         let executor = OpenAiExecutor::with_endpoint(format!("http://{addr}/v1/chat/completions"));
         let mut req = sample_request();
-        req.model_config =
-            Some(ModelConfig::new("gpt-5.6-terra").with_effort(Some("high".to_string())));
+        req.model = "gpt-5".to_string();
+        req.model_config = Some(ModelConfig::new("gpt-5").with_effort(Some("high".to_string())));
         let events = std::sync::Mutex::new(Vec::new());
         let response = executor
             .execute_stream_events(&req, "sk-secret", &CancellationToken::new(), &|ev| {
@@ -3652,5 +3715,177 @@ mod tests {
                 cached_tokens: 800,
             })
         );
+    }
+
+    fn assert_wire_effort_parity(
+        executor: &OpenAiExecutor,
+        provider: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Option<serde_json::Value> {
+        let mut req = sample_request();
+        req.provider = provider.to_string();
+        req.model = model.to_string();
+        req.model_config = effort.map(|e| ModelConfig::new(model).with_effort(Some(e.into())));
+        let non_stream =
+            serde_json::to_value(executor.build_chat_completion_request(&req)).expect("json");
+        let stream = serde_json::to_value(executor.build_stream_chat_completion_request(&req))
+            .expect("json");
+        assert_eq!(non_stream.get("stream"), None);
+        assert_eq!(stream.get("stream"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            non_stream.get("reasoning_effort"),
+            stream.get("reasoning_effort"),
+            "streaming and non-streaming reasoning_effort must match for {provider}/{model} ({effort:?})"
+        );
+        non_stream.get("reasoning_effort").cloned()
+    }
+
+    #[test]
+    fn pr03_p6_openai_wire_effort_parity_streaming_and_non_streaming() {
+        use crate::application::capabilities::{clear_api_metadata_cache, TEST_CACHE_MUTEX};
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        let openai_exec = OpenAiExecutor::new();
+        // Provider default (`None`, `""`, `"default"`) omits `reasoning_effort`.
+        assert_eq!(
+            assert_wire_effort_parity(&openai_exec, "openai", "gpt-5", None),
+            None
+        );
+        assert_eq!(
+            assert_wire_effort_parity(&openai_exec, "openai", "gpt-5", Some("")),
+            None
+        );
+        assert_eq!(
+            assert_wire_effort_parity(&openai_exec, "openai", "gpt-5", Some("default")),
+            None
+        );
+        // Supported levels on `openai / gpt-5`.
+        assert_eq!(
+            assert_wire_effort_parity(&openai_exec, "openai", "gpt-5", Some("high")),
+            Some(serde_json::json!("high"))
+        );
+        assert_eq!(
+            assert_wire_effort_parity(&openai_exec, "openai", "gpt-5", Some("xhigh")),
+            Some(serde_json::json!("xhigh"))
+        );
+        // Unsupported `max` on `openai / gpt-5` must be omitted (never substituted with `xhigh`).
+        assert_eq!(
+            assert_wire_effort_parity(&openai_exec, "openai", "gpt-5", Some("max")),
+            None
+        );
+        // Unrelated model with no effort (`gpt-4o`) omits `reasoning_effort`.
+        assert_eq!(
+            assert_wire_effort_parity(&openai_exec, "openai", "gpt-4o", Some("high")),
+            None
+        );
+
+        // On/off thinking model without graded efforts (`deepseek / deepseek-flash`) omits effort.
+        let deepseek_exec = OpenAiExecutor::compatible(
+            "deepseek",
+            "https://api.deepseek.com/v1/chat/completions".into(),
+        );
+        assert_eq!(
+            assert_wire_effort_parity(&deepseek_exec, "deepseek", "deepseek-flash", Some("high")),
+            None
+        );
+        // Restricted subset (`nvidia / nemotron-3-ultra` supports `medium`/`high` only, not `low`).
+        let nvidia_exec = OpenAiExecutor::compatible(
+            "nvidia",
+            "https://integrate.api.nvidia.com/v1/chat/completions".into(),
+        );
+        assert_eq!(
+            assert_wire_effort_parity(
+                &nvidia_exec,
+                "nvidia",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+                Some("low")
+            ),
+            None
+        );
+        assert_eq!(
+            assert_wire_effort_parity(
+                &nvidia_exec,
+                "nvidia",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+                Some("high")
+            ),
+            Some(serde_json::json!("high"))
+        );
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_p6_moonshot_kimi_low_high_max_wire_effort_and_unknown_string_omitted() {
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+        };
+        use crate::infrastructure::providers::metadata::{
+            ApiModelMetadata, ContextWindowSemantics,
+        };
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        cache_api_metadata(
+            "moonshot",
+            &[ApiModelMetadata {
+                model_id: "kimi-k3.1-pro".to_string(),
+                context_window: Some(262_144),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                max_output_tokens: Some(32_768),
+                supported_efforts: Some(vec![
+                    "low".to_string(),
+                    "high".to_string(),
+                    "max".to_string(),
+                    "vendor_turbo".to_string(),
+                ]),
+                supports_thinking: Some(true),
+                supports_attachments: Some(false),
+                supports_tools: Some(true),
+            }],
+        );
+        let moonshot_exec = OpenAiExecutor::compatible(
+            "moonshot",
+            "https://api.moonshot.ai/v1/chat/completions".into(),
+        );
+        assert_eq!(
+            assert_wire_effort_parity(&moonshot_exec, "moonshot", "kimi-k3.1-pro", Some("low")),
+            Some(serde_json::json!("low"))
+        );
+        assert_eq!(
+            assert_wire_effort_parity(&moonshot_exec, "moonshot", "kimi-k3.1-pro", Some("high")),
+            Some(serde_json::json!("high"))
+        );
+        assert_eq!(
+            assert_wire_effort_parity(&moonshot_exec, "moonshot", "kimi-k3.1-pro", Some("max")),
+            Some(serde_json::json!("max"))
+        );
+        assert_eq!(
+            assert_wire_effort_parity(&moonshot_exec, "moonshot", "kimi-k3.1-pro", Some("medium")),
+            None
+        );
+        assert_eq!(
+            assert_wire_effort_parity(&moonshot_exec, "moonshot", "kimi-k3.1-pro", Some("xhigh")),
+            None
+        );
+        assert_eq!(
+            assert_wire_effort_parity(
+                &moonshot_exec,
+                "moonshot",
+                "kimi-k3.1-pro",
+                Some("vendor_turbo")
+            ),
+            None
+        );
+
+        clear_api_metadata_cache();
     }
 }
