@@ -351,7 +351,7 @@ fn built_in_catalog_entry(
             ),
             "anthropic" => {
                 let efforts = if model_id.contains("haiku") {
-                    vec!["low".to_string(), "medium".to_string(), "high".to_string()]
+                    Vec::new()
                 } else {
                     vec![
                         "low".to_string(),
@@ -1080,11 +1080,12 @@ mod tests {
         assert!(!unknown.supports_thinking);
 
         // 2. Built-in verified catalog -> BuiltInCatalog provenance.
+        // `gemini-2.5-flash-lite` supports optional thinking with no named effort levels.
         let builtin = resolve_model_capabilities(&db, "gemini", "gemini-2.5-flash-lite");
         assert_eq!(builtin.provenance, CapabilityProvenance::BuiltInCatalog);
         assert_eq!(builtin.max_output_tokens, Some(65_536));
         assert!(builtin.supported_efforts.is_empty());
-        assert!(!builtin.supports_thinking);
+        assert!(builtin.supports_thinking);
 
         let builtin_thinking = resolve_model_capabilities(&db, "openai", model_id);
         assert_eq!(
@@ -1328,99 +1329,208 @@ mod tests {
         clear_api_metadata_cache();
     }
 
-    const EXPECTED_PRESET_BASELINES: &[(&str, &str, u32, u32, bool, bool, bool)] = &[
-        (
+    struct ExpectedPresetBaseline {
+        conn: &'static str,
+        model: &'static str,
+        window: u32,
+        max_out: u32,
+        efforts: &'static [&'static str],
+        thinking: bool,
+        attachments: bool,
+        tools: bool,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn expected_baseline(
+        conn: &'static str,
+        model: &'static str,
+        window: u32,
+        max_out: u32,
+        efforts: &'static [&'static str],
+        thinking: bool,
+        attachments: bool,
+        tools: bool,
+    ) -> ExpectedPresetBaseline {
+        ExpectedPresetBaseline {
+            conn,
+            model,
+            window,
+            max_out,
+            efforts,
+            thinking,
+            attachments,
+            tools,
+        }
+    }
+
+    const EXPECTED_PRESET_BASELINES: &[ExpectedPresetBaseline] = &[
+        expected_baseline(
+            "nvidia",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            131_072,
+            16_384,
+            &["medium", "high"],
+            true,
+            false,
+            true,
+        ),
+        expected_baseline(
+            "nvidia",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+            131_072,
+            16_384,
+            &[],
+            true,
+            true,
+            true,
+        ),
+        expected_baseline(
             "deepseek",
             "deepseek-flash",
             128_000,
             8_192,
-            false,
+            &[],
+            true,
             false,
             true,
         ),
-        (
+        expected_baseline(
             "deepseek",
             "deepseek-v4-pro",
             128_000,
             64_000,
+            &["low", "high"],
             true,
             false,
             true,
         ),
-        ("qwen", "qwen-max", 128_000, 8_192, false, false, true),
-        ("qwen", "qwq-plus", 131_072, 16_384, true, false, true),
-        ("qwen", "qwen-vl-max", 128_000, 8_192, false, true, true),
-        ("zai", "glm-4.5", 128_000, 96_000, true, false, true),
-        (
+        expected_baseline("qwen", "qwen-max", 128_000, 8_192, &[], false, false, true),
+        expected_baseline(
+            "qwen",
+            "qwq-plus",
+            131_072,
+            16_384,
+            &["low", "medium", "high"],
+            true,
+            false,
+            true,
+        ),
+        expected_baseline(
+            "qwen",
+            "qwen-vl-max",
+            128_000,
+            8_192,
+            &[],
+            false,
+            true,
+            true,
+        ),
+        expected_baseline(
+            "zai",
+            "glm-4.5",
+            128_000,
+            96_000,
+            &["low", "medium", "high"],
+            true,
+            false,
+            true,
+        ),
+        expected_baseline(
             "minimax",
             "MiniMax-M1",
             1_000_000,
             40_000,
+            &["low", "medium", "high"],
             true,
             false,
             true,
         ),
-        (
+        expected_baseline(
             "moonshot",
             "kimi-thinking-preview",
             128_000,
             16_384,
+            &["low", "medium", "high"],
             true,
             false,
             true,
         ),
-        (
+        expected_baseline(
             "moonshot",
             "moonshot-v1-128k-vision-preview",
             128_000,
             8_192,
+            &[],
             false,
             true,
             true,
         ),
-        (
+        expected_baseline(
             "groq",
             "llama-3.3-70b-versatile",
             131_072,
             32_768,
+            &[],
             false,
             false,
             true,
         ),
-        (
+        expected_baseline(
             "groq",
             "openai/gpt-oss-120b",
             131_072,
             65_536,
+            &["low", "medium", "high"],
             true,
             false,
             true,
         ),
-        ("xai", "grok-3-mini", 131_072, 32_768, true, false, true),
-        ("xai", "grok-4.7", 256_000, 65_536, true, true, true),
-        (
+        expected_baseline(
+            "xai",
+            "grok-3-mini",
+            131_072,
+            32_768,
+            &["low", "high"],
+            true,
+            false,
+            true,
+        ),
+        expected_baseline(
+            "xai",
+            "grok-4.7",
+            256_000,
+            65_536,
+            &["low", "medium", "high", "xhigh"],
+            true,
+            true,
+            true,
+        ),
+        expected_baseline(
             "mistral",
             "codestral-latest",
             256_000,
             32_768,
+            &[],
             false,
             false,
             true,
         ),
-        (
+        expected_baseline(
             "mistral",
             "magistral-medium-latest",
             128_000,
             40_960,
+            &["low", "medium", "high"],
             true,
             false,
             true,
         ),
-        (
+        expected_baseline(
             "mistral",
             "pixtral-large-latest",
             131_072,
             16_384,
+            &[],
             false,
             true,
             true,
@@ -1435,21 +1545,100 @@ mod tests {
         clear_api_metadata_cache();
         let db = in_memory_db();
 
-        for &(conn, model, window, max_out, thinking, attachments, tools) in
-            EXPECTED_PRESET_BASELINES
-        {
-            let resolved = resolve_model_capabilities(&db, conn, model);
+        for row in EXPECTED_PRESET_BASELINES {
+            let resolved = resolve_model_capabilities(&db, row.conn, row.model);
             assert_eq!(resolved.provenance, CapabilityProvenance::BuiltInCatalog);
-            assert_eq!(resolved.context_window, Some(window), "{conn}/{model}");
-            assert_eq!(resolved.max_output_tokens, Some(max_out), "{conn}/{model}");
-            assert_eq!(resolved.supports_thinking, thinking, "{conn}/{model}");
-            assert_eq!(resolved.supports_attachments, attachments, "{conn}/{model}");
-            assert_eq!(resolved.supports_tools, tools, "{conn}/{model}");
             assert_eq!(
-                resolved.supported_efforts.is_empty(),
-                !thinking,
-                "{conn}/{model} efforts"
+                resolved.context_window,
+                Some(row.window),
+                "{}/{}",
+                row.conn,
+                row.model
             );
+            assert_eq!(
+                resolved.max_output_tokens,
+                Some(row.max_out),
+                "{}/{}",
+                row.conn,
+                row.model
+            );
+            let expected_efforts: Vec<String> =
+                row.efforts.iter().map(|s| (*s).to_string()).collect();
+            assert_eq!(
+                resolved.supported_efforts, expected_efforts,
+                "{}/{} efforts",
+                row.conn, row.model
+            );
+            assert_eq!(
+                resolved.supports_thinking, row.thinking,
+                "{}/{}",
+                row.conn, row.model
+            );
+            assert_eq!(
+                resolved.supports_attachments, row.attachments,
+                "{}/{}",
+                row.conn, row.model
+            );
+            assert_eq!(
+                resolved.supports_tools, row.tools,
+                "{}/{}",
+                row.conn, row.model
+            );
+        }
+    }
+
+    #[test]
+    fn pr01_reviewed_catalog_capabilities_and_direct_only_gemini_baselines() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // Anthropic Haiku 4.5: extended thinking true, no output_config.effort levels.
+        let haiku = resolve_model_capabilities(&db, "anthropic", "claude-haiku-4-5-20251001");
+        assert_eq!(haiku.provenance, CapabilityProvenance::BuiltInCatalog);
+        assert_eq!(haiku.context_window, Some(200_000));
+        assert_eq!(haiku.max_output_tokens, Some(64_000));
+        assert!(haiku.supports_thinking);
+        assert!(haiku.supported_efforts.is_empty());
+        assert!(haiku.supports_attachments);
+        assert!(haiku.supports_tools);
+
+        // Direct-only Gemini baselines resolve via exact native spec without appearing
+        // in the selectable shortlist.
+        let listed = list_all_model_capabilities(&db);
+        for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"] {
+            assert!(
+                !listed
+                    .iter()
+                    .any(|c| c.connection_id == "gemini" && c.model_id == model),
+                "direct-only {model} must not appear in list_all_model_capabilities()"
+            );
+            let caps = resolve_model_capabilities(&db, "gemini", model);
+            assert_eq!(caps.provenance, CapabilityProvenance::BuiltInCatalog);
+            assert_eq!(caps.context_window, Some(1_048_576));
+            assert_eq!(caps.max_output_tokens, Some(65_536));
+            assert_eq!(caps.supported_efforts, vec!["low", "medium", "high"]);
+            assert!(caps.supports_thinking);
+            assert!(caps.supports_attachments);
+            assert!(caps.supports_tools);
+        }
+
+        // Retired saved IDs stay resolvable without silent substitution.
+        for (conn, model) in [
+            ("openai", "o3"),
+            ("openai", "o4-mini"),
+            ("anthropic", "claude-opus-4-20250514"),
+            ("qwen", "qwq-plus"),
+            ("qwen", "qwen-vl-max"),
+            ("mistral", "magistral-medium-latest"),
+            ("mistral", "pixtral-large-latest"),
+        ] {
+            let caps = resolve_model_capabilities(&db, conn, model);
+            assert_eq!(caps.provenance, CapabilityProvenance::BuiltInCatalog);
+            assert_eq!(caps.connection_id, conn);
+            assert_eq!(caps.model_id, model);
         }
     }
 

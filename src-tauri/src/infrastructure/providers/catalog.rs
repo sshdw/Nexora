@@ -50,7 +50,9 @@ pub(crate) mod anthropic {
             model: "claude-haiku-4-5-20251001",
             context_window: 200_000,
             max_output_tokens: 64_000,
-            supported_efforts: &["low", "medium", "high"],
+            // Anthropic Messages `output_config.effort` is not supported on Haiku 4.5,
+            // while extended thinking remains supported.
+            supported_efforts: &[],
             supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
@@ -134,8 +136,9 @@ pub(crate) mod gemini {
             model: "gemini-2.5-flash-lite",
             context_window: 1_048_576,
             max_output_tokens: 65_536,
+            // Optional thinking is supported, with no named baseline effort levels.
             supported_efforts: &[],
-            supports_thinking: false,
+            supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
         },
@@ -150,6 +153,27 @@ pub(crate) mod gemini {
         },
         BaselineModelSpec {
             model: "gemini-pro-latest",
+            context_window: 1_048_576,
+            max_output_tokens: 65_536,
+            supported_efforts: &["low", "medium", "high"],
+            supports_thinking: true,
+            supports_attachments: true,
+            supports_tools: true,
+        },
+        // Direct-only explicit baselines (not promoted to `SUPPORTED_MODELS` or
+        // `MODEL_RATES`; gives explicitly configured native Gemini IDs an exact
+        // catalog row rather than relying on heuristic family rules).
+        BaselineModelSpec {
+            model: "gemini-3.5-flash-lite",
+            context_window: 1_048_576,
+            max_output_tokens: 65_536,
+            supported_efforts: &["low", "medium", "high"],
+            supports_thinking: true,
+            supports_attachments: true,
+            supports_tools: true,
+        },
+        BaselineModelSpec {
+            model: "gemini-3.8-flash",
             context_window: 1_048_576,
             max_output_tokens: 65_536,
             supported_efforts: &["low", "medium", "high"],
@@ -358,7 +382,8 @@ pub(crate) mod openai {
             model: "nvidia/nemotron-3-ultra-550b-a55b",
             context_window: 131_072,
             max_output_tokens: 16_384,
-            supported_efforts: &["low", "medium", "high"],
+            // Hosted NIM exposes `medium`/`high` (no `low`; `none` is not an encodable effort enum here).
+            supported_efforts: &["medium", "high"],
             supports_thinking: true,
             supports_attachments: false,
             supports_tools: true,
@@ -376,7 +401,8 @@ pub(crate) mod openai {
             model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
             context_window: 131_072,
             max_output_tokens: 16_384,
-            supported_efforts: &["low", "medium", "high"],
+            // Hosted NIM uses `reasoning_budget`, not named `low`/`medium`/`high` efforts.
+            supported_efforts: &[],
             supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
@@ -411,8 +437,9 @@ pub(crate) mod openai {
             model: "deepseek-flash",
             context_window: 128_000,
             max_output_tokens: 8_192,
+            // Vendor supports thinking; explicit effort object and shared-budget/continuation parity defer to PR 03.
             supported_efforts: &[],
-            supports_thinking: false,
+            supports_thinking: true,
             supports_attachments: false,
             supports_tools: true,
         },
@@ -420,7 +447,8 @@ pub(crate) mod openai {
             model: "deepseek-v4-pro",
             context_window: 128_000,
             max_output_tokens: 64_000,
-            supported_efforts: &["low", "medium", "high"],
+            // Expose `low`/`high` only (`medium` is vendor-normalized to `high`; `max` effort defers to PR 03).
+            supported_efforts: &["low", "high"],
             supports_thinking: true,
             supports_attachments: false,
             supports_tools: true,
@@ -663,7 +691,8 @@ pub(crate) mod openai {
             model: "grok-4.7",
             context_window: 256_000,
             max_output_tokens: 65_536,
-            supported_efforts: &["low", "medium", "high"],
+            // xAI model card confirms `xhigh`, forwarded unmodified via Chat Completions `reasoning_effort`.
+            supported_efforts: &["low", "medium", "high", "xhigh"],
             supports_thinking: true,
             supports_attachments: true,
             supports_tools: true,
@@ -984,5 +1013,165 @@ pub(crate) mod local {
     #[must_use]
     pub(crate) fn is_local_provider(name: &str) -> bool {
         find_local_provider(name).is_some_and(|descriptor| descriptor.is_local)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use nexora_core::provider::ReasoningEffort;
+
+    use super::*;
+
+    #[test]
+    fn reviewed_pr01_effort_and_thinking_corrections_are_pinned() {
+        let haiku = openai::find_builtin_model_spec("anthropic", "claude-haiku-4-5-20251001")
+            .expect("anthropic haiku spec");
+        assert!(haiku.supports_thinking);
+        assert!(haiku.supported_efforts.is_empty());
+        assert_eq!(haiku.context_window, 200_000);
+        assert_eq!(haiku.max_output_tokens, 64_000);
+
+        let gemini_lite = openai::find_builtin_model_spec("gemini", "gemini-2.5-flash-lite")
+            .expect("gemini 2.5 flash-lite spec");
+        assert!(gemini_lite.supports_thinking);
+        assert!(gemini_lite.supported_efforts.is_empty());
+        assert_eq!(gemini_lite.context_window, 1_048_576);
+        assert_eq!(gemini_lite.max_output_tokens, 65_536);
+
+        let nim_ultra =
+            openai::find_builtin_model_spec("nvidia", "nvidia/nemotron-3-ultra-550b-a55b")
+                .expect("nvidia ultra spec");
+        assert!(nim_ultra.supports_thinking);
+        assert_eq!(nim_ultra.supported_efforts, &["medium", "high"]);
+        assert_eq!(nim_ultra.context_window, 131_072);
+        assert_eq!(nim_ultra.max_output_tokens, 16_384);
+        assert!(!nim_ultra.supports_attachments);
+
+        let nim_nano = openai::find_builtin_model_spec(
+            "nvidia",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        )
+        .expect("nvidia nano omni spec");
+        assert!(nim_nano.supports_thinking);
+        assert!(nim_nano.supported_efforts.is_empty());
+        assert_eq!(nim_nano.context_window, 131_072);
+        assert_eq!(nim_nano.max_output_tokens, 16_384);
+        assert!(nim_nano.supports_attachments);
+
+        let ds_flash = openai::find_builtin_model_spec("deepseek", "deepseek-flash")
+            .expect("deepseek flash spec");
+        assert!(ds_flash.supports_thinking);
+        assert!(ds_flash.supported_efforts.is_empty());
+        assert_eq!(ds_flash.context_window, 128_000);
+        assert_eq!(ds_flash.max_output_tokens, 8_192);
+        assert!(!ds_flash.supports_attachments);
+
+        let ds_pro = openai::find_builtin_model_spec("deepseek", "deepseek-v4-pro")
+            .expect("deepseek v4 pro spec");
+        assert!(ds_pro.supports_thinking);
+        assert_eq!(ds_pro.supported_efforts, &["low", "high"]);
+        assert_eq!(ds_pro.context_window, 128_000);
+        assert_eq!(ds_pro.max_output_tokens, 64_000);
+        assert!(!ds_pro.supports_attachments);
+
+        let grok47 = openai::find_builtin_model_spec("xai", "grok-4.7").expect("grok-4.7 spec");
+        assert!(grok47.supports_thinking);
+        assert_eq!(
+            grok47.supported_efforts,
+            &["low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(grok47.context_window, 256_000);
+        assert_eq!(grok47.max_output_tokens, 65_536);
+        assert!(grok47.supports_attachments);
+    }
+
+    #[test]
+    fn direct_only_gemini_baselines_resolve_without_shortlist_or_rate_promotion() {
+        for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"] {
+            let spec = openai::find_builtin_model_spec("gemini", model)
+                .unwrap_or_else(|| panic!("expected direct-only Gemini spec for {model}"));
+            assert_eq!(spec.context_window, 1_048_576);
+            assert_eq!(spec.max_output_tokens, 65_536);
+            assert_eq!(spec.supported_efforts, &["low", "medium", "high"]);
+            assert!(spec.supports_thinking);
+            assert!(spec.supports_attachments);
+            assert!(spec.supports_tools);
+            assert!(
+                !gemini::SUPPORTED_MODELS.contains(&model),
+                "{model} must not be promoted into Gemini SUPPORTED_MODELS"
+            );
+            assert!(
+                !gemini::GEMINI_LITE_MODELS.contains(&model),
+                "{model} must not be added to GEMINI_LITE_MODELS"
+            );
+            assert!(
+                !gemini::MODEL_RATES.iter().any(|(id, _, _)| *id == model),
+                "{model} must not invent a model-only rate"
+            );
+        }
+    }
+
+    #[test]
+    fn all_baseline_specs_have_unique_keys_and_encodable_efforts() {
+        let mut all_groups: Vec<(&str, &[BaselineModelSpec])> = vec![
+            (openai::PROVIDER_NAME, openai::OPENAI_SPECS),
+            ("anthropic", anthropic::ANTHROPIC_SPECS),
+            (gemini::PROVIDER_NAME, gemini::GEMINI_SPECS),
+        ];
+        for preset in openai::OPENAI_COMPAT_PRESETS {
+            all_groups.push((preset.name, preset.baseline_specs));
+        }
+
+        let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for (provider, specs) in all_groups {
+            for spec in specs {
+                assert!(
+                    seen.insert((provider, spec.model)),
+                    "duplicate BaselineModelSpec for ({provider}, {})",
+                    spec.model
+                );
+                assert!(
+                    spec.context_window > 0,
+                    "{provider}/{} context_window",
+                    spec.model
+                );
+                assert!(
+                    spec.max_output_tokens > 0,
+                    "{provider}/{} max_output_tokens",
+                    spec.model
+                );
+                for effort in spec.supported_efforts {
+                    assert!(
+                        ReasoningEffort::parse(effort).is_some(),
+                        "unencodable effort '{effort}' on {provider}/{}",
+                        spec.model
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn xkiro_stays_deprecated_and_local_providers_carry_no_static_models() {
+        let xkiro = openai::find_preset("xkiro").expect("xkiro preset retained for compatibility");
+        assert!(xkiro.deprecated);
+
+        let local_names: Vec<&str> = local::LOCAL_PROVIDERS.iter().map(|d| d.name).collect();
+        assert_eq!(
+            local_names,
+            vec!["ollama", "lmstudio", "llama_cpp", "local_openai_compatible"]
+        );
+        for desc in local::LOCAL_PROVIDERS {
+            assert!(desc.is_local);
+            if desc.name == "local_openai_compatible" {
+                assert_eq!(desc.default_base_url, None);
+                assert_eq!(desc.default_port, None);
+            } else {
+                assert!(desc.default_base_url.is_some());
+                assert!(desc.default_port.is_some());
+            }
+        }
     }
 }
