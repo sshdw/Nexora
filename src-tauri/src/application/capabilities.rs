@@ -204,7 +204,16 @@ impl ConnectionModelCapabilities {
                     (Some(req), Some(cap)) => u64::from(req.min(cap)),
                     (Some(req), None) => u64::from(req),
                     (None, Some(cap)) => u64::from(cap),
-                    (None, None) => compaction::COMPACTION_RESERVED_TOKENS,
+                    // When output ceiling is unknown on a small combined window (<= 20k,
+                    // e.g. 8192), cap the default reserve to 25% of the window rather than
+                    // saturating `safe_input_capacity` to 0 and disabling compaction.
+                    (None, None) => {
+                        if window_u64 > compaction::COMPACTION_RESERVED_TOKENS {
+                            compaction::COMPACTION_RESERVED_TOKENS
+                        } else {
+                            window_u64 / 4
+                        }
+                    }
                 };
                 let safe_input = window_u64.saturating_sub(reserved);
                 EffectiveInputBudget {
@@ -219,6 +228,26 @@ impl ConnectionModelCapabilities {
             }
         }
     }
+}
+
+/// Return the effective requested output token cap serialized on the wire for
+/// `provider` when `explicit_max_tokens` is absent.
+///
+/// Anthropic's Messages API always sends `DEFAULT_MAX_TOKENS` (1024) when no
+/// explicit `max_tokens` is configured, so budgeting reserves 1024 rather than
+/// the full catalog output ceiling.
+#[must_use]
+pub(crate) fn effective_requested_output_tokens(
+    provider: &str,
+    explicit_max_tokens: Option<u32>,
+) -> Option<u32> {
+    if let Some(explicit) = explicit_max_tokens.filter(|&v| v > 0) {
+        return Some(explicit);
+    }
+    if provider == crate::infrastructure::providers::anthropic::PROVIDER_NAME {
+        return Some(crate::infrastructure::providers::anthropic::DEFAULT_MAX_TOKENS);
+    }
+    None
 }
 
 /// Partial or full user manual override persisted in `app_settings`.
@@ -370,6 +399,20 @@ pub(crate) fn resolve_requested_effort(
         .then(|| candidate.to_string())
 }
 
+/// Resolve whether outbound wire requests for `(connection_id, model_id)` may
+/// serialize `tools`, honoring manual overrides > API metadata > built-in catalog > false.
+#[must_use]
+pub(crate) fn resolve_wire_tools_supported(
+    connection_id: &str,
+    model_id: &str,
+    manual_tools_overrides: Option<&BTreeMap<String, bool>>,
+) -> bool {
+    if let Some(&manual) = manual_tools_overrides.and_then(|map| map.get(model_id)) {
+        return manual;
+    }
+    resolve_model_capabilities_opt_db(None, connection_id, model_id).supports_tools
+}
+
 /// Resolve the outbound wire [`ReasoningEffort`] inside a provider adapter
 /// (streaming or non-streaming).
 ///
@@ -475,12 +518,11 @@ pub(crate) fn manual_effort_overrides_for_connection(
             if model.is_empty() {
                 return None;
             }
-            let efforts = if let Some(raw_efforts) = ov.supported_efforts {
-                filter_encodable_efforts(connection_id, &raw_efforts)
-            } else if ov.supports_thinking == Some(false) {
+            let efforts = if ov.supports_thinking == Some(false) {
                 Vec::new()
             } else {
-                return None;
+                let raw_efforts = ov.supported_efforts?;
+                filter_encodable_efforts(connection_id, &raw_efforts)
             };
             Some((model.to_string(), efforts))
         })
@@ -823,6 +865,7 @@ fn reconcile_cross_layer_limits(resolved: &mut ConnectionModelCapabilities) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn resolve_capabilities_with_overrides(
     connection_id: &str,
     model_id: &str,
@@ -861,13 +904,17 @@ fn resolve_capabilities_with_overrides(
             resolved.max_output_tokens = Some(mot);
             resolved.field_provenance.max_output_tokens = CapabilityProvenance::ApiMetadata;
         }
-        if let Some(efforts) = &meta.supported_efforts {
+        if meta.supports_thinking == Some(false) {
+            resolved.reported_effort_evidence = meta
+                .supported_efforts
+                .as_deref()
+                .map(sanitize_effort_evidence)
+                .unwrap_or_default();
+            resolved.supported_efforts.clear();
+            resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
+        } else if let Some(efforts) = &meta.supported_efforts {
             resolved.reported_effort_evidence = sanitize_effort_evidence(efforts);
             resolved.supported_efforts = filter_encodable_efforts(connection_id, efforts);
-            resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
-        } else if meta.supports_thinking == Some(false) {
-            resolved.reported_effort_evidence.clear();
-            resolved.supported_efforts.clear();
             resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
         }
         if let Some(thinking) = meta.supports_thinking {
@@ -890,7 +937,8 @@ fn resolve_capabilities_with_overrides(
         if !ov.is_empty() {
             let mut applied_any = false;
             if let Some(cw) = ov.context_window.filter(|&v| v > 0) {
-                resolved.context_window = Some(cw);
+                let clamped = resolved.context_window.map_or(cw, |known| cw.min(known));
+                resolved.context_window = Some(clamped);
                 if resolved.context_window_semantics.is_none() {
                     resolved.context_window_semantics =
                         Some(baseline_window_semantics(connection_id));
@@ -899,19 +947,27 @@ fn resolve_capabilities_with_overrides(
                 applied_any = true;
             }
             if let Some(mot) = ov.max_output_tokens.filter(|&v| v > 0) {
-                resolved.max_output_tokens = Some(mot);
+                let clamped = resolved
+                    .max_output_tokens
+                    .map_or(mot, |known| mot.min(known));
+                resolved.max_output_tokens = Some(clamped);
                 resolved.field_provenance.max_output_tokens = CapabilityProvenance::ManualOverride;
                 applied_any = true;
             }
-            if let Some(efforts) = &ov.supported_efforts {
+            if ov.supports_thinking == Some(false) {
+                resolved.reported_effort_evidence = ov
+                    .supported_efforts
+                    .as_deref()
+                    .map(sanitize_effort_evidence)
+                    .unwrap_or_default();
+                resolved.supported_efforts.clear();
+                resolved.field_provenance.supported_efforts = CapabilityProvenance::ManualOverride;
+                applied_any = true;
+            } else if let Some(efforts) = &ov.supported_efforts {
                 resolved.reported_effort_evidence = sanitize_effort_evidence(efforts);
                 resolved.supported_efforts = filter_encodable_efforts(connection_id, efforts);
                 resolved.field_provenance.supported_efforts = CapabilityProvenance::ManualOverride;
                 applied_any = true;
-            } else if ov.supports_thinking == Some(false) {
-                resolved.reported_effort_evidence.clear();
-                resolved.supported_efforts.clear();
-                resolved.field_provenance.supported_efforts = CapabilityProvenance::ManualOverride;
             }
             if let Some(thinking) = ov.supports_thinking {
                 resolved.supports_thinking = thinking;
@@ -1428,7 +1484,7 @@ mod tests {
                 context_window: Some(128_000),
                 max_output_tokens: Some(16_384),
                 supported_efforts: Some(vec!["medium".to_string()]),
-                supports_thinking: Some(false),
+                supports_thinking: Some(true),
                 supports_attachments: None,
                 supports_tools: None,
             }),
@@ -1439,7 +1495,7 @@ mod tests {
         assert_eq!(manual.context_window, Some(128_000));
         assert_eq!(manual.max_output_tokens, Some(16_384));
         assert_eq!(manual.supported_efforts, vec!["medium"]);
-        assert!(!manual.supports_thinking);
+        assert!(manual.supports_thinking);
 
         // Clearing Manual Override restores ApiMetadata provenance cleanly.
         let cleared =
@@ -2670,6 +2726,265 @@ mod tests {
         assert_eq!(unknown.available_prompt_tokens, None);
         assert_eq!(unknown.reserved_output_tokens, 0);
         assert_eq!(unknown.semantics, None);
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r3_contradictory_denials_in_api_and_manual_layers_clear_sendable_efforts() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // API layer: supports_thinking=false with explicit supported_efforts=["high"] must yield empty.
+        cache_api_metadata(
+            "openai",
+            &[ApiModelMetadata {
+                model_id: "gpt-5".to_string(),
+                context_window: None,
+                context_window_semantics: None,
+                max_output_tokens: None,
+                supported_efforts: Some(vec!["high".to_string()]),
+                supports_thinking: Some(false),
+                supports_attachments: None,
+                supports_tools: None,
+            }],
+        );
+        let api_caps = resolve_model_capabilities(&db, "openai", "gpt-5");
+        assert!(!api_caps.supports_thinking);
+        assert!(api_caps.supported_efforts.is_empty());
+        assert_eq!(
+            resolve_wire_effort_for_connection("openai", "gpt-5", Some("high"), None),
+            None
+        );
+
+        // Manual override layer: supports_thinking=false + supported_efforts=["high"] must yield empty.
+        let manual = set_manual_override(
+            &db,
+            "openai",
+            "gpt-5",
+            Some(ModelCapabilityOverride {
+                supported_efforts: Some(vec!["high".to_string()]),
+                supports_thinking: Some(false),
+                ..ModelCapabilityOverride::default()
+            }),
+        )
+        .expect("set contradictory manual override");
+        assert!(!manual.supports_thinking);
+        assert!(manual.supported_efforts.is_empty());
+        let manual_map = manual_effort_overrides_for_connection(&db, "openai");
+        assert_eq!(manual_map.get("gpt-5"), Some(&Vec::new()));
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r3_manual_window_and_output_overrides_clamp_to_known_hosted_limits() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // Hosted model with known 131_072 context window and 16_384 max output.
+        cache_api_metadata(
+            "nvidia",
+            &[ApiModelMetadata {
+                model_id: "hosted-model-131k".to_string(),
+                context_window: Some(131_072),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                max_output_tokens: Some(16_384),
+                supported_efforts: None,
+                supports_thinking: None,
+                supports_attachments: None,
+                supports_tools: Some(true),
+            }],
+        );
+
+        // Manual 1M window & 500k output must clamp to known hosted limits (131_072 and 16_384).
+        let clamped = set_manual_override(
+            &db,
+            "nvidia",
+            "hosted-model-131k",
+            Some(ModelCapabilityOverride {
+                context_window: Some(1_000_000),
+                max_output_tokens: Some(500_000),
+                ..ModelCapabilityOverride::default()
+            }),
+        )
+        .expect("set clamped override");
+        assert_eq!(clamped.context_window, Some(131_072));
+        assert_eq!(clamped.max_output_tokens, Some(16_384));
+
+        // Narrowing below known hosted limit is preserved.
+        let narrowed = set_manual_override(
+            &db,
+            "nvidia",
+            "hosted-model-131k",
+            Some(ModelCapabilityOverride {
+                context_window: Some(65_536),
+                max_output_tokens: Some(8_192),
+                ..ModelCapabilityOverride::default()
+            }),
+        )
+        .expect("set narrowed override");
+        assert_eq!(narrowed.context_window, Some(65_536));
+        assert_eq!(narrowed.max_output_tokens, Some(8_192));
+
+        // Unknown model (no known hosted ceiling) accepts manual window and output verbatim.
+        let custom = set_manual_override(
+            &db,
+            "openai_compat",
+            "custom-local-1m",
+            Some(ModelCapabilityOverride {
+                context_window: Some(1_000_000),
+                max_output_tokens: Some(32_768),
+                ..ModelCapabilityOverride::default()
+            }),
+        )
+        .expect("set custom override");
+        assert_eq!(custom.context_window, Some(1_000_000));
+        assert_eq!(custom.max_output_tokens, Some(32_768));
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r3_small_combined_window_unknown_output_and_anthropic_default_output_budget() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // Known 8192 combined window with unknown output must NOT reserve 20000 -> Some(0).
+        cache_api_metadata(
+            "ollama",
+            &[ApiModelMetadata {
+                model_id: "small-8k:latest".to_string(),
+                context_window: Some(8_192),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                max_output_tokens: None,
+                supported_efforts: None,
+                supports_thinking: None,
+                supports_attachments: None,
+                supports_tools: None,
+            }],
+        );
+        let small = resolve_model_capabilities(&db, "ollama", "small-8k:latest");
+        let small_budget = small.effective_input_budget(None, 0);
+        assert_eq!(small_budget.reserved_output_tokens, 2_048);
+        assert_eq!(small_budget.safe_input_capacity, Some(6_144));
+        assert_eq!(small_budget.available_prompt_tokens, Some(6_144));
+
+        // Anthropic default wire max_tokens (1024) reserves 1024 instead of catalog ceiling.
+        let req_out = effective_requested_output_tokens("anthropic", None);
+        assert_eq!(req_out, Some(1_024));
+        let anthropic_model = crate::infrastructure::providers::anthropic::SUPPORTED_MODELS[0];
+        let claude = resolve_model_capabilities(&db, "anthropic", anthropic_model);
+        let claude_budget = claude.effective_input_budget(req_out, 0);
+        assert_eq!(claude_budget.reserved_output_tokens, 1_024);
+        assert_eq!(
+            claude_budget.safe_input_capacity,
+            claude.context_window.map(|w| u64::from(w) - 1_024)
+        );
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r3_shared_p1_fixture_sparse_ultra_and_rich_kimi_end_to_end() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // Shared P1 fixture: exact sparse NVIDIA Ultra row + rich NVIDIA Kimi row.
+        let raw = br#"{
+            "data": [
+                {
+                    "id": "nvidia/llama-3.1-nemotron-ultra-253b-v1"
+                },
+                {
+                    "id": "moonshotai/kimi-k3.1-pro",
+                    "context_window": 1048576,
+                    "supports_tools": true,
+                    "supports_thinking": true
+                }
+            ]
+        }"#;
+        let parsed = crate::infrastructure::providers::metadata::parse_openai_models_metadata(raw)
+            .expect("parse P1 fixture");
+        cache_api_metadata("nvidia", &parsed);
+
+        // 1. Resolution: sparse Ultra stays Unknown (no guessed effort/tools/window);
+        //    rich Kimi gets ApiMetadata for window, tools, thinking and Unknown for omitted fields.
+        let ultra =
+            resolve_model_capabilities(&db, "nvidia", "nvidia/llama-3.1-nemotron-ultra-253b-v1");
+        assert_eq!(ultra.context_window, None);
+        assert_eq!(
+            ultra.field_provenance.context_window,
+            CapabilityProvenance::Unknown
+        );
+        assert!(!ultra.supports_tools);
+        assert!(ultra.supported_efforts.is_empty());
+
+        let kimi = resolve_model_capabilities(&db, "nvidia", "moonshotai/kimi-k3.1-pro");
+        assert_eq!(kimi.context_window, Some(1_048_576));
+        assert_eq!(
+            kimi.field_provenance.context_window,
+            CapabilityProvenance::ApiMetadata
+        );
+        assert!(kimi.supports_tools);
+        assert!(kimi.supports_thinking);
+        assert!(kimi.supported_efforts.is_empty());
+
+        // 2. Wire tools resolution: sparse Ultra omits tools; rich Kimi serializes tools.
+        assert!(!resolve_wire_tools_supported(
+            "nvidia",
+            "nvidia/llama-3.1-nemotron-ultra-253b-v1",
+            None
+        ));
+        assert!(resolve_wire_tools_supported(
+            "nvidia",
+            "moonshotai/kimi-k3.1-pro",
+            None
+        ));
+
+        // 3. Budgeting & Context Ring stats:
+        let conv_id =
+            crate::infrastructure::repository::conversations::ConversationRepository::new(&db)
+                .create("P1 fixture", "active")
+                .expect("create conversation");
+        let ultra_stats =
+            crate::application::context_stats::conversation_context_stats_for_selection(
+                &db,
+                conv_id,
+                Some("nvidia"),
+                Some("nvidia/llama-3.1-nemotron-ultra-253b-v1"),
+            )
+            .expect("ultra stats");
+        assert_eq!(ultra_stats.context_window, None);
+        assert_eq!(ultra_stats.context_limit, 0);
+        assert_eq!(ultra_stats.safe_input_capacity, None);
+
+        let kimi_stats =
+            crate::application::context_stats::conversation_context_stats_for_selection(
+                &db,
+                conv_id,
+                Some("nvidia"),
+                Some("moonshotai/kimi-k3.1-pro"),
+            )
+            .expect("kimi stats");
+        assert_eq!(kimi_stats.context_window, Some(1_048_576));
+        assert_eq!(kimi_stats.safe_input_capacity, Some(1_028_576));
+        assert_eq!(
+            kimi.effective_input_budget(None, 0).safe_input_capacity,
+            kimi_stats.safe_input_capacity
+        );
 
         clear_api_metadata_cache();
     }

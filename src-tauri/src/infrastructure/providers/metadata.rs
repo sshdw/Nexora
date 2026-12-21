@@ -459,7 +459,7 @@ fn resolve_window_limits(
                         // Output cap contradicts combined ceiling; drop it and preserve `inp`.
                         (Some(inp), Some(ContextWindowSemantics::SeparateInput), None)
                     }
-                    Some(out) if inp.saturating_add(out) > comb => {
+                    Some(out) if u64::from(inp) + u64::from(out) > u64::from(comb) => {
                         // Combined ceiling is tighter than `inp + out`; preserve the tighter
                         // effective input limit so `effective_input + output <= comb`.
                         (
@@ -618,13 +618,11 @@ fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
         })
         .map(|raw| sanitize_effort_evidence(&raw));
 
-    let supported_efforts = explicit_efforts.or_else(|| {
-        if supports_thinking == Some(false) {
-            Some(Vec::new())
-        } else {
-            None
-        }
-    });
+    let supported_efforts = if supports_thinking == Some(false) {
+        Some(Vec::new())
+    } else {
+        explicit_efforts
+    };
 
     ApiModelMetadata {
         model_id: entry.id,
@@ -830,24 +828,25 @@ pub(crate) fn parse_anthropic_models_metadata(
                         }
                     })
                 });
-            let supported_efforts = entry
-                .supported_efforts
-                .or_else(|| caps.and_then(|c| c.supported_efforts.clone()))
-                .map(|raw| sanitize_effort_evidence(&raw))
-                .or_else(|| {
-                    caps.and_then(|c| {
-                        c.effort
-                            .as_ref()
-                            .and_then(AnthropicEffortCapabilities::to_efforts)
+            let effort_denied = caps
+                .and_then(|c| c.effort.as_ref())
+                .and_then(|e| e.supported)
+                == Some(false);
+            let supported_efforts = if supports_thinking == Some(false) || effort_denied {
+                Some(Vec::new())
+            } else {
+                entry
+                    .supported_efforts
+                    .or_else(|| caps.and_then(|c| c.supported_efforts.clone()))
+                    .map(|raw| sanitize_effort_evidence(&raw))
+                    .or_else(|| {
+                        caps.and_then(|c| {
+                            c.effort
+                                .as_ref()
+                                .and_then(AnthropicEffortCapabilities::to_efforts)
+                        })
                     })
-                })
-                .or_else(|| {
-                    if supports_thinking == Some(false) {
-                        Some(Vec::new())
-                    } else {
-                        None
-                    }
-                });
+            };
             let separate_input = min_positive(&[entry.max_input_tokens]);
             let combined_context = min_positive(&[entry.context_window]);
             let raw_max_output = min_positive(&[entry.max_tokens, entry.max_output_tokens]);
@@ -919,6 +918,10 @@ pub(crate) fn parse_gemini_models_metadata(
             let context_window_semantics =
                 context_window.map(|_| ContextWindowSemantics::SeparateInput);
             let max_output_tokens = min_positive(&[entry.output_token_limit]);
+            // `supportedGenerationMethods: ["generateContent"]` confirms text generation
+            // only — it does NOT confirm tool calling or multimodal attachments.
+            // Only an explicit absence of `generateContent` denies those capabilities.
+            let non_generative_denial = supports_generate.filter(|&v| !v);
             Some(ApiModelMetadata {
                 model_id,
                 context_window,
@@ -926,8 +929,8 @@ pub(crate) fn parse_gemini_models_metadata(
                 max_output_tokens,
                 supported_efforts,
                 supports_thinking: entry.thinking,
-                supports_attachments: supports_generate,
-                supports_tools: supports_generate,
+                supports_attachments: non_generative_denial,
+                supports_tools: non_generative_denial,
             })
         })
         .collect())
@@ -1355,5 +1358,88 @@ mod tests {
                 .as_slice()
             )
         );
+    }
+
+    #[test]
+    fn pr03_r3_contradictory_thinking_and_effort_denials_outrank_explicit_lists() {
+        let openai_raw = br#"{
+            "data": [
+                {
+                    "id": "gpt-contradictory",
+                    "supports_thinking": false,
+                    "supported_efforts": ["low", "high", "max"]
+                }
+            ]
+        }"#;
+        let openai_items = parse_openai_models_metadata(openai_raw).expect("parse openai");
+        assert_eq!(openai_items.len(), 1);
+        assert_eq!(openai_items[0].supports_thinking, Some(false));
+        assert_eq!(openai_items[0].supported_efforts, Some(Vec::new()));
+
+        let anthropic_raw = br#"{
+            "data": [
+                {
+                    "id": "claude-effort-denied",
+                    "supported_efforts": ["low", "high", "max"],
+                    "capabilities": {
+                        "thinking": { "supported": true },
+                        "effort": { "supported": false, "high": true }
+                    }
+                },
+                {
+                    "id": "claude-thinking-denied",
+                    "supported_efforts": ["high"],
+                    "capabilities": {
+                        "thinking": { "supported": false },
+                        "effort": { "supported": true, "high": true }
+                    }
+                }
+            ]
+        }"#;
+        let anthropic_items =
+            parse_anthropic_models_metadata(anthropic_raw).expect("parse anthropic");
+        assert_eq!(anthropic_items.len(), 2);
+        assert_eq!(anthropic_items[0].supported_efforts, Some(Vec::new()));
+        assert_eq!(anthropic_items[1].supports_thinking, Some(false));
+        assert_eq!(anthropic_items[1].supported_efforts, Some(Vec::new()));
+    }
+
+    #[test]
+    fn pr03_r3_gemini_generate_content_alone_does_not_fabricate_tools_or_attachments() {
+        let raw = br#"{
+            "models": [
+                {
+                    "name": "models/gemini-sparse",
+                    "inputTokenLimit": 1048576,
+                    "outputTokenLimit": 65536,
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/text-embedding-004",
+                    "inputTokenLimit": 2048,
+                    "supportedGenerationMethods": ["embedContent"]
+                }
+            ]
+        }"#;
+        let items = parse_gemini_models_metadata(raw).expect("parse gemini");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].supports_tools, None);
+        assert_eq!(items[0].supports_attachments, None);
+        assert_eq!(items[1].supports_tools, Some(false));
+        assert_eq!(items[1].supports_attachments, Some(false));
+    }
+
+    #[test]
+    fn pr03_r3_resolve_window_limits_u32_max_overflow_and_zero_boundaries() {
+        // Exact u32::MAX overflow boundary: inp=4294967294, comb=4294967295, out=2
+        // inp + out = 4294967296 > comb -> must clamp inp to comb - out = 4294967293.
+        let (cw, sem, out) = resolve_window_limits(Some(u32::MAX - 1), Some(u32::MAX), Some(2));
+        assert_eq!(cw, Some(u32::MAX - 2));
+        assert_eq!(sem, Some(ContextWindowSemantics::SeparateInput));
+        assert_eq!(out, Some(2));
+
+        // Known-zero values are filtered out by min_positive rather than creating 0-token windows.
+        assert_eq!(min_positive(&[Some(0), None]), None);
+        assert_eq!(min_positive(&[Some(0), Some(u32::MAX)]), Some(u32::MAX));
     }
 }

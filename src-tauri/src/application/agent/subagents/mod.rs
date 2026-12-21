@@ -1156,6 +1156,24 @@ impl SubagentManager {
             return;
         }
 
+        // Resolve child model window and usable input budget synchronously
+        // BEFORE spawning the worker thread so the worker never contends on the
+        // SQLite lock during shutdown.
+        let child_caps = resolve_model_capabilities_opt_db(
+            self.config.db.as_ref(),
+            &self.config.provider,
+            &model,
+        );
+        let child_context_limit = child_caps.context_window.map_or(0, u64::from);
+        let child_requested_output =
+            crate::application::capabilities::effective_requested_output_tokens(
+                &self.config.provider,
+                None,
+            );
+        let child_usable_input_budget = child_caps
+            .effective_input_budget(child_requested_output, 0)
+            .available_prompt_tokens;
+
         let mgr = Arc::clone(self);
         let id_owned = subagent_id.to_string();
         let handle = std::thread::Builder::new()
@@ -1177,6 +1195,8 @@ impl SubagentManager {
                     worktree,
                     max_turns,
                     timeout_secs,
+                    child_context_limit,
+                    child_usable_input_budget,
                 );
             });
 
@@ -1223,6 +1243,8 @@ impl SubagentManager {
         worktree: Option<WorktreeIsolation>,
         max_turns: usize,
         timeout_secs: u64,
+        child_context_limit: u64,
+        child_usable_input_budget: Option<u64>,
     ) {
         let child_workspace: PathBuf = worktree.as_ref().map_or_else(
             || self.config.workspace_root.clone(),
@@ -1388,6 +1410,8 @@ impl SubagentManager {
             .with_approval_gate(child_gate)
             .with_preset(child_preset)
             .with_history(prior_history)
+            .with_context_limit(child_context_limit)
+            .with_usable_input_budget(child_usable_input_budget)
             .with_run_flags(self.config.run_flags)
             .with_event_sender(child_tx);
 
@@ -1589,7 +1613,7 @@ pub(crate) fn resolve_model_and_effort(
     };
 
     let caps = resolve_model_capabilities_opt_db(db, provider, &model);
-    let effort = match requested_effort.map(str::trim).filter(|e| !e.is_empty()) {
+    let effort = match requested_effort.map(str::trim) {
         Some(raw) if ReasoningEffort::is_provider_default(raw) => None,
         Some(raw) => {
             let parsed = ReasoningEffort::parse(raw).ok_or_else(|| {

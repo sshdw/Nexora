@@ -317,8 +317,8 @@ pub(crate) fn build_initial_messages_budgeted(
         let total = compaction::estimate_tokens(&system_content)
             .saturating_add(assembly::messages_size_tokens(retained))
             .saturating_add(compaction::estimate_tokens(&request_text));
-        if (budget.usable_input_budget.is_none() && resolved == 0) || usable == 0 || total <= usable
-        {
+        let is_unbounded = budget.usable_input_budget.is_none() && (resolved == 0 || usable == 0);
+        if is_unbounded || total <= usable {
             return render_opening(system_content, retained, &request_text);
         }
         if start < windowed.messages.len() {
@@ -819,5 +819,34 @@ mod tests {
         assert!(with[0]
             .content
             .contains("Follow repository test naming rules."));
+    }
+
+    #[test]
+    fn pr03_r3_explicit_zero_usable_input_budget_bounds_history_instead_of_unbounded() {
+        let history = vec![
+            user_message(&"older turn ".repeat(200)),
+            AiMessage {
+                role: AiRole::Assistant,
+                content: "older reply ".repeat(200),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            },
+        ];
+        let budget = AssemblyBudget {
+            provider: "ollama",
+            model: "small-8k",
+            context_limit: Some(8_192),
+            usable_input_budget: Some(0),
+            state: RunState::Running,
+            stage: None,
+            project_instructions: None,
+        };
+        let messages = build_initial_messages_budgeted(&history, None, "current goal", &budget);
+        // Explicit `Some(0)` must NOT short-circuit to unbounded: all carried history
+        // must be dropped, leaving only [System, User].
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, AiRole::System);
+        assert_eq!(messages[1].role, AiRole::User);
     }
 }

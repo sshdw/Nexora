@@ -47,7 +47,7 @@ pub const APPEARANCE_THEME_KEY: &str = "appearance.theme";
 pub const SELECTED_PROVIDER_KEY: &str = "provider.selected";
 /// Settings key holding the selected model identifier.
 pub const SELECTED_MODEL_KEY: &str = "provider.model";
-/// Settings key holding the selected reasoning/thinking effort (`low`, `medium`, `high`, `xhigh`).
+/// Settings key holding the selected reasoning/thinking effort (`low`, `medium`, `high`, `xhigh`, `max`).
 pub const SELECTED_EFFORT_KEY: &str = "provider.effort";
 /// Settings key holding per-`(connection_id, model_id)` manual capability overrides (JSON object).
 pub const MODEL_CAPABILITY_OVERRIDES_KEY: &str = "provider.capability_overrides";
@@ -112,7 +112,10 @@ pub const VALID_THEMES: [&str; 2] = ["dark", "light"];
 pub const VALID_AUTONOMY: [&str; 3] = ["supervised", "semi_autonomous", "full_autonomous"];
 
 /// Effort levels accepted for [`SELECTED_EFFORT_KEY`].
-pub const VALID_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+///
+/// `max` is distinct from `xhigh`: adapters encode only the levels their wire
+/// protocol accepts, and config validation must persist either canonical value.
+pub const VALID_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Maximum byte length of [`MODEL_CAPABILITY_OVERRIDES_KEY`].
 pub const MAX_CAPABILITY_OVERRIDES_BYTES: usize = 64 * 1024;
@@ -961,6 +964,27 @@ mod tests {
         assert_eq!(strip_flag_prefix(&key), Some("assembly"));
         assert_eq!(classify_key(&key), Some(ConfigKey::Flag));
         assert!(is_supported_key(&key));
+    }
+
+    #[test]
+    fn selected_effort_accepts_canonical_levels_including_max() {
+        for value in VALID_EFFORTS {
+            assert_accepted(SELECTED_EFFORT_KEY, value);
+            assert!(is_valid_effort(value), "'{value}' must be a valid effort");
+        }
+        assert!(
+            is_valid_effort("max"),
+            "max must persist as a distinct canonical effort"
+        );
+        assert_ne!(
+            VALID_EFFORTS.iter().position(|v| *v == "max"),
+            VALID_EFFORTS.iter().position(|v| *v == "xhigh"),
+            "max and xhigh must remain distinct config values"
+        );
+        for invalid in ["", "ultra", "HIGH", "MAX", "default", "0"] {
+            assert_rejected(SELECTED_EFFORT_KEY, invalid);
+            assert!(!is_valid_effort(invalid));
+        }
     }
 
     #[test]

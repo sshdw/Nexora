@@ -52,7 +52,7 @@ import { getLocale, tr } from "./strings";
 const SELECTED_PROVIDER_KEY = "provider.selected";
 const SELECTED_MODEL_KEY = "provider.model";
 const SELECTED_EFFORT_KEY = "provider.effort";
-const VALID_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+const VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const OPENAI_COMPAT_PROVIDER = "openai_compat";
 export const CHATGPT_PLAN_PROVIDER = "chatgpt_subscription";
 

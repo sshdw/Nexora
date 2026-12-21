@@ -491,7 +491,8 @@ export default function ProviderSection({
                 {t("settings.capabilitiesEfforts")}
               </span>
               <div className="nex-capabilities-efforts">
-                {(["low", "medium", "high", "xhigh"] as const).map((level) => (
+                {(["low", "medium", "high", "xhigh", "max"] as const).map(
+                  (level) => (
                   <label key={level} className="nex-capabilities-check">
                     <Checkbox
                       checked={effortsDraft.includes(level)}
@@ -499,7 +500,8 @@ export default function ProviderSection({
                     />
                     <span>{level}</span>
                   </label>
-                ))}
+                  )
+                )}
               </div>
             </div>
 

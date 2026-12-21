@@ -87,7 +87,7 @@ impl ProviderExecutorResolver for NexoraProviderExecutors {
     }
 
     fn compat_executor(&self, config: &CompatEndpoint) -> SharedExecutor {
-        build_compat_executor(config, BTreeMap::new())
+        build_compat_executor(config, BTreeMap::new(), BTreeMap::new())
     }
 }
 
@@ -106,10 +106,13 @@ pub(crate) fn provider_executors() -> Arc<dyn ProviderExecutorResolver> {
 pub(crate) fn build_remote_executor(
     name: &str,
     manual_effort_overrides: BTreeMap<String, Vec<String>>,
+    manual_tools_overrides: BTreeMap<String, bool>,
 ) -> Option<SharedExecutor> {
     if name == PROVIDER_NAME {
         return Some(Arc::new(
-            OpenAiExecutor::new().with_manual_effort_overrides(manual_effort_overrides),
+            OpenAiExecutor::new()
+                .with_manual_effort_overrides(manual_effort_overrides)
+                .with_manual_tools_overrides(manual_tools_overrides),
         ));
     }
     if name == CHATGPT_PLAN_PROVIDER {
@@ -119,12 +122,16 @@ pub(crate) fn build_remote_executor(
     }
     if name == ANTHROPIC_PROVIDER_NAME {
         return Some(Arc::new(
-            AnthropicExecutor::new().with_manual_effort_overrides(manual_effort_overrides),
+            AnthropicExecutor::new()
+                .with_manual_effort_overrides(manual_effort_overrides)
+                .with_manual_tools_overrides(manual_tools_overrides),
         ));
     }
     if name == GEMINI_PROVIDER_NAME {
         return Some(Arc::new(
-            GeminiExecutor::new().with_manual_effort_overrides(manual_effort_overrides),
+            GeminiExecutor::new()
+                .with_manual_effort_overrides(manual_effort_overrides)
+                .with_manual_tools_overrides(manual_tools_overrides),
         ));
     }
     let preset = OPENAI_COMPAT_PRESETS.iter().find(|p| p.name == name)?;
@@ -137,16 +144,18 @@ pub(crate) fn build_remote_executor(
             preset.extra_headers,
         )
     }
-    .with_manual_effort_overrides(manual_effort_overrides);
+    .with_manual_effort_overrides(manual_effort_overrides)
+    .with_manual_tools_overrides(manual_tools_overrides);
     Some(Arc::new(executor))
 }
 
 /// Construct the user-configured `openai_compat` executor with DB-resolved
-/// manual `supported_efforts` overrides attached.
+/// manual `supported_efforts` and `supports_tools` overrides attached.
 #[must_use]
 pub(crate) fn build_compat_executor(
     config: &CompatEndpoint,
     manual_effort_overrides: BTreeMap<String, Vec<String>>,
+    manual_tools_overrides: BTreeMap<String, bool>,
 ) -> SharedExecutor {
     let shim = CompatConfig {
         base_url: config.endpoint.clone(),
@@ -157,7 +166,8 @@ pub(crate) fn build_compat_executor(
     };
     Arc::new(
         OpenAiExecutor::compatible_with_config(COMPAT_NAME, &shim)
-            .with_manual_effort_overrides(manual_effort_overrides),
+            .with_manual_effort_overrides(manual_effort_overrides)
+            .with_manual_tools_overrides(manual_tools_overrides),
     )
 }
 
@@ -296,11 +306,13 @@ mod tests {
             let mut overrides = BTreeMap::new();
             overrides.insert("custom-model".to_string(), vec!["low".to_string()]);
             assert!(
-                build_remote_executor(name, overrides).is_some(),
+                build_remote_executor(name, overrides, BTreeMap::new()).is_some(),
                 "remote executor must build for {name}"
             );
         }
-        assert!(build_remote_executor("unknown-provider", BTreeMap::new()).is_none());
+        assert!(
+            build_remote_executor("unknown-provider", BTreeMap::new(), BTreeMap::new()).is_none()
+        );
         let cfg = CompatEndpoint {
             endpoint: "https://example.com/v1/chat/completions".to_string(),
             organization: None,
@@ -309,6 +321,6 @@ mod tests {
         };
         let mut overrides = BTreeMap::new();
         overrides.insert("custom-model".to_string(), vec!["high".to_string()]);
-        let _compat = build_compat_executor(&cfg, overrides);
+        let _compat = build_compat_executor(&cfg, overrides, BTreeMap::new());
     }
 }

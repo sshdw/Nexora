@@ -320,6 +320,10 @@ impl<'a> RequestExecutionService<'a> {
             crate::application::capabilities::manual_effort_overrides_for_connection(
                 self.db, provider,
             );
+        let tools_overrides =
+            crate::application::capabilities::manual_tools_overrides_for_connection(
+                self.db, provider,
+            );
         if provider == OPENAI_COMPAT_NAME {
             let config = crate::application::compat::CompatEndpointService::new(self.db)
                 .read_config()
@@ -335,11 +339,12 @@ impl<'a> RequestExecutionService<'a> {
                 headers: config.headers.clone(),
                 supports_tools: config.supports_tools,
             };
-            if !effort_overrides.is_empty() {
+            if !effort_overrides.is_empty() || !tools_overrides.is_empty() {
                 return Ok(
                     crate::infrastructure::providers::registry::build_compat_executor(
                         &endpoint,
                         effort_overrides,
+                        tools_overrides,
                     ),
                 );
             }
@@ -357,11 +362,12 @@ impl<'a> RequestExecutionService<'a> {
                 }
             });
         }
-        if !effort_overrides.is_empty() {
+        if !effort_overrides.is_empty() || !tools_overrides.is_empty() {
             if let Some(executor) =
                 crate::infrastructure::providers::registry::build_remote_executor(
                     provider,
                     effort_overrides,
+                    tools_overrides,
                 )
             {
                 return Ok(executor);

@@ -1858,3 +1858,117 @@ fn handle_spawn_and_propagate_mode_never_leave_child_above_parent_mode() {
     }
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn pr03_r3_subagent_empty_and_whitespace_effort_omit_instead_of_inheriting_parent() {
+    for explicit_default in ["", "   ", "default", " DEFAULT "] {
+        let (_, resolved) = resolve_model_and_effort(
+            None,
+            "openai",
+            "gpt-5",
+            Some("high"),
+            None,
+            Some(explicit_default),
+        )
+        .expect("explicit default must succeed");
+        assert_eq!(
+            resolved, None,
+            "requested_effort={explicit_default:?} must omit effort rather than inheriting parent high"
+        );
+    }
+    // Absent (`None`) still inherits supported parent effort.
+    let (_, inherited) =
+        resolve_model_and_effort(None, "openai", "gpt-5", Some("high"), None, None)
+            .expect("inherit parent effort");
+    assert_eq!(inherited.as_deref(), Some("high"));
+}
+
+#[test]
+fn pr03_r3_subagent_runner_receives_resolved_context_limit_and_usable_budget() {
+    let ws = temp_dir("subagent-budget");
+    // OpenAI gpt-5 has 400k window, 128k max output -> 272k safe input capacity
+    // (0.8 threshold ~217.6k). With a 220k usage report on turn 1, a child runner
+    // with resolved usable budget MUST proactively compact (3 calls: turn, summarizer, final),
+    // whereas an unbudgeted child runner (context_limit=0) would stay dormant (2 calls).
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_cb = Arc::clone(&step);
+    let (exec, recorded) = FnExecutor::new(move |_req, _cancel| {
+        let idx = step_cb.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            0 => Ok(AiResponse {
+                content: String::new(),
+                model: "gpt-5".to_string(),
+                tool_calls: vec![crate::application::execution::ToolCall {
+                    id: "c1".to_string(),
+                    name: "list_directory".to_string(),
+                    arguments: serde_json::json!({}).to_string(),
+                    thought_signature: None,
+                }],
+                usage: Some(crate::application::execution::TokenUsage {
+                    input_tokens: 220_000,
+                    output_tokens: 10,
+                    cached_tokens: 0,
+                }),
+            }),
+            1 => Ok(AiResponse {
+                content: "child summary".to_string(),
+                model: "gpt-5".to_string(),
+                tool_calls: Vec::new(),
+                usage: Some(crate::application::execution::TokenUsage {
+                    input_tokens: 100,
+                    output_tokens: 10,
+                    cached_tokens: 0,
+                }),
+            }),
+            _ => Ok(AiResponse {
+                content: "child finished after compaction".to_string(),
+                model: "gpt-5".to_string(),
+                tool_calls: Vec::new(),
+                usage: Some(crate::application::execution::TokenUsage {
+                    input_tokens: 100,
+                    output_tokens: 10,
+                    cached_tokens: 0,
+                }),
+            }),
+        }
+    });
+    let parent_gate = ApprovalGate::new(AutonomyMode::FullAutonomous);
+    let mgr = SubagentManager::new(SubagentManagerConfig {
+        parent_run_id: 1,
+        snapshot_origin: None,
+        db: None,
+        executor: exec,
+        workspace_root: ws.clone(),
+        provider: "openai".to_string(),
+        model: "gpt-5".to_string(),
+        effort: None,
+        credential: "sk-test".to_string(),
+        parent_control: RunControl::new(),
+        parent_gate,
+        parent_preset: RunPreset::Coding,
+        parent_is_plan: false,
+        permission_store: None,
+        project_instructions: None,
+        run_flags: crate::application::flags::RunFlags::default(),
+        event_sender: None,
+        max_concurrency: 2,
+    });
+    let big_task = format!("inspect workspace {}", "x".repeat(80_000));
+    let out = mgr
+        .dispatch_tool(
+            "spawn_subagent",
+            &serde_json::json!({ "task": big_task, "wait": true }).to_string(),
+        )
+        .expect("spawn_subagent wait");
+    assert!(
+        out.contains("child finished after compaction"),
+        "expected child completion after compaction, got: {out}"
+    );
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        3,
+        "child runner must receive resolved usable budget and trigger proactive compaction"
+    );
+    mgr.shutdown_and_join();
+    let _ = fs::remove_dir_all(&ws);
+}

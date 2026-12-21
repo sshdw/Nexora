@@ -803,11 +803,11 @@ mod tests {
     fn effort_and_capability_override_settings_validate_cleanly() {
         use nexora_core::config::{MODEL_CAPABILITY_OVERRIDES_KEY, SELECTED_EFFORT_KEY};
 
-        for value in ["low", "medium", "high", "xhigh"] {
+        for value in ["low", "medium", "high", "xhigh", "max"] {
             assert_accepted(SELECTED_EFFORT_KEY, value);
         }
         assert!(validate_setting(SELECTED_EFFORT_KEY, None).is_ok());
-        for value in ["", "ultra", "HIGH", "0"] {
+        for value in ["", "ultra", "HIGH", "MAX", "default", "0"] {
             assert_rejected(SELECTED_EFFORT_KEY, value);
         }
 

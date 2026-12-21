@@ -75,4 +75,18 @@ describe("contextUsage", () => {
     expect(resolveUsagePercent(s)).toBeCloseTo((286 / 131_072) * 100, 4);
     expect(resolveUsagePercent(makeStats({ has_token_data: false }))).toBeNull();
   });
+
+  it("prefers safe_input_capacity over raw context_window so Context Ring matches compaction", () => {
+    const gpt5 = makeStats({
+      context_window: 400_000,
+      context_limit: 400_000,
+      safe_input_capacity: 272_000,
+      total_tokens: 136_000,
+      usage_percent: 0,
+      has_token_data: true,
+    });
+    expect(resolveContextWindow(gpt5)).toBe(272_000);
+    expect(isFallbackContextWindow(gpt5)).toBe(false);
+    expect(resolveUsagePercent(gpt5)).toBeCloseTo(50.0, 2);
+  });
 });

@@ -939,9 +939,26 @@ impl<'a> AgentRunner<'a> {
         // trigger dormant; reactive overflow recovery needs no window).
         let mut governor = ContextGovernor::new();
         let context_limit = self.context_limit_tokens.unwrap_or(0);
-        let usable_budget = self
+        let tools_overhead_tokens = estimate_tools_tokens(&tools);
+        let plan_overhead_tokens = if self.is_plan {
+            compaction::estimate_tokens(prompts::PLAN_MODE_INSTRUCTIONS)
+        } else {
+            0
+        };
+        let attachments_overhead_tokens = estimate_attachments_tokens(&self.current_attachments);
+        let raw_usable_budget = self
             .usable_input_budget_tokens
             .unwrap_or_else(|| compaction::usable_context_tokens(context_limit));
+        let usable_budget = if self.usable_input_budget_tokens.is_some() || context_limit > 0 {
+            raw_usable_budget.saturating_sub(tools_overhead_tokens)
+        } else {
+            0
+        };
+        let opening_usable_budget = self.usable_input_budget_tokens.map(|_| {
+            usable_budget
+                .saturating_sub(plan_overhead_tokens)
+                .saturating_sub(attachments_overhead_tokens)
+        });
         // History opens with the fixed agent system prompt, the retained
         // conversation tail and the user request, budgeted to the model
         // window (smart context assembly in `prompts`). With the `assembly`
@@ -950,7 +967,7 @@ impl<'a> AgentRunner<'a> {
             provider,
             model,
             context_limit: self.context_limit_tokens,
-            usable_input_budget: self.usable_input_budget_tokens,
+            usable_input_budget: opening_usable_budget,
             state: RunState::Running,
             stage: self.assembly_stage,
             project_instructions: self.project_instructions.as_deref(),
@@ -994,13 +1011,23 @@ impl<'a> AgentRunner<'a> {
         // seeded exactly once via the hook; a run without an explicit window
         // stays dormant and the first real turn overwrites the seed). Part of
         // the smart-assembly path: skipped with the `assembly` flag off.
-        if self.run_flags.assembly && usable_budget > 0 {
-            let estimated = assembly::messages_size_tokens(&messages);
+        let binary_att_overhead = estimate_binary_attachments_tokens(&self.current_attachments);
+        let hook_usable_budget = if usable_budget > 0 {
+            usable_budget
+        } else {
+            // Known window whose remaining usable budget after overhead is 0:
+            // keep proactive compaction armed with a 1-token floor instead of
+            // disabling it.
+            u64::from(self.usable_input_budget_tokens.is_some() && context_limit > 0)
+        };
+        if self.run_flags.assembly && hook_usable_budget > 0 {
+            let estimated =
+                assembly::messages_size_tokens(&messages).saturating_add(binary_att_overhead);
             let mut hook = ProactiveHook::new();
             // Loud terminal arm: a fresh hook cannot have fired, so an
             // `Err` here is a model bug — surface it through the existing
             // `ContextExhausted` terminal instead of silently proceeding.
-            match hook.poll_usable(estimated, usable_budget) {
+            match hook.poll_usable(estimated, hook_usable_budget) {
                 Ok(true) => governor.observe(Some(TokenUsage {
                     input_tokens: estimated,
                     output_tokens: 0,
@@ -1076,13 +1103,21 @@ impl<'a> AgentRunner<'a> {
             // compaction (Task T4 / M16) runs after the governance gates — the
             // cancel -> pause -> allowance order is load-bearing — and before
             // the next request is built.
+            let live_context_tokens = live_context
+                .as_deref()
+                .map_or(0, compaction::estimate_tokens);
+            let turn_usable_budget = if hook_usable_budget > 0 {
+                usable_budget.saturating_sub(live_context_tokens).max(1)
+            } else {
+                0
+            };
             if control.is_some_and(RunControl::take_compaction_request) {
                 let scope = CompactionScope {
                     provider,
                     model,
                     credential,
                     token: control.map_or(&idle_token, RunControl::token),
-                    usable_budget,
+                    usable_budget: turn_usable_budget,
                 };
                 self.execute_compaction_cycle(
                     &mut messages,
@@ -1092,7 +1127,7 @@ impl<'a> AgentRunner<'a> {
                     &mut record,
                 )?;
             }
-            match governor.decide_usable(&messages, usable_budget) {
+            match governor.decide_usable(&messages, turn_usable_budget) {
                 ContextAction::Proceed => {}
                 ContextAction::Exhausted => {
                     observe_transition(RunState::Running, RunState::Failed);
@@ -1104,7 +1139,7 @@ impl<'a> AgentRunner<'a> {
                         model,
                         credential,
                         token: control.map_or(&idle_token, RunControl::token),
-                        usable_budget,
+                        usable_budget: turn_usable_budget,
                     };
                     self.execute_compaction_cycle(
                         &mut messages,
@@ -1429,6 +1464,51 @@ impl<'a> AgentRunner<'a> {
             dispatch_outcome?;
         }
     }
+}
+
+/// Conservative per-binary-attachment token overhead (images / PDFs).
+const BINARY_ATTACHMENT_OVERHEAD_TOKENS: u64 = 1_024;
+
+/// Estimate token overhead of serialized tool schemas supplied on every turn.
+fn estimate_tools_tokens(tools: &[ToolDefinition]) -> u64 {
+    tools.iter().fold(0_u64, |acc, tool| {
+        acc.saturating_add(compaction::estimate_tokens(&tool.name))
+            .saturating_add(compaction::estimate_tokens(&tool.description))
+            .saturating_add(compaction::estimate_tokens(&tool.parameters.to_string()))
+    })
+}
+
+/// Estimate total token overhead of current turn attachments (text + binary).
+fn estimate_attachments_tokens(attachments: &[crate::application::execution::AiAttachment]) -> u64 {
+    attachments.iter().fold(0_u64, |acc, att| {
+        let payload_tokens = match &att.payload {
+            crate::application::execution::AiAttachmentPayload::Text(text) => {
+                compaction::estimate_tokens(&att.file_name)
+                    .saturating_add(compaction::estimate_tokens(text))
+            }
+            crate::application::execution::AiAttachmentPayload::Base64(_) => {
+                BINARY_ATTACHMENT_OVERHEAD_TOKENS
+            }
+        };
+        acc.saturating_add(payload_tokens)
+    })
+}
+
+/// Estimate token overhead of binary attachments only (text attachments are
+/// already counted by `AiMessage::composed_content` inside `messages_size_tokens`).
+fn estimate_binary_attachments_tokens(
+    attachments: &[crate::application::execution::AiAttachment],
+) -> u64 {
+    attachments.iter().fold(0_u64, |acc, att| {
+        if matches!(
+            att.payload,
+            crate::application::execution::AiAttachmentPayload::Base64(_)
+        ) {
+            acc.saturating_add(BINARY_ATTACHMENT_OVERHEAD_TOKENS)
+        } else {
+            acc
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2892,6 +2972,59 @@ mod tests {
                 .iter()
                 .any(|m| m.content.contains("TRIM-ME")),
             "opening assembly must trim history against usable_input_budget=1_000, not raw 400k"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn pr03_r3_opening_proactive_hook_seeds_compaction_and_accounts_for_overhead() {
+        let ws = temp_workspace();
+        // Choose history + attachment + plan overhead so opening assembly retains
+        // both exchanges (`hk1` and `hk2`), while the assembled total including
+        // PLAN_MODE_INSTRUCTIONS and attachments crosses 0.8 * usable_budget.
+        // Removing `hook.poll_usable` causes `governor` to skip pre-turn compaction
+        // and fail this assertion immediately.
+        let mut hook_history = history_exchange("hk1", &format!("HOOK-OLD {}", "h".repeat(12_000)));
+        hook_history.extend(history_exchange(
+            "hk2",
+            &format!("HOOK-NEW {}", "j".repeat(12_000)),
+        ));
+        let fake_hook = FakeExecutor::new(vec![
+            Ok(text_response("opening hook summary")),
+            Ok(usage_response("after opening hook", 50, 10)),
+        ]);
+        let ans_hook = AgentRunner::new(&fake_hook, &ws)
+            .with_plan(true)
+            .with_history(hook_history)
+            .with_attachments(vec![crate::application::execution::AiAttachment {
+                file_name: "notes.txt".to_string(),
+                mime_type: Some("text/plain".to_string()),
+                file_size_bytes: Some(6_600),
+                payload: crate::application::execution::AiAttachmentPayload::Text(
+                    "attachment ".repeat(600),
+                ),
+            }])
+            .with_context_limit(400_000)
+            .with_usable_input_budget(Some(12_000))
+            .run("openai", "m", "cred", "continue hook task")
+            .expect("hook run completes");
+        assert_eq!(ans_hook, "after opening hook");
+        let hook_reqs = fake_hook.requests.borrow();
+        assert_eq!(
+            hook_reqs.len(),
+            2,
+            "opening ProactiveHook must trigger summarizer before first main turn"
+        );
+        assert!(
+            hook_reqs[0].tools.is_empty(),
+            "first executor call must be the tool-less compaction summarizer seeded by poll_usable"
+        );
+        assert!(
+            hook_reqs[1]
+                .messages
+                .iter()
+                .any(|m| m.content.contains("opening hook summary")),
+            "second executor call must receive the compacted summary from the opening hook"
         );
         let _ = fs::remove_dir_all(&ws);
     }

@@ -342,10 +342,12 @@ pub(crate) fn conversation_context_stats_for_selection(
         }
         _ => None,
     };
+    let requested_output =
+        effective_conn.and_then(|conn| capabilities::effective_requested_output_tokens(conn, None));
     let (context_window, context_window_provenance, context_window_semantics, input_budget) =
         match &resolved_caps {
             Some(caps) => {
-                let budget = caps.effective_input_budget(None, 0);
+                let budget = caps.effective_input_budget(requested_output, 0);
                 (
                     caps.context_window.map(u64::from),
                     caps.field_provenance.context_window,
@@ -359,8 +361,21 @@ pub(crate) fn conversation_context_stats_for_selection(
     let reserved_output_tokens =
         input_budget.and_then(|b| b.safe_input_capacity.map(|_| b.reserved_output_tokens));
 
-    let context_limit =
-        context_window.unwrap_or_else(|| context_limit_for(provider.as_deref(), model.as_deref()));
+    let has_explicit_selection = selected_connection_id
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || selected_model_id
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+    let context_limit = if let Some(cw) = context_window {
+        cw
+    } else if has_explicit_selection {
+        // Explicit selection of an unknown model must stay unknown (`0`) rather
+        // than inheriting a historical provider's fallback window.
+        0
+    } else {
+        context_limit_for(provider.as_deref(), model.as_deref())
+    };
 
     let mut tool_call_count: u64 = 0;
     let mut other_step_count: u64 = 0;
@@ -480,13 +495,16 @@ pub(crate) fn conversation_context_stats_for_selection(
     let total_tokens = input_tokens.saturating_add(output_tokens);
     let total_cost_micro_usd =
         pricing::cost_micro_for_model(model.as_deref().unwrap_or(""), input_tokens, output_tokens);
-    let usage_percent = if context_limit == 0 {
+    let effective_denominator = safe_input_capacity
+        .filter(|&v| v > 0)
+        .unwrap_or(context_limit);
+    let usage_percent = if effective_denominator == 0 {
         0.0
     } else {
         // `u32 -> f64` is exact, so this avoids any precision-lossy cast;
         // limits and totals saturate at `u32::MAX` far above real windows.
         let total_f = f64::from(u32::try_from(total_tokens).unwrap_or(u32::MAX));
-        let limit_f = f64::from(u32::try_from(context_limit).unwrap_or(u32::MAX));
+        let limit_f = f64::from(u32::try_from(effective_denominator).unwrap_or(u32::MAX));
         (total_f / limit_f) * 100.0
     };
 
@@ -1319,6 +1337,77 @@ mod tests {
         );
         assert_eq!(separate.reserved_output_tokens, Some(0));
         assert_eq!(separate.safe_input_capacity, Some(1_048_576));
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r3_context_stats_uses_safe_input_capacity_for_gpt5_and_stays_unknown_for_unlisted_selection(
+    ) {
+        use crate::application::capabilities::clear_api_metadata_cache;
+        use crate::infrastructure::repository::agent_runs::AgentRunRepository;
+        use crate::infrastructure::repository::messages::MessageRepository;
+        use crate::infrastructure::repository::providers::ProviderRepository;
+
+        let _guard = crate::application::capabilities::TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_database();
+        let conv_id = ConversationRepository::new(&db)
+            .create("ring parity", "active")
+            .expect("create conv");
+        let provider_id = ProviderRepository::new(&db)
+            .create("openai", "OpenAI")
+            .expect("create openai");
+        MessageRepository::new(&db)
+            .create(conv_id, "assistant", "hi", Some(provider_id), Some("gpt-5"))
+            .expect("assistant msg");
+        let runs = AgentRunRepository::new(&db);
+        let run_id = runs
+            .create_run(Some(conv_id), "gpt-5", "supervised")
+            .expect("create run");
+        runs.append_step(
+            run_id,
+            1,
+            "model_turn",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(136_000),
+            Some(0),
+        )
+        .expect("append step");
+
+        // GPT-5 has 400k total window and 272k safe_input_capacity -> 136k / 272k == 50.0%
+        // (NOT 136k / 400k == 34.0%).
+        let gpt5 =
+            conversation_context_stats_for_selection(&db, conv_id, Some("openai"), Some("gpt-5"))
+                .expect("gpt5 stats");
+        assert_eq!(gpt5.safe_input_capacity, Some(272_000));
+        assert!(
+            (gpt5.usage_percent - 50.0).abs() < 0.01,
+            "expected usage_percent ~50.0 against 272k safe_input_capacity, got {}",
+            gpt5.usage_percent
+        );
+
+        // Selecting an unknown model must NOT inherit historical OpenAI fallback (128k).
+        let unknown = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("nvidia"),
+            Some("nvidia/unlisted-unknown-model"),
+        )
+        .expect("unknown stats");
+        assert_eq!(unknown.context_window, None);
+        assert_eq!(unknown.safe_input_capacity, None);
+        assert_eq!(unknown.context_limit, 0);
+        assert!(unknown.usage_percent.abs() < f64::EPSILON);
 
         clear_api_metadata_cache();
     }

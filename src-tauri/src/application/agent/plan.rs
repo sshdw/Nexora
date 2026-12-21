@@ -74,6 +74,7 @@ pub(crate) struct PlanLaunchTarget {
     pub provider: String,
     pub model: String,
     pub credential: String,
+    pub requested_effort: Option<String>,
     pub mode: AutonomyMode,
     pub preset: RunPreset,
     pub spend_limit_micro_usd: Option<u64>,
@@ -208,6 +209,7 @@ pub(crate) fn decide_run_plan(
                     attachment_ids: Vec::new(),
                     source: Some(RunLaunchSource::Plan(source)),
                     prompt_context: None,
+                    requested_effort: target.requested_effort,
                 },
             )?;
 

@@ -359,6 +359,10 @@ pub(crate) struct RunLaunchOptions {
     pub attachment_ids: Vec<i64>,
     /// Exact server-admitted context included on this turn only.
     pub prompt_context: Option<String>,
+    /// Optional request-scoped reasoning effort override (never mutates personal settings).
+    /// `Some("default")` or `Some("")` explicitly omits effort even when a project or personal
+    /// setting is configured; unknown values also resolve to `None` without reusing prior effort.
+    pub requested_effort: Option<String>,
     /// Original owner of inherited history and tool restrictions.
     pub source: Option<RunLaunchSource>,
 }
@@ -385,6 +389,7 @@ impl Default for RunLaunchOptions {
             persist_user_message: true,
             attachment_ids: Vec::new(),
             prompt_context: None,
+            requested_effort: None,
             source: None,
         }
     }
@@ -644,6 +649,22 @@ pub(crate) fn resolve_effective_effort_for_workspace(
 }
 
 #[must_use]
+pub(crate) fn resolve_effective_effort_for_run(
+    db: &Database,
+    workspace_root: Option<&Path>,
+    provider: &str,
+    model: &str,
+    requested_effort: Option<&str>,
+) -> Option<String> {
+    if let Some(raw) = requested_effort {
+        return crate::application::capabilities::resolve_requested_effort(
+            db, provider, model, raw,
+        );
+    }
+    resolve_effective_effort_for_workspace(db, workspace_root, provider, model)
+}
+
+#[must_use]
 pub(crate) fn resolve_effective_effort(
     db: &Database,
     provider: &str,
@@ -800,6 +821,37 @@ pub(crate) fn continue_run(
     mode: AutonomyMode,
     preset: RunPreset,
 ) -> Result<i64, AgentRunError> {
+    continue_run_with_effort(
+        db,
+        registry,
+        host,
+        executor,
+        workspace_root,
+        run_id,
+        provider,
+        model,
+        credential,
+        mode,
+        preset,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn continue_run_with_effort(
+    db: &Database,
+    registry: Arc<AgentRunRegistry>,
+    host: Arc<dyn AgentRunHost>,
+    executor: Arc<dyn ProviderExecutor + Send + Sync>,
+    workspace_root: PathBuf,
+    run_id: i64,
+    provider: String,
+    model: String,
+    credential: String,
+    mode: AutonomyMode,
+    preset: RunPreset,
+    requested_effort: Option<String>,
+) -> Result<i64, AgentRunError> {
     if super::tools::path_safety::check_private(&workspace_root).is_err() {
         return Err(AgentRunError::WorkspaceProtected);
     }
@@ -864,6 +916,7 @@ pub(crate) fn continue_run(
             attachment_ids: Vec::new(),
             source: Some(RunLaunchSource::Continue(source)),
             prompt_context: None,
+            requested_effort,
         },
     )
 }
@@ -1180,6 +1233,7 @@ fn start_run_claimed(
         options.is_plan,
         current_attachments,
         options.prompt_context,
+        options.requested_effort,
     )?;
     Ok(run_id)
 }
@@ -1213,6 +1267,7 @@ fn spawn_run(
     is_plan: bool,
     current_attachments: Vec<crate::application::execution::AiAttachment>,
     prompt_context: Option<String>,
+    requested_effort: Option<String>,
 ) -> Result<(), AgentRunError> {
     let run_id = origin.run_id();
     let (tx, rx): (Sender<AgentRunEvent>, Receiver<AgentRunEvent>) = mpsc::channel();
@@ -1278,7 +1333,12 @@ fn spawn_run(
                     run_request.model.as_str(),
                 );
                 let context_limit = model_caps.context_window.map_or(0, u64::from);
-                let input_budget = model_caps.effective_input_budget(None, 0);
+                let requested_output =
+                    crate::application::capabilities::effective_requested_output_tokens(
+                        run_request.provider.as_str(),
+                        None,
+                    );
+                let input_budget = model_caps.effective_input_budget(requested_output, 0);
                 let active_plan_text = RunPlanRepository::new(&db)
                     .list_for_conversation(run_request.conversation_id)
                     .ok()
@@ -1293,11 +1353,12 @@ fn spawn_run(
                         })
                     });
                 let mcp_cancel = control.token().clone();
-                let effective_effort = resolve_effective_effort_for_workspace(
+                let effective_effort = resolve_effective_effort_for_run(
                     &db,
                     Some(&workspace_root),
                     &run_request.provider,
                     &run_request.model,
+                    requested_effort.as_deref(),
                 );
                 let discovered_instructions =
                     match crate::application::project_dir::discover_instructions(
@@ -4888,6 +4949,7 @@ mod tests {
             provider: "openai".to_string(),
             model: "test-model".to_string(),
             credential: "sk-secret".to_string(),
+            requested_effort: None,
             mode: AutonomyMode::FullAutonomous,
             preset: RunPreset::Coding,
             spend_limit_micro_usd: None,
@@ -5746,5 +5808,67 @@ mod tests {
             "in-run 80%/20k-reserve compaction must persist context_compacted in durable_run_events"
         );
         std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
+    fn pr03_r3_request_scoped_effort_default_and_unknown_override_project_without_mutating_personal(
+    ) {
+        let db = crate::infrastructure::database::in_memory_database();
+        let workspace = temp_workspace("req-scoped-effort");
+
+        // Personal setting = "low"; Project setting = "high".
+        crate::application::settings::SettingsService::new(&db)
+            .write(nexora_core::config::SELECTED_EFFORT_KEY, Some("low"))
+            .expect("write personal low");
+        std::fs::create_dir_all(workspace.join(".nexora")).expect("create .nexora");
+        std::fs::write(
+            workspace.join(".nexora/config.json"),
+            r#"{"provider.effort": "high"}"#,
+        )
+        .expect("write project high");
+
+        // 1. No explicit request override -> inherits Project ("high").
+        assert_eq!(
+            resolve_effective_effort_for_run(&db, Some(&workspace), "openai", "gpt-5", None),
+            Some("high".to_string())
+        );
+
+        // 2. Explicit provider default ("default", "", "  ") -> omits effort (None),
+        //    overriding Project ("high") WITHOUT deleting Personal ("low").
+        for explicit_default in ["default", "", "   "] {
+            assert_eq!(
+                resolve_effective_effort_for_run(
+                    &db,
+                    Some(&workspace),
+                    "openai",
+                    "gpt-5",
+                    Some(explicit_default),
+                ),
+                None,
+                "explicit default '{explicit_default}' must omit effort despite project high"
+            );
+        }
+        assert_eq!(
+            crate::application::settings::SettingsService::new(&db)
+                .read(nexora_core::config::SELECTED_EFFORT_KEY)
+                .expect("read personal effort")
+                .as_deref(),
+            Some("low"),
+            "request-scoped default must not delete personal effort setting"
+        );
+
+        // 3. Unknown input -> omits effort (None) instead of reusing Project/Personal effort.
+        assert_eq!(
+            resolve_effective_effort_for_run(
+                &db,
+                Some(&workspace),
+                "openai",
+                "gpt-5",
+                Some("vendor_turbo"),
+            ),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(workspace);
     }
 }

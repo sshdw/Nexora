@@ -391,8 +391,8 @@ fn spawn_subagent_definition() -> ToolDefinition {
                 },
                 "effort": {
                     "type": "string",
-                    "enum": ["low", "medium", "high", "xhigh"],
-                    "description": "Optional reasoning effort override validated against the model catalog's supported_efforts"
+                    "enum": ["default", "low", "medium", "high", "xhigh", "max"],
+                    "description": "Optional reasoning effort override validated against the model catalog's supported_efforts; use 'default' to omit an effort override"
                 },
                 "max_turns": {
                     "type": "integer",
@@ -574,6 +574,25 @@ mod tests {
         assert!(sprops.contains_key("pattern"));
         assert!(sprops.contains_key("directory"));
         assert!(sprops.contains_key("max_matches"));
+
+        let spawn = ToolRegistry::subagent_definitions()
+            .into_iter()
+            .find(|d| d.name == "spawn_subagent")
+            .expect("spawn_subagent definition");
+        let effort_enum = spawn.parameters["properties"]["effort"]["enum"]
+            .as_array()
+            .expect("spawn_subagent effort enum");
+        assert_eq!(
+            effort_enum,
+            &vec![
+                serde_json::json!("default"),
+                serde_json::json!("low"),
+                serde_json::json!("medium"),
+                serde_json::json!("high"),
+                serde_json::json!("xhigh"),
+                serde_json::json!("max"),
+            ]
+        );
     }
 
     #[test]
@@ -679,7 +698,7 @@ mod tests {
     fn tool_request(tools: Vec<ToolDefinition>) -> AiRequest {
         AiRequest {
             provider: GEMINI_PROVIDER_NAME.to_string(),
-            model: "gemini-3.6-flash".to_string(),
+            model: "gemini-2.5-flash".to_string(),
             messages: std::sync::Arc::new(vec![AiMessage {
                 role: AiRole::User,
                 content: "Run the tests".to_string(),

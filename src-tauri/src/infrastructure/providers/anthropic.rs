@@ -78,7 +78,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Anthropic's Messages API requires `max_tokens`; a generous default is
 /// supplied so the request is always valid without inventing model-selection
 /// behavior.
-const DEFAULT_MAX_TOKENS: u32 = 1024;
+pub(crate) const DEFAULT_MAX_TOKENS: u32 = 1024;
 
 /// Anthropic models currently supported by the provider (DATABASE.md В§7.5:
 /// model lists are hardcoded in the MVP and managed by the application layer).
@@ -137,6 +137,7 @@ pub(crate) struct AnthropicExecutor {
     client: HttpClient,
     endpoint: String,
     manual_effort_overrides: BTreeMap<String, Vec<String>>,
+    manual_tools_overrides: BTreeMap<String, bool>,
 }
 
 impl AnthropicExecutor {
@@ -153,6 +154,7 @@ impl AnthropicExecutor {
             client: HttpClient::new(),
             endpoint,
             manual_effort_overrides: BTreeMap::new(),
+            manual_tools_overrides: BTreeMap::new(),
         }
     }
 
@@ -166,8 +168,19 @@ impl AnthropicExecutor {
         self
     }
 
+    /// Attach DB-resolved manual `supports_tools` overrides (`model_id -> bool`).
+    #[must_use]
+    pub(crate) fn with_manual_tools_overrides(mut self, overrides: BTreeMap<String, bool>) -> Self {
+        self.manual_tools_overrides = overrides;
+        self
+    }
+
     fn manual_effort_overrides(&self) -> Option<&BTreeMap<String, Vec<String>>> {
         (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides)
+    }
+
+    fn manual_tools_overrides(&self) -> Option<&BTreeMap<String, bool>> {
+        (!self.manual_tools_overrides.is_empty()).then_some(&self.manual_tools_overrides)
     }
 
     /// Translate, send, and normalize one request.
@@ -180,7 +193,11 @@ impl AnthropicExecutor {
         credential: &str,
         token: &CancellationToken,
     ) -> Result<AiResponse, AnthropicError> {
-        let body = anthropic_request_with_overrides(request, self.manual_effort_overrides());
+        let body = anthropic_request_with_overrides(
+            request,
+            self.manual_effort_overrides(),
+            self.manual_tools_overrides(),
+        );
         let wire = serde_json::to_vec(&body).map_err(|_| AnthropicError::UnexpectedResponse)?;
         let outcome = self
             .client
@@ -228,7 +245,11 @@ impl AnthropicExecutor {
         token: &CancellationToken,
         on_event: &dyn Fn(StreamEvent),
     ) -> Result<AiResponse, AnthropicError> {
-        let mut body = anthropic_request_with_overrides(request, self.manual_effort_overrides());
+        let mut body = anthropic_request_with_overrides(
+            request,
+            self.manual_effort_overrides(),
+            self.manual_tools_overrides(),
+        );
         body.stream = Some(true);
         let wire = serde_json::to_vec(&body).map_err(|_| AnthropicError::UnexpectedResponse)?;
         let mut acc = AnthropicStreamAccumulator::new(&request.model);
@@ -445,12 +466,13 @@ struct AnthropicSource {
 /// corresponding Anthropic `messages.role` and remain in chronological order.
 #[cfg(test)]
 fn anthropic_request(request: &AiRequest) -> AnthropicRequest {
-    anthropic_request_with_overrides(request, None)
+    anthropic_request_with_overrides(request, None, None)
 }
 
 fn anthropic_request_with_overrides(
     request: &AiRequest,
     manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
+    manual_tools_overrides: Option<&BTreeMap<String, bool>>,
 ) -> AnthropicRequest {
     let system = collect_system(&request.messages)
         .map(|text| {
@@ -484,20 +506,33 @@ fn anthropic_request_with_overrides(
             content: anthropic_content(message),
         })
         .collect();
-    let tool_count = request.tools.len();
-    let tools: Vec<AnthropicWireTool> = request
-        .tools
-        .iter()
-        .enumerate()
-        .map(|(idx, tool)| AnthropicWireTool {
-            name: tool.name.clone(),
-            description: tool.description.clone(),
-            input_schema: tool.parameters.clone(),
-            // Place the ephemeral cache breakpoint on the final tool so the
-            // entire tool-definition prefix is cached across turns (S11-09).
-            cache_control: (idx + 1 == tool_count).then(AnthropicCacheControl::ephemeral),
-        })
-        .collect();
+    let tools_supported = crate::application::capabilities::resolve_wire_tools_supported(
+        PROVIDER_NAME,
+        &request.model,
+        manual_tools_overrides,
+    );
+    let tool_count = if tools_supported {
+        request.tools.len()
+    } else {
+        0
+    };
+    let tools: Vec<AnthropicWireTool> = if tools_supported {
+        request
+            .tools
+            .iter()
+            .enumerate()
+            .map(|(idx, tool)| AnthropicWireTool {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.parameters.clone(),
+                // Place the ephemeral cache breakpoint on the final tool so the
+                // entire tool-definition prefix is cached across turns (S11-09).
+                cache_control: (idx + 1 == tool_count).then(AnthropicCacheControl::ephemeral),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let max_tokens = request
         .model_config
         .as_ref()
@@ -1410,6 +1445,7 @@ mod tests {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(), // unreachable -> network failure
             manual_effort_overrides: BTreeMap::new(),
+            manual_tools_overrides: BTreeMap::new(),
         };
         // The boundary surfaces the classified category (here: network), never an
         // Anthropic-specific or secret-bearing type.
@@ -1427,6 +1463,7 @@ mod tests {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(),
             manual_effort_overrides: BTreeMap::new(),
+            manual_tools_overrides: BTreeMap::new(),
         };
         let credential = "sk-secret-example";
         let err = executor
@@ -1631,7 +1668,7 @@ mod tests {
     fn request_with_tools_serializes_with_native_shape() {
         let request = AiRequest {
             provider: PROVIDER_NAME.to_string(),
-            model: "claude-sonnet-5".to_string(),
+            model: SUPPORTED_MODELS[0].to_string(),
             messages: std::sync::Arc::new(vec![AiMessage {
                 role: AiRole::User,
                 content: "Use the tool".to_string(),
@@ -2492,6 +2529,7 @@ mod tests {
     #[test]
     fn s11_09_anthropic_cache_control_serialized_on_system_and_last_tool() {
         let mut req = sample_request();
+        req.model = SUPPORTED_MODELS[0].to_string();
         req.tools = std::sync::Arc::new(vec![
             ToolDefinition {
                 name: "read_file".to_string(),
@@ -2591,7 +2629,52 @@ mod tests {
             vec!["low".to_string(), "max".to_string()],
         );
         let exec = AnthropicExecutor::new().with_manual_effort_overrides(overrides);
-        let body = anthropic_request_with_overrides(&req, exec.manual_effort_overrides());
+        let body = anthropic_request_with_overrides(
+            &req,
+            exec.manual_effort_overrides(),
+            exec.manual_tools_overrides(),
+        );
         assert_eq!(body.output_config.as_ref().map(|c| c.effort), Some("max"));
+    }
+
+    #[test]
+    fn pr03_r3_anthropic_tools_honor_resolved_denial_and_manual_override_with_stream_parity() {
+        let mut req = sample_request();
+        req.model = SUPPORTED_MODELS[0].to_string();
+        req.tools = std::sync::Arc::new(vec![ToolDefinition {
+            name: "read_file".to_string(),
+            description: "Read a file".to_string(),
+            parameters: serde_json::json!({"type": "object"}),
+        }]);
+
+        // Manual denial omits tools in both non-streaming and streaming wire payloads.
+        let mut deny = BTreeMap::new();
+        deny.insert(req.model.clone(), false);
+        let exec_deny = AnthropicExecutor::new().with_manual_tools_overrides(deny);
+        let ns = anthropic_request_with_overrides(
+            &req,
+            exec_deny.manual_effort_overrides(),
+            exec_deny.manual_tools_overrides(),
+        );
+        let mut st = anthropic_request_with_overrides(
+            &req,
+            exec_deny.manual_effort_overrides(),
+            exec_deny.manual_tools_overrides(),
+        );
+        st.stream = Some(true);
+        assert!(ns.tools.is_empty());
+        assert!(st.tools.is_empty());
+
+        // Unlisted model with manual supports_tools=true serializes tools cleanly.
+        req.model = "custom-claude-proxy".to_string();
+        let mut allow = BTreeMap::new();
+        allow.insert("custom-claude-proxy".to_string(), true);
+        let exec_allow = AnthropicExecutor::new().with_manual_tools_overrides(allow);
+        let allowed = anthropic_request_with_overrides(
+            &req,
+            exec_allow.manual_effort_overrides(),
+            exec_allow.manual_tools_overrides(),
+        );
+        assert_eq!(allowed.tools.len(), 1);
     }
 }

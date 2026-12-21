@@ -85,21 +85,6 @@ pub(crate) fn rate_for_model(model: &str) -> Option<(u64, u64)> {
 ///
 /// The local capability verdict for tool-calling: an ID is listed exactly
 /// when it appears in that provider's hardcoded shortlist (the same consts
-/// the `supported_providers` aggregation draws from — one source of truth).
-/// Unknown providers and unlisted IDs yield `false`, so an unlisted model
-/// never receives a `tools` member. This is the executor-side projection of
-/// the catalog: no application import is needed (NEX-ARCH-002).
-#[must_use]
-fn is_listed_model(name: &str, model: &str) -> bool {
-    // The user-configured endpoint (like any unknown name) has no hardcoded
-    // shortlist: its tool support comes from the endpoint toggle, never from
-    // a list.
-    if name == PROVIDER_NAME {
-        return SUPPORTED_MODELS.contains(&model);
-    }
-    super::catalog::openai::find_preset(name).is_some_and(|preset| preset.models.contains(&model))
-}
-
 ///
 /// Maximum accepted base-URL length (characters): generous for paths and
 /// ports, bounded against runaway values.
@@ -495,9 +480,9 @@ pub(crate) struct OpenAiExecutor {
     /// Optional organization identifier, sent as `OpenAI-Organization`.
     organization: Option<String>,
     /// Endpoint tool-calling support override. `None` derives the verdict
-    /// from the curated [`is_listed_model`] projection; `Some` (the
-    /// user-configured endpoint) is honored verbatim so an endpoint without
-    /// function-calling support never receives an incompatible `tools` member.
+    /// from resolved `(connection_id, model_id)` capabilities (manual override >
+    /// API metadata > built-in catalog > false); `Some` (the user-configured
+    /// endpoint) is honored unless overridden per model.
     tools_supported: Option<bool>,
     /// Permit keyless execution (omitting `Authorization` when `credential` is
     /// empty) ONLY for dedicated local provider connections targeting a
@@ -661,6 +646,13 @@ impl OpenAiExecutor {
         self
     }
 
+    /// Attach DB-resolved manual `supports_tools` overrides (`model_id -> bool`).
+    #[must_use]
+    pub(crate) fn with_manual_tools_overrides(mut self, overrides: BTreeMap<String, bool>) -> Self {
+        self.local_tools_overrides = overrides;
+        self
+    }
+
     /// Resolve the wire `reasoning_effort` string for `request` against both
     /// this connection's adapter contract and exact `(connection_id, model_id)`
     /// capabilities. Explicit provider default (`None` / `""` / `"default"`),
@@ -704,24 +696,21 @@ impl OpenAiExecutor {
     /// Resolve whether `tools` should be serialized in `/v1/chat/completions`
     /// for `model`.
     ///
-    /// - User-configured `openai_compat` honors its explicit toggle.
-    /// - Dedicated local runtimes (`ollama`, `lmstudio`, `llama_cpp`,
-    ///   `local_openai_compatible`) strictly require `supports_tools == true`
-    ///   (manual override > discovered API metadata; `false` and `Unknown` /
-    ///   `None` omit `tools`).
-    /// - Curated cloud providers derive the verdict from [`is_listed_model`].
+    /// - User-configured `openai_compat` honors its explicit toggle (unless
+    ///   overridden per model in `local_tools_overrides`).
+    /// - All other providers (dedicated local runtimes and curated cloud
+    ///   connections) resolve through `capabilities::resolve_wire_tools_supported`
+    ///   (`ManualOverride > ApiMetadata > BuiltInCatalog > false`).
     fn resolve_tools_supported(&self, model: &str) -> bool {
         if let Some(explicit) = self.tools_supported {
-            return explicit;
-        }
-        if super::catalog::local::is_local_provider(self.name) {
             if let Some(&manual) = self.local_tools_overrides.get(model) {
                 return manual;
             }
-            return crate::application::capabilities::cached_api_supports_tools(self.name, model)
-                == Some(true);
+            return explicit;
         }
-        is_listed_model(self.name, model)
+        let overrides =
+            (!self.local_tools_overrides.is_empty()).then_some(&self.local_tools_overrides);
+        crate::application::capabilities::resolve_wire_tools_supported(self.name, model, overrides)
     }
 
     fn resolve_wire_credential<'a>(
@@ -3887,5 +3876,220 @@ mod tests {
         );
 
         clear_api_metadata_cache();
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn pr03_r3_cloud_tool_serialization_honors_api_denial_and_rich_unlisted_model_with_stream_parity(
+    ) {
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+        };
+        use crate::infrastructure::providers::metadata::{
+            ApiModelMetadata, ContextWindowSemantics,
+        };
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        // 1. Listed gpt-5 with API supports_tools=false MUST omit tools (non-stream & stream).
+        cache_api_metadata(
+            "openai",
+            &[ApiModelMetadata {
+                model_id: "gpt-5".to_string(),
+                context_window: None,
+                context_window_semantics: None,
+                max_output_tokens: None,
+                supported_efforts: None,
+                supports_thinking: None,
+                supports_attachments: None,
+                supports_tools: Some(false),
+            }],
+        );
+        let sample_tool = ToolDefinition {
+            name: "read_file".to_string(),
+            description: "Read a file".to_string(),
+            parameters: serde_json::json!({"type": "object"}),
+        };
+        let gpt5_req = AiRequest {
+            provider: "openai".to_string(),
+            model: "gpt-5".to_string(),
+            messages: std::sync::Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hi".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: std::sync::Arc::new(vec![sample_tool.clone()]),
+            model_config: None,
+            request_timeout: None,
+        };
+        let openai_exec = OpenAiExecutor::new();
+        let non_stream = serde_json::to_value(openai_exec.build_chat_completion_request(&gpt5_req))
+            .expect("serialize non-stream");
+        let stream =
+            serde_json::to_value(openai_exec.build_stream_chat_completion_request(&gpt5_req))
+                .expect("serialize stream");
+        assert!(
+            non_stream.get("tools").is_none(),
+            "gpt-5 with API supports_tools=false must omit tools"
+        );
+        assert!(
+            stream.get("tools").is_none(),
+            "streaming gpt-5 with API supports_tools=false must omit tools"
+        );
+
+        // 2. Unlisted rich NVIDIA Kimi with API supports_tools=true MUST serialize tools;
+        //    sparse unlisted NVIDIA Ultra with supports_tools=None MUST omit tools.
+        cache_api_metadata(
+            "nvidia",
+            &[
+                ApiModelMetadata {
+                    model_id: "moonshotai/kimi-k3.1-pro".to_string(),
+                    context_window: Some(1_048_576),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    max_output_tokens: None,
+                    supported_efforts: None,
+                    supports_thinking: Some(true),
+                    supports_attachments: None,
+                    supports_tools: Some(true),
+                },
+                ApiModelMetadata {
+                    model_id: "nvidia/llama-3.1-nemotron-ultra-253b-v1".to_string(),
+                    context_window: None,
+                    context_window_semantics: None,
+                    max_output_tokens: None,
+                    supported_efforts: None,
+                    supports_thinking: None,
+                    supports_attachments: None,
+                    supports_tools: None,
+                },
+            ],
+        );
+        let nvidia_exec = OpenAiExecutor::compatible(
+            "nvidia",
+            "https://integrate.api.nvidia.com/v1/chat/completions".to_string(),
+        );
+        let kimi_req = AiRequest {
+            provider: "nvidia".to_string(),
+            model: "moonshotai/kimi-k3.1-pro".to_string(),
+            ..gpt5_req.clone()
+        };
+        let kimi_ns = serde_json::to_value(nvidia_exec.build_chat_completion_request(&kimi_req))
+            .expect("serialize kimi");
+        let kimi_st =
+            serde_json::to_value(nvidia_exec.build_stream_chat_completion_request(&kimi_req))
+                .expect("serialize kimi stream");
+        assert!(
+            kimi_ns.get("tools").is_some(),
+            "rich Kimi must serialize tools"
+        );
+        assert_eq!(kimi_ns.get("tools"), kimi_st.get("tools"));
+
+        let ultra_req = AiRequest {
+            provider: "nvidia".to_string(),
+            model: "nvidia/llama-3.1-nemotron-ultra-253b-v1".to_string(),
+            ..gpt5_req
+        };
+        let ultra_ns = serde_json::to_value(nvidia_exec.build_chat_completion_request(&ultra_req))
+            .expect("serialize ultra");
+        let ultra_st =
+            serde_json::to_value(nvidia_exec.build_stream_chat_completion_request(&ultra_req))
+                .expect("serialize ultra stream");
+        assert!(
+            ultra_ns.get("tools").is_none(),
+            "sparse Ultra must omit tools"
+        );
+        assert!(
+            ultra_st.get("tools").is_none(),
+            "streaming sparse Ultra must omit tools"
+        );
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r3_compat_and_local_overrides_preserve_streaming_parity() {
+        let mut effort_overrides = BTreeMap::new();
+        effort_overrides.insert("custom-compat".to_string(), vec!["high".to_string()]);
+        let mut tools_overrides = BTreeMap::new();
+        tools_overrides.insert("custom-compat".to_string(), false);
+
+        let compat_cfg = CompatConfig {
+            base_url: "https://api.example.com/v1/chat/completions".to_string(),
+            model: "custom-compat".to_string(),
+            organization: None,
+            headers: Vec::new(),
+            supports_tools: true,
+        };
+        let compat_exec = OpenAiExecutor::compatible_with_config(COMPAT_NAME, &compat_cfg)
+            .with_manual_effort_overrides(effort_overrides.clone())
+            .with_manual_tools_overrides(tools_overrides);
+
+        let req = AiRequest {
+            provider: COMPAT_NAME.to_string(),
+            model: "custom-compat".to_string(),
+            messages: std::sync::Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hi".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: std::sync::Arc::new(vec![ToolDefinition {
+                name: "read_file".to_string(),
+                description: "Read".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            }]),
+            model_config: Some(ModelConfig::new("custom-compat").with_effort(Some("high".into()))),
+            request_timeout: None,
+        };
+        let ns = serde_json::to_value(compat_exec.build_chat_completion_request(&req))
+            .expect("compat non-stream");
+        let st = serde_json::to_value(compat_exec.build_stream_chat_completion_request(&req))
+            .expect("compat stream");
+        assert_eq!(ns.get("reasoning_effort"), Some(&serde_json::json!("high")));
+        assert_eq!(st.get("reasoning_effort"), Some(&serde_json::json!("high")));
+        assert!(ns.get("tools").is_none());
+        assert!(st.get("tools").is_none());
+
+        // Local runtime with manual effort + tools overrides preserves streaming parity.
+        let mut local_efforts = BTreeMap::new();
+        local_efforts.insert("qwen3:8b".to_string(), vec!["low".to_string()]);
+        let mut local_tools = BTreeMap::new();
+        local_tools.insert("qwen3:8b".to_string(), true);
+        let local_exec = OpenAiExecutor::local_with_policy(
+            "ollama",
+            "http://127.0.0.1:11434/v1/chat/completions".to_string(),
+            Some(Duration::from_mins(1)),
+            true,
+            None,
+            local_tools,
+        )
+        .with_manual_effort_overrides(local_efforts);
+        let local_req = AiRequest {
+            provider: "ollama".to_string(),
+            model: "qwen3:8b".to_string(),
+            model_config: Some(ModelConfig::new("qwen3:8b").with_effort(Some("low".into()))),
+            ..req
+        };
+        let l_ns = serde_json::to_value(local_exec.build_chat_completion_request(&local_req))
+            .expect("local non-stream");
+        let l_st =
+            serde_json::to_value(local_exec.build_stream_chat_completion_request(&local_req))
+                .expect("local stream");
+        assert_eq!(
+            l_ns.get("reasoning_effort"),
+            Some(&serde_json::json!("low"))
+        );
+        assert_eq!(
+            l_st.get("reasoning_effort"),
+            Some(&serde_json::json!("low"))
+        );
+        assert!(l_ns.get("tools").is_some());
+        assert_eq!(l_ns.get("tools"), l_st.get("tools"));
     }
 }
