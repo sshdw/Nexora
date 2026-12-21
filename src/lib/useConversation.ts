@@ -38,6 +38,13 @@ import {
 } from "./tauri";
 import { getLocale, tr } from "./strings";
 
+export interface ReloadOptions {
+  /** Refresh in place without flipping `loading` or clearing messages. */
+  silent?: boolean;
+  /** Keep existing messages and `error` untouched if the fetch fails. */
+  suppressError?: boolean;
+}
+
 export interface ConversationStore {
   /** Persisted messages in chronological order. */
   messages: Message[];
@@ -57,7 +64,12 @@ export interface ConversationStore {
   /** Refresh the message list from the backend. `silent` refreshes in place:
    * no loading flip and the rendered messages stay while the fetch is in
    * flight — used when a finished agent run persists its final message. */
-  reload: (options?: { silent?: boolean }) => Promise<void>;
+  reload: (options?: ReloadOptions) => Promise<void>;
+  /** Authoritative silent refresh of the active conversation's persisted
+   * message history. Preserves rendered messages, never flips `loading`,
+   * discards stale/out-of-order responses, and never surfaces a read failure
+   * as an apparent send error. */
+  refreshHistory: () => Promise<void>;
   /** Send `content` with the selected provider/model and refresh history.
    * `attachmentIds` names the draft attachments to link to this message.
    * Resolves with the classified error of a failed send (`null` on success). */
@@ -84,44 +96,75 @@ export function useConversation(
     Record<number, string>
   >({});
 
-  // The conversation this hook instance currently represents. Responses that
-  // arrive after the selection has moved to another conversation are stale and
-  // must never be applied: a slow history fetch for A cannot overwrite B's
-  // messages when B is selected (rapid conversation switching).
+  // The conversation this hook instance currently represents, plus a monotonic
+  // request sequence that invalidates both cross-conversation responses and
+  // out-of-order overlapping refreshes within the same conversation.
   const activeConversationRef = useRef<number | null>(null);
+  const reloadSeqRef = useRef<number>(0);
+  const initialLoadCompletedRef = useRef<boolean>(false);
+  const seenRunIdsRef = useRef<Set<number>>(new Set());
   const messagesRef = useRef<Message[]>([]);
   const turnThinkingRef = useRef<string>("");
   messagesRef.current = messages;
 
   const reload = useCallback(
-    async (options?: { silent?: boolean }): Promise<Message[] | undefined> => {
+    async (options?: ReloadOptions): Promise<Message[] | undefined> => {
+      // Guard before mutating sequence or state so a stale closure captured on
+      // a previous conversation (or before unmount) cannot invalidate the
+      // currently active conversation's in-flight load.
+      if (activeConversationRef.current !== conversationId) {
+        return undefined;
+      }
       const silent = options?.silent === true;
+      const suppressError =
+        options?.suppressError === true && initialLoadCompletedRef.current;
       if (conversationId === null) {
+        reloadSeqRef.current += 1;
         setMessages([]);
+        setLoading(false);
         return undefined;
       }
       const requestedId = conversationId;
+      const seq = ++reloadSeqRef.current;
       // A background refresh must not blank a populated thread: keep the
       // rendered messages and leave `loading` false while it is in flight.
       if (!silent) setLoading(true);
-      setError(null);
+      if (!suppressError) setError(null);
       try {
         const data = await conversationHistory(requestedId);
-        // Only the history belonging to the currently selected conversation may
-        // update visible state.
-        if (activeConversationRef.current !== requestedId) return undefined;
+        // Only the latest history request for the currently selected
+        // conversation may update visible state.
+        if (
+          activeConversationRef.current !== requestedId ||
+          reloadSeqRef.current !== seq
+        ) {
+          return undefined;
+        }
+        initialLoadCompletedRef.current = true;
         // Replace, never append: reopening/refreshing cannot duplicate messages.
         setMessages(data);
         return data;
       } catch (e) {
-        if (activeConversationRef.current !== requestedId) return undefined;
+        if (
+          activeConversationRef.current !== requestedId ||
+          reloadSeqRef.current !== seq
+        ) {
+          return undefined;
+        }
+        // Best-effort silent refresh must not clear rendered messages or turn
+        // an accepted request into an apparent send error, unless initial load
+        // has not yet completed.
+        if (suppressError) return undefined;
         // A failed background refresh keeps the rendered thread; the error is
         // still surfaced. A full reload keeps its existing blank-and-error.
         if (!silent) setMessages([]);
         setError(toCommandError(e));
         return undefined;
       } finally {
-        if (!silent && activeConversationRef.current === requestedId) {
+        if (
+          activeConversationRef.current === requestedId &&
+          reloadSeqRef.current === seq
+        ) {
           setLoading(false);
         }
       }
@@ -130,29 +173,47 @@ export function useConversation(
   );
 
   const reloadVoid = useCallback(
-    async (options?: { silent?: boolean }): Promise<void> => {
+    async (options?: ReloadOptions): Promise<void> => {
       await reload(options);
     },
     [reload]
   );
 
-  // Load history whenever the conversation is (re)selected. The ref is updated
-  // synchronously here, before the async reload can complete, so any in-flight
-  // response for a previous conversation is detected as stale.
+  const refreshHistory = useCallback(async (): Promise<void> => {
+    await reload({ silent: true, suppressError: true });
+  }, [reload]);
+
+  // Load history whenever the conversation is (re)selected. The refs are
+  // updated synchronously here, before the async reload can complete, so any
+  // in-flight response for a previous conversation (including A -> B -> A) is
+  // detected as stale.
   useEffect(() => {
     activeConversationRef.current = conversationId;
+    reloadSeqRef.current += 1;
+    initialLoadCompletedRef.current = false;
+    seenRunIdsRef.current.clear();
     setMessages([]);
     setError(null);
     if (conversationId !== null) {
-      reload();
+      void reload();
+    } else {
+      setLoading(false);
     }
+    return () => {
+      reloadSeqRef.current += 1;
+      initialLoadCompletedRef.current = false;
+      if (activeConversationRef.current === conversationId) {
+        activeConversationRef.current = null;
+      }
+    };
   }, [conversationId, reload]);
 
   // A run's terminal frame means its final assistant message is persisted:
   // re-read the active conversation's history so it appears without a
-  // conversation switch. Foreign-conversation frames are ignored by the same
-  // stale guard `useAgentRun` applies to its run list; `reload()` replaces
-  // the list rather than appending to it.
+  // conversation switch. The first `durable` frame for an unseen run id also
+  // silently reconciles persisted user turns for background-started runs
+  // (such as auto-advanced queued runs). Foreign-conversation frames are
+  // ignored; every reload replaces the list rather than appending to it.
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     let cancelled = false;
@@ -163,10 +224,22 @@ export function useConversation(
           "agent-run-event",
           (event) => {
             const payload = event.payload;
-            if (payload.type !== "finished") return;
-            if (payload.event.conversation_id !== activeConversationRef.current)
+            if (payload.type === "finished") {
+              if (
+                payload.event.conversation_id !== activeConversationRef.current
+              )
+                return;
+              seenRunIdsRef.current.add(payload.run_id);
+              void reload({ silent: true });
               return;
-            void reload({ silent: true });
+            }
+            if (payload.type === "durable") {
+              if (payload.conversation_id !== activeConversationRef.current)
+                return;
+              if (seenRunIdsRef.current.has(payload.run_id)) return;
+              seenRunIdsRef.current.add(payload.run_id);
+              void reload({ silent: true, suppressError: true });
+            }
           }
         );
         if (cancelled) stop();
@@ -294,6 +367,7 @@ export function useConversation(
     streamingThinking,
     thinkingByMessageId,
     reload: reloadVoid,
+    refreshHistory,
     send,
   };
 }
