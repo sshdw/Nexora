@@ -46,6 +46,7 @@ import {
   type AccessProfile,
   type CompactionResult,
   type ConnectionModelCapabilities,
+  type Message,
   type PlanDecisionKind,
   type PromptContextView,
 } from "../lib/tauri";
@@ -82,6 +83,131 @@ import IconButton from "./IconButton";
 import LoadingIndicator from "./LoadingIndicator";
 
 const AT_BOTTOM_THRESHOLD_PX = 48;
+
+export type ThreadItem =
+  | { kind: "message"; ts: number; message: Message }
+  | { kind: "run"; ts: number; run: AgentRunView };
+
+function runMatchesAssistant(run: AgentRunView, message: Message): boolean {
+  if (message.role !== "assistant") return false;
+  const finalText = run.final_content?.trim() ?? "";
+  return finalText.length > 0 && finalText === message.content.trim();
+}
+
+/** Merge persisted messages and agent runs in chronological turn order.
+ * Equal-second timestamps interleave `user -> run -> assistant` causally and
+ * tie-break runs by ascending `run_id` rather than preserving `listAgentRuns`'s
+ * newest-first order or bunching all messages ahead of all runs. */
+export function mergeThreadItems(
+  messages: readonly Message[],
+  runs: readonly AgentRunView[]
+): ThreadItem[] {
+  const sortedMessages = [...messages].sort(
+    (a, b) => a.created_at - b.created_at || a.id - b.id
+  );
+  const sortedRuns = [...runs].sort(
+    (a, b) =>
+      Math.floor(a.started_at) - Math.floor(b.started_at) ||
+      a.run_id - b.run_id
+  );
+
+  const items: ThreadItem[] = [];
+  let mi = 0;
+  let ri = 0;
+
+  while (mi < sortedMessages.length && ri < sortedRuns.length) {
+    const mTs = sortedMessages[mi].created_at;
+    const rTs = Math.floor(sortedRuns[ri].started_at);
+    if (mTs < rTs) {
+      const message = sortedMessages[mi++];
+      items.push({ kind: "message", ts: mTs, message });
+      continue;
+    }
+    if (rTs < mTs) {
+      const run = sortedRuns[ri++];
+      items.push({ kind: "run", ts: rTs, run });
+      continue;
+    }
+
+    const bucketMessages: Message[] = [];
+    while (mi < sortedMessages.length && sortedMessages[mi].created_at === mTs) {
+      bucketMessages.push(sortedMessages[mi++]);
+    }
+    const bucketRuns: AgentRunView[] = [];
+    while (
+      ri < sortedRuns.length &&
+      Math.floor(sortedRuns[ri].started_at) === rTs
+    ) {
+      bucketRuns.push(sortedRuns[ri++]);
+    }
+
+    let remainingUsers = 0;
+    for (let i = 0; i < bucketMessages.length; i += 1) {
+      if (bucketMessages[i].role === "user") remainingUsers += 1;
+    }
+
+    let bi = 0;
+    let bri = 0;
+
+    while (bi < bucketMessages.length && bucketMessages[bi].role !== "user") {
+      const message = bucketMessages[bi++];
+      const priorItem = items[items.length - 1];
+      const priorRunMatches =
+        priorItem?.kind === "run" && runMatchesAssistant(priorItem.run, message);
+      if (
+        !priorRunMatches &&
+        bri < bucketRuns.length &&
+        bucketRuns.length - bri > remainingUsers &&
+        runMatchesAssistant(bucketRuns[bri], message)
+      ) {
+        const run = bucketRuns[bri++];
+        items.push({ kind: "run", ts: rTs, run });
+      }
+      items.push({ kind: "message", ts: mTs, message });
+    }
+
+    while (bi < bucketMessages.length) {
+      const message = bucketMessages[bi++];
+      items.push({ kind: "message", ts: mTs, message });
+      if (message.role !== "user") continue;
+      remainingUsers -= 1;
+      if (bri >= bucketRuns.length) continue;
+
+      const remainingRuns = bucketRuns.length - bri;
+      const nextMessage = bucketMessages[bi];
+      const candidateRun = bucketRuns[bri];
+      const attachRunNow =
+        remainingRuns > remainingUsers ||
+        (nextMessage !== undefined &&
+          runMatchesAssistant(candidateRun, nextMessage)) ||
+        (nextMessage !== undefined &&
+          nextMessage.role === "user" &&
+          Boolean(candidateRun.last_steering?.trim()) &&
+          candidateRun.last_steering?.trim() === nextMessage.content.trim());
+
+      if (attachRunNow) {
+        const run = bucketRuns[bri++];
+        items.push({ kind: "run", ts: rTs, run });
+      }
+    }
+
+    while (bri < bucketRuns.length) {
+      const run = bucketRuns[bri++];
+      items.push({ kind: "run", ts: rTs, run });
+    }
+  }
+
+  while (mi < sortedMessages.length) {
+    const message = sortedMessages[mi++];
+    items.push({ kind: "message", ts: message.created_at, message });
+  }
+  while (ri < sortedRuns.length) {
+    const run = sortedRuns[ri++];
+    items.push({ kind: "run", ts: Math.floor(run.started_at), run });
+  }
+
+  return items;
+}
 
 export interface ConversationRunsSnapshot {
   conversationId: number;
@@ -201,7 +327,20 @@ export default function ConversationView({
     thinkingByMessageId = {},
     send,
     reload: reloadChat,
+    refreshHistory,
   } = useConversation(conversationId);
+  const refreshHistorySafe = useCallback(async (): Promise<void> => {
+    try {
+      if (refreshHistory) {
+        await refreshHistory();
+      } else {
+        await reloadChat({ silent: true, suppressError: true });
+      }
+    } catch {
+      // Best-effort silent refresh must never turn an accepted action into an
+      // apparent failure or mask an existing start error.
+    }
+  }, [refreshHistory, reloadChat]);
   const sending = chatSending || reviewSend?.pending === true;
   const waitingForUnmountedReview = useRef(false);
   useEffect(() => {
@@ -713,13 +852,17 @@ export default function ConversationView({
       if (wantsImplementation) {
         setPlanMode(false);
       }
-      await reloadAgent();
+      await Promise.allSettled([
+        ...(decision === "custom_reply" ? [refreshHistorySafe()] : []),
+        reloadAgent(),
+      ]);
     },
     [
       selectedProvider,
       selectedModel,
       effectiveEffort,
       applyPlanDecision,
+      refreshHistorySafe,
       reloadAgent,
     ]
   );
@@ -890,8 +1033,6 @@ export default function ConversationView({
     ) => {
       if (!content || !selectedProvider || !selectedModel) return;
       setCompactNotice(null);
-      shouldAutoScrollRef.current = true;
-      setShowScrollDown(false);
       const preserveDraft = options?.preserveDraft === true;
       const attachmentIds =
         overrideAttachmentIds ?? attachments.map((attachment) => attachment.id);
@@ -905,31 +1046,42 @@ export default function ConversationView({
         setAgentBusy(true);
         const submittedDraft = chatDraftRef.current;
         try {
-          await startAgentRun(
-            conversationId,
-            content,
-            selectedProvider,
-            selectedModel,
-            effectiveEffort,
-            useAgentMode && usePlanMode,
-            attachmentIds,
-            ...(references ? [references] : [])
-          );
+          try {
+            await startAgentRun(
+              conversationId,
+              content,
+              selectedProvider,
+              selectedModel,
+              effectiveEffort,
+              useAgentMode && usePlanMode,
+              attachmentIds,
+              ...(references ? [references] : [])
+            );
+          } catch (e) {
+            // Start failed: surface error, preserve unsent draft, and reconcile
+            // any persisted user turn / attachments / runs.
+            setAgentError(formatIpcError(e));
+            await Promise.allSettled([
+              refreshHistorySafe(),
+              refreshAttachments(),
+              reloadAgent(),
+              ...(hasAutomaticSkills ? [promptContext.refresh()] : []),
+            ]);
+            return;
+          }
           if (!preserveDraft) {
             clearAcceptedDraft(submittedDraft);
             promptContext.consumeSelection();
           }
-          // User message persisted before spawn; refresh both histories.
-          await Promise.all([refreshAttachments(), reloadAgent()]);
-          onMessageSent?.();
-        } catch (e) {
-          // Start failed: surface error, restore draft, and reload to show persisted state.
-          setAgentError(formatIpcError(e));
-          await Promise.all([
+          // User message persisted before spawn; silently refresh history,
+          // attachments, and runs without turning a refresh failure into an
+          // apparent send failure.
+          await Promise.allSettled([
+            refreshHistorySafe(),
             refreshAttachments(),
             reloadAgent(),
-            ...(hasAutomaticSkills ? [promptContext.refresh()] : []),
           ]);
+          onMessageSent?.();
         } finally {
           setAgentBusy(false);
         }
@@ -967,6 +1119,7 @@ export default function ConversationView({
       onMessageSent,
       promptContext,
       refreshAttachments,
+      refreshHistorySafe,
       reloadAgent,
       selectedModel,
       selectedProvider,
@@ -1017,14 +1170,30 @@ export default function ConversationView({
     setAgentError(null);
     setLiveActionBusy(true);
     try {
-      await clarifyRun(liveRunId, content);
+      try {
+        await clarifyRun(liveRunId, content);
+      } catch (e) {
+        setAgentError(formatIpcError(e));
+        await refreshHistorySafe();
+        return;
+      }
       setDraft("");
-    } catch (e) {
-      setAgentError(formatIpcError(e));
+      await refreshHistorySafe();
+      onMessageSent?.();
     } finally {
       setLiveActionBusy(false);
     }
-  }, [draft, liveRunId, liveActionBusy, clarifyRun, setDraft, attachments.length, promptContext.active]);
+  }, [
+    draft,
+    liveRunId,
+    liveActionBusy,
+    clarifyRun,
+    setDraft,
+    attachments.length,
+    promptContext.active,
+    refreshHistorySafe,
+    onMessageSent,
+  ]);
 
   const handleQueuePrompt = useCallback(async () => {
     const content = draft.trim();
@@ -1074,35 +1243,28 @@ export default function ConversationView({
 
   const handleRunNextQueued = useCallback(async () => {
     setAgentError(null);
+    let launchedRunId: number | null = null;
     try {
-      await runNextQueueItem();
-      await reloadAgent();
+      launchedRunId = await runNextQueueItem();
     } catch (e) {
       setAgentError(formatIpcError(e));
+      await Promise.allSettled([refreshHistorySafe(), reloadAgent()]);
+      return;
     }
-  }, [runNextQueueItem, reloadAgent]);
+    if (launchedRunId !== null) {
+      await Promise.allSettled([refreshHistorySafe(), reloadAgent()]);
+      onMessageSent?.();
+    } else {
+      await Promise.allSettled([reloadAgent()]);
+    }
+  }, [runNextQueueItem, refreshHistorySafe, reloadAgent, onMessageSent]);
 
   // Chronological thread: messages and agent runs interleaved by timestamp
   // (Task 5.1 DP-6). Memoized per AC-203 (review 03 §2): the array identity
   // is stable across renders that touch neither `messages` nor `runs`, so a
   // keystroke in the composer no longer rebuilds the whole thread.
-  const threadItems: Array<
-    | { kind: "message"; ts: number; message: (typeof messages)[number] }
-    | { kind: "run"; ts: number; run: (typeof runs)[number] }
-  > = useMemo(
-    () =>
-      [
-        ...messages.map((m) => ({
-          kind: "message" as const,
-          ts: m.created_at,
-          message: m,
-        })),
-        ...runs.map((r) => ({
-          kind: "run" as const,
-          ts: r.started_at,
-          run: r,
-        })),
-      ].sort((a, b) => a.ts - b.ts),
+  const threadItems = useMemo(
+    () => mergeThreadItems(messages, runs),
     [messages, runs]
   );
 
@@ -1222,7 +1384,7 @@ export default function ConversationView({
                   messages.some(
                     (m) =>
                       m.role === "assistant" &&
-                      m.created_at >= item.run.started_at &&
+                      m.created_at >= Math.floor(item.run.started_at) &&
                       m.content.trim() === runFinal
                   );
                 return (
