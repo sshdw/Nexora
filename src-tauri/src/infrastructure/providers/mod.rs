@@ -147,6 +147,79 @@ fn provider_schemas() -> Vec<(&'static str, &'static str, &'static [&'static str
 mod tests {
     use super::*;
 
+    fn expected_shortlist_for(provider: &str) -> &'static [&'static str] {
+        match provider {
+            "openai" => &["gpt-5", "gpt-4o", "o3", "o4-mini", "gpt-4.1"],
+            "anthropic" => &[
+                "claude-sonnet-4-20250514",
+                "claude-haiku-4-5-20251001",
+                "claude-opus-4-20250514",
+            ],
+            "gemini" => &[
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-2.5-flash-lite",
+                "gemini-flash-lite-latest",
+                "gemini-pro-latest",
+            ],
+            "openrouter" => &[
+                "inclusionai/ling-3.0-flash-fin:free",
+                "nvidia/nemotron-3.5-lightning:free",
+                "nvidia/nemotron-3-super-120b-a12b:free",
+                "cohere/north-mini-code:free",
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                "inclusionai/ling-3.0-flash-sante:free",
+                "inclusionai/ling-3.0-flash-vl:free",
+                "liquid/lfm-2.5-2.6b:free",
+            ],
+            "nvidia" => &[
+                "nvidia/nemotron-3-super-120b-a12b",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+                "meta/llama-3.2-11b-vision-instruct",
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+                "openai/gpt-oss-20b",
+            ],
+            "opencode_zen" => &[
+                "ling-3.0-flash-fin-free",
+                "nemotron-3-ultra-free",
+                "nemotron-3.5-lightning-free",
+                "big-pickle",
+                "mimo-v2.5-free",
+            ],
+            "deepseek" => &["deepseek-flash", "deepseek-v4-pro"],
+            "qwen" => &["qwen-max", "qwen-plus", "qwq-plus", "qwen-vl-max"],
+            "zai" => &["glm-4.5", "glm-4.5-air", "glm-4-plus"],
+            "minimax" => &["MiniMax-M1", "MiniMax-Text-01"],
+            "moonshot" => &[
+                "kimi-k2-0711-preview",
+                "kimi-thinking-preview",
+                "moonshot-v1-128k",
+                "moonshot-v1-128k-vision-preview",
+            ],
+            "groq" => &[
+                "llama-3.3-70b-versatile",
+                "openai/gpt-oss-120b",
+                "openai/gpt-oss-20b",
+                "qwen/qwen3-32b",
+                "llama-3.1-8b-instant",
+            ],
+            "xai" => &["grok-3", "grok-3-mini", "grok-4.7"],
+            "mistral" => &[
+                "mistral-large-latest",
+                "magistral-medium-latest",
+                "codestral-latest",
+                "pixtral-large-latest",
+            ],
+            "openai_compat"
+            | "chatgpt_subscription"
+            | "ollama"
+            | "lmstudio"
+            | "llama_cpp"
+            | "local_openai_compatible" => &[],
+            other => panic!("unexpected provider in supported_providers(): {other}"),
+        }
+    }
+
     #[test]
     fn supported_providers_list() {
         let providers = supported_providers();
@@ -181,33 +254,67 @@ mod tests {
             ]
         );
         for provider in &providers {
-            let expected = match provider.name.as_str() {
-                "openrouter" => 8,
-                "openai" | "gemini" | "nvidia" | "opencode_zen" | "groq" => 5,
-                "qwen" | "moonshot" | "mistral" => 4,
-                "deepseek" | "minimax" => 2,
-                "openai_compat"
-                | "chatgpt_subscription"
-                | "ollama"
-                | "lmstudio"
-                | "llama_cpp"
-                | "local_openai_compatible" => 0,
-                _ => 3,
-            };
+            let expected_models = expected_shortlist_for(provider.name.as_str());
+            let actual_models: Vec<&str> = provider.models.iter().map(String::as_str).collect();
             assert_eq!(
-                provider.models.len(),
-                expected,
-                "provider '{}' must list {expected} models, got {}",
-                provider.name,
-                provider.models.len()
+                actual_models, expected_models,
+                "provider '{}' shortlist must match exact PR 01 reviewed wire IDs",
+                provider.name
             );
-            if expected == 0 {
+            if expected_models.is_empty() {
                 continue;
             }
             assert!(
                 !provider.models[0].is_empty(),
                 "provider '{}' default model must be non-empty",
                 provider.name
+            );
+        }
+
+        let static_pair_count: usize = providers.iter().map(|p| p.models.len()).sum();
+        assert_eq!(
+            static_pair_count, 58,
+            "14 static providers preserve all 58 baseline pairs while 6 dynamic paths stay empty"
+        );
+    }
+
+    #[test]
+    fn unpromoted_candidates_are_not_offered_or_assigned_zero_rates() {
+        let providers = supported_providers();
+        let unpromoted = [
+            ("openai", "gpt-6.2-sol"),
+            ("openai", "gpt-6-luna"),
+            ("openai", "gpt-5.6-terra"),
+            ("anthropic", "claude-sonnet-5-5"),
+            ("anthropic", "claude-opus-4-8"),
+            ("gemini", "gemini-4-neon"),
+            ("gemini", "gemini-3.5-flash-lite"),
+            ("gemini", "gemini-3.8-flash"),
+            ("openrouter", "scaledown/toolcall-fast:free"),
+            ("nvidia", "moonshotai/kimi-k3.1-pro"),
+            ("opencode_zen", "deepseek-v4.1-flash-free"),
+            ("qwen", "qwen4-max"),
+            ("qwen", "qwen3.7-plus"),
+            ("zai", "glm-5.4"),
+            ("minimax", "MiniMax-M4"),
+            ("moonshot", "kimi-k3.1-pro"),
+            ("groq", "qwen/qwen3.8-27b"),
+            ("mistral", "mistral-large-4"),
+            ("mistral", "mistral-large-4-0"),
+        ];
+        for (provider_name, model_id) in unpromoted {
+            let provider = providers
+                .iter()
+                .find(|p| p.name == provider_name)
+                .unwrap_or_else(|| panic!("provider '{provider_name}' missing"));
+            assert!(
+                !provider.models.iter().any(|m| m == model_id),
+                "unpromoted candidate {provider_name}/{model_id} must not be in supported_providers()"
+            );
+            assert_eq!(
+                rate_for_model(provider_name, model_id),
+                None,
+                "unpromoted candidate {provider_name}/{model_id} must not invent a rate"
             );
         }
     }
