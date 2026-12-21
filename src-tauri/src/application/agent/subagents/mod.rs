@@ -1173,6 +1173,7 @@ impl SubagentManager {
         let child_usable_input_budget = child_caps
             .effective_input_budget(child_requested_output, 0)
             .available_prompt_tokens;
+        let child_tools_supported = child_caps.supports_tools;
 
         let mgr = Arc::clone(self);
         let id_owned = subagent_id.to_string();
@@ -1197,6 +1198,7 @@ impl SubagentManager {
                     timeout_secs,
                     child_context_limit,
                     child_usable_input_budget,
+                    child_tools_supported,
                 );
             });
 
@@ -1245,6 +1247,7 @@ impl SubagentManager {
         timeout_secs: u64,
         child_context_limit: u64,
         child_usable_input_budget: Option<u64>,
+        child_tools_supported: bool,
     ) {
         let child_workspace: PathBuf = worktree.as_ref().map_or_else(
             || self.config.workspace_root.clone(),
@@ -1412,6 +1415,7 @@ impl SubagentManager {
             .with_history(prior_history)
             .with_context_limit(child_context_limit)
             .with_usable_input_budget(child_usable_input_budget)
+            .with_tools_supported(child_tools_supported)
             .with_run_flags(self.config.run_flags)
             .with_event_sender(child_tx);
 

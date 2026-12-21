@@ -176,6 +176,10 @@ pub(crate) struct AgentRunner<'a> {
     /// [`crate::application::capabilities::ConnectionModelCapabilities::effective_input_budget`].
     /// When `None`, falls back to [`compaction::usable_context_tokens`].
     usable_input_budget_tokens: Option<u64>,
+    /// Optional explicit override for whether tool schemas will be serialized
+    /// on the wire for this run. When `None`, resolved via
+    /// [`crate::application::capabilities::resolve_wire_tools_supported`].
+    tools_supported_override: Option<bool>,
     /// Per-request model selection overrides (temperature / output-token
     /// cap). `None` (the default) keeps the historical wire shape; applied
     /// via [`Self::with_model_config`] and threaded into every provider
@@ -282,6 +286,7 @@ impl<'a> AgentRunner<'a> {
             assembly_stage: None,
             context_limit_tokens: None,
             usable_input_budget_tokens: None,
+            tools_supported_override: None,
             model_config: None,
             run_flags: RunFlags::default(),
             checkpoint_ctx: None,
@@ -593,6 +598,14 @@ impl<'a> AgentRunner<'a> {
     #[must_use]
     pub(crate) fn with_usable_input_budget(mut self, usable_input_budget: Option<u64>) -> Self {
         self.usable_input_budget_tokens = usable_input_budget;
+        self
+    }
+
+    /// Declare whether the selected `(provider, model)` serializes tool schemas
+    /// on the wire so token budgeting charges only overhead actually sent.
+    #[must_use]
+    pub(crate) fn with_tools_supported(mut self, tools_supported: bool) -> Self {
+        self.tools_supported_override = Some(tools_supported);
         self
     }
 
@@ -939,7 +952,14 @@ impl<'a> AgentRunner<'a> {
         // trigger dormant; reactive overflow recovery needs no window).
         let mut governor = ContextGovernor::new();
         let context_limit = self.context_limit_tokens.unwrap_or(0);
-        let tools_overhead_tokens = estimate_tools_tokens(&tools);
+        let tools_on_wire = self.tools_supported_override.unwrap_or_else(|| {
+            crate::application::capabilities::resolve_wire_tools_supported(provider, model, None)
+        });
+        let tools_overhead_tokens = if tools_on_wire {
+            estimate_tools_tokens(&tools)
+        } else {
+            0
+        };
         let plan_overhead_tokens = if self.is_plan {
             compaction::estimate_tokens(prompts::PLAN_MODE_INSTRUCTIONS)
         } else {
@@ -949,13 +969,11 @@ impl<'a> AgentRunner<'a> {
         let raw_usable_budget = self
             .usable_input_budget_tokens
             .unwrap_or_else(|| compaction::usable_context_tokens(context_limit));
-        let usable_budget = if self.usable_input_budget_tokens.is_some() || context_limit > 0 {
-            raw_usable_budget.saturating_sub(tools_overhead_tokens)
-        } else {
-            0
-        };
-        let opening_usable_budget = self.usable_input_budget_tokens.map(|_| {
-            usable_budget
+        let has_explicit_budget = self.usable_input_budget_tokens.is_some()
+            || (context_limit > 0 && raw_usable_budget > 0);
+        let opening_usable_budget = has_explicit_budget.then(|| {
+            raw_usable_budget
+                .saturating_sub(tools_overhead_tokens)
                 .saturating_sub(plan_overhead_tokens)
                 .saturating_sub(attachments_overhead_tokens)
         });
@@ -1005,31 +1023,43 @@ impl<'a> AgentRunner<'a> {
                 }
             }
         }
+        // Whole-request opening estimate: messages (including plan instructions,
+        // live prompt context, and text attachments) + binary attachments +
+        // wire tool schemas. Both numerator and denominator use whole-request
+        // accounting so the governor never double-subtracts overhead.
+        let binary_att_overhead = estimate_binary_attachments_tokens(&self.current_attachments);
+        let opening_whole_request_tokens = assembly::messages_size_tokens(&messages)
+            .saturating_add(binary_att_overhead)
+            .saturating_add(tools_overhead_tokens);
+        // Hard opening bound: if fixed overhead (system + plan + attachments +
+        // wire tools) exceeds the known usable input budget (including a known
+        // zero budget), refuse to send an over-budget payload.
+        if self.run_flags.assembly
+            && has_explicit_budget
+            && opening_whole_request_tokens > raw_usable_budget
+        {
+            observe_transition(RunState::Running, RunState::Failed);
+            return Err(AgentError::ContextExhausted);
+        }
+        let governor_usable_budget = if has_explicit_budget {
+            raw_usable_budget
+        } else {
+            0
+        };
         // Size-seed the existing threshold path: when the assembled opening
         // window itself crosses 0.8, the next step boundary compacts through
         // the unchanged governor/decide + compaction-event path (the usage is
         // seeded exactly once via the hook; a run without an explicit window
         // stays dormant and the first real turn overwrites the seed). Part of
         // the smart-assembly path: skipped with the `assembly` flag off.
-        let binary_att_overhead = estimate_binary_attachments_tokens(&self.current_attachments);
-        let hook_usable_budget = if usable_budget > 0 {
-            usable_budget
-        } else {
-            // Known window whose remaining usable budget after overhead is 0:
-            // keep proactive compaction armed with a 1-token floor instead of
-            // disabling it.
-            u64::from(self.usable_input_budget_tokens.is_some() && context_limit > 0)
-        };
-        if self.run_flags.assembly && hook_usable_budget > 0 {
-            let estimated =
-                assembly::messages_size_tokens(&messages).saturating_add(binary_att_overhead);
+        if self.run_flags.assembly && governor_usable_budget > 0 {
             let mut hook = ProactiveHook::new();
             // Loud terminal arm: a fresh hook cannot have fired, so an
             // `Err` here is a model bug — surface it through the existing
             // `ContextExhausted` terminal instead of silently proceeding.
-            match hook.poll_usable(estimated, hook_usable_budget) {
+            match hook.poll_usable(opening_whole_request_tokens, governor_usable_budget) {
                 Ok(true) => governor.observe(Some(TokenUsage {
-                    input_tokens: estimated,
+                    input_tokens: opening_whole_request_tokens,
                     output_tokens: 0,
                     cached_tokens: 0,
                 })),
@@ -1106,8 +1136,11 @@ impl<'a> AgentRunner<'a> {
             let live_context_tokens = live_context
                 .as_deref()
                 .map_or(0, compaction::estimate_tokens);
-            let turn_usable_budget = if hook_usable_budget > 0 {
-                usable_budget.saturating_sub(live_context_tokens).max(1)
+            let compaction_usable_budget = if governor_usable_budget > 0 {
+                governor_usable_budget
+                    .saturating_sub(tools_overhead_tokens)
+                    .saturating_sub(live_context_tokens)
+                    .max(1)
             } else {
                 0
             };
@@ -1117,7 +1150,7 @@ impl<'a> AgentRunner<'a> {
                     model,
                     credential,
                     token: control.map_or(&idle_token, RunControl::token),
-                    usable_budget: turn_usable_budget,
+                    usable_budget: compaction_usable_budget,
                 };
                 self.execute_compaction_cycle(
                     &mut messages,
@@ -1127,7 +1160,7 @@ impl<'a> AgentRunner<'a> {
                     &mut record,
                 )?;
             }
-            match governor.decide_usable(&messages, turn_usable_budget) {
+            match governor.decide_usable(&messages, governor_usable_budget) {
                 ContextAction::Proceed => {}
                 ContextAction::Exhausted => {
                     observe_transition(RunState::Running, RunState::Failed);
@@ -1139,7 +1172,7 @@ impl<'a> AgentRunner<'a> {
                         model,
                         credential,
                         token: control.map_or(&idle_token, RunControl::token),
-                        usable_budget: turn_usable_budget,
+                        usable_budget: compaction_usable_budget,
                     };
                     self.execute_compaction_cycle(
                         &mut messages,
@@ -1249,7 +1282,7 @@ impl<'a> AgentRunner<'a> {
                         model,
                         credential,
                         token,
-                        usable_budget,
+                        usable_budget: compaction_usable_budget,
                     };
                     self.execute_compaction_cycle(
                         &mut messages,
@@ -3006,7 +3039,8 @@ mod tests {
             }])
             .with_context_limit(400_000)
             .with_usable_input_budget(Some(12_000))
-            .run("openai", "m", "cred", "continue hook task")
+            .with_tools_supported(true)
+            .run("openai", "gpt-5", "cred", "continue hook task")
             .expect("hook run completes");
         assert_eq!(ans_hook, "after opening hook");
         let hook_reqs = fake_hook.requests.borrow();
@@ -3026,6 +3060,113 @@ mod tests {
                 .any(|m| m.content.contains("opening hook summary")),
             "second executor call must receive the compacted summary from the opening hook"
         );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn pr03_r4_opening_over_budget_overhead_and_known_zero_fail_without_sending() {
+        let ws = temp_workspace();
+
+        // 1. Known-zero usable input budget must refuse to send any request.
+        let fake_zero = FakeExecutor::new(vec![Ok(usage_response("must not run", 10, 10))]);
+        let err_zero = AgentRunner::new(&fake_zero, &ws)
+            .with_context_limit(4_096)
+            .with_usable_input_budget(Some(0))
+            .run("openai", "m", "cred", "hello")
+            .expect_err("known-zero usable input budget must fail with ContextExhausted");
+        assert!(matches!(err_zero, AgentError::ContextExhausted));
+        assert!(
+            fake_zero.requests.borrow().is_empty(),
+            "known-zero budget must not send an over-budget payload to the provider"
+        );
+
+        // 2. Fixed overhead (system + plan + large attachment) exceeding a positive
+        //    usable budget must fail with ContextExhausted instead of trimming the
+        //    user prompt to empty and still sending the unfitted full payload.
+        let fake_over = FakeExecutor::new(vec![Ok(usage_response("must not run", 10, 10))]);
+        let err_over = AgentRunner::new(&fake_over, &ws)
+            .with_plan(true)
+            .with_attachments(vec![crate::application::execution::AiAttachment {
+                file_name: "huge.txt".to_string(),
+                mime_type: Some("text/plain".to_string()),
+                file_size_bytes: Some(8_000),
+                payload: crate::application::execution::AiAttachmentPayload::Text(
+                    "x".repeat(8_000),
+                ),
+            }])
+            .with_context_limit(4_096)
+            .with_usable_input_budget(Some(600))
+            .run("openai", "m", "cred", "summarize this")
+            .expect_err("over-budget fixed overhead must fail with ContextExhausted");
+        assert!(matches!(err_over, AgentError::ContextExhausted));
+        assert!(
+            fake_over.requests.borrow().is_empty(),
+            "over-budget opening overhead must not send an unfitted request"
+        );
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn pr03_r4_tools_omitted_on_wire_are_not_charged_and_governor_uses_whole_request_accounting() {
+        let ws = temp_workspace();
+
+        // 1. Model with tools omitted on wire (`tools_supported = false`) must NOT
+        //    be charged tool-schema overhead during opening fit. A 1,000-token budget
+        //    is smaller than the built-in tool schemas (~1,800 tokens), yet easily
+        //    fits the system prompt + user request (~300 tokens).
+        let fake_no_tools = FakeExecutor::new(vec![Ok(usage_response("no-tools ok", 300, 10))]);
+        let ans_no_tools = AgentRunner::new(&fake_no_tools, &ws)
+            .with_context_limit(8_192)
+            .with_usable_input_budget(Some(1_000))
+            .with_tools_supported(false)
+            .run(
+                "nvidia",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+                "cred",
+                "keep this exact goal",
+            )
+            .expect("model without wire tools must fit without schema overhead");
+        assert_eq!(ans_no_tools, "no-tools ok");
+        let reqs_no_tools = fake_no_tools.requests.borrow();
+        assert_eq!(reqs_no_tools.len(), 1);
+        assert!(
+            reqs_no_tools[0]
+                .messages
+                .iter()
+                .any(|m| m.content.contains("keep this exact goal")),
+            "user request must not be truncated by unserialized tool schemas"
+        );
+
+        // 2. Whole-request governor accounting: when usable_input_budget = 10,000,
+        //    tools_supported = true (~1,800 tokens), and live prompt context (~2,000 tokens),
+        //    provider-reported whole-request usage of 7,000 tokens is 70% (< 80%) and
+        //    MUST NOT trigger premature compaction by subtracting tools & live_context twice.
+        let mut history = history_exchange("f1", &format!("OLD-F1 {}", "a".repeat(2_000)));
+        history.extend(history_exchange(
+            "f2",
+            &format!("NEW-F2 {}", "b".repeat(2_000)),
+        ));
+        let fake_gov = FakeExecutor::new(vec![
+            Ok(usage_tool_response("t0", 7_000, 10)),
+            Ok(usage_response("no premature compact", 7_100, 10)),
+        ]);
+        let live_ctx = "selected ".repeat(900);
+        let ans_gov = AgentRunner::new(&fake_gov, &ws)
+            .with_history(history)
+            .with_prompt_context(Some(live_ctx))
+            .with_context_limit(30_000)
+            .with_usable_input_budget(Some(10_000))
+            .with_tools_supported(true)
+            .run("openai", "gpt-5", "cred", "continue")
+            .expect("governor run completes");
+        assert_eq!(ans_gov, "no premature compact");
+        assert_eq!(
+            fake_gov.requests.borrow().len(),
+            2,
+            "7,000 / 10,000 whole-request usage must not prematurely compact by double-subtracting tools and live context"
+        );
+
         let _ = fs::remove_dir_all(&ws);
     }
 }

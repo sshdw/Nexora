@@ -533,12 +533,20 @@ fn anthropic_request_with_overrides(
     } else {
         Vec::new()
     };
-    let max_tokens = request
+    let resolved_max_output = crate::application::capabilities::resolve_model_capabilities_opt_db(
+        None,
+        PROVIDER_NAME,
+        &request.model,
+    )
+    .max_output_tokens
+    .filter(|&n| n > 0);
+    let base_max_tokens = request
         .model_config
         .as_ref()
         .and_then(|cfg| cfg.max_tokens)
         .filter(|&n| n > 0)
         .unwrap_or(DEFAULT_MAX_TOKENS);
+    let max_tokens = resolved_max_output.map_or(base_max_tokens, |cap| base_max_tokens.min(cap));
     let raw_effort = request
         .model_config
         .as_ref()
@@ -2676,5 +2684,48 @@ mod tests {
             exec_allow.manual_tools_overrides(),
         );
         assert_eq!(allowed.tools.len(), 1);
+    }
+
+    #[test]
+    fn pr03_r4_anthropic_max_tokens_clamps_to_lower_resolved_output_cap() {
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+        };
+        use crate::infrastructure::providers::metadata::{
+            ApiModelMetadata, ContextWindowSemantics,
+        };
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        cache_api_metadata(
+            PROVIDER_NAME,
+            &[ApiModelMetadata {
+                model_id: "claude-low-out".to_string(),
+                context_window: Some(16_384),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                max_output_tokens: Some(512),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        let mut req = sample_request();
+        req.model = "claude-low-out".to_string();
+        req.model_config = None;
+
+        let ns = anthropic_request_with_overrides(&req, None, None);
+        let mut st = anthropic_request_with_overrides(&req, None, None);
+        st.stream = Some(true);
+        assert_eq!(
+            ns.max_tokens, 512,
+            "non-streaming Anthropic max_tokens must clamp to lower resolved max_output_tokens"
+        );
+        assert_eq!(
+            st.max_tokens, 512,
+            "streaming Anthropic max_tokens must clamp to lower resolved max_output_tokens"
+        );
+
+        clear_api_metadata_cache();
     }
 }

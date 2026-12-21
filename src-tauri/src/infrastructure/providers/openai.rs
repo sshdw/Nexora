@@ -693,6 +693,18 @@ impl OpenAiExecutor {
         body
     }
 
+    #[cfg(test)]
+    pub(crate) fn serialize_wire_requests_for_test(
+        &self,
+        request: &AiRequest,
+    ) -> (serde_json::Value, serde_json::Value) {
+        let ns = serde_json::to_value(self.build_chat_completion_request(request))
+            .expect("serialize non-streaming request");
+        let st = serde_json::to_value(self.build_stream_chat_completion_request(request))
+            .expect("serialize streaming request");
+        (ns, st)
+    }
+
     /// Resolve whether `tools` should be serialized in `/v1/chat/completions`
     /// for `model`.
     ///
@@ -3836,6 +3848,7 @@ mod tests {
                     "max".to_string(),
                     "vendor_turbo".to_string(),
                 ]),
+                reported_effort_evidence: None,
                 supports_thinking: Some(true),
                 supports_attachments: Some(false),
                 supports_tools: Some(true),
@@ -3885,9 +3898,7 @@ mod tests {
         use crate::application::capabilities::{
             cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
         };
-        use crate::infrastructure::providers::metadata::{
-            ApiModelMetadata, ContextWindowSemantics,
-        };
+        use crate::infrastructure::providers::metadata::ApiModelMetadata;
 
         let _guard = TEST_CACHE_MUTEX
             .lock()
@@ -3899,13 +3910,8 @@ mod tests {
             "openai",
             &[ApiModelMetadata {
                 model_id: "gpt-5".to_string(),
-                context_window: None,
-                context_window_semantics: None,
-                max_output_tokens: None,
-                supported_efforts: None,
-                supports_thinking: None,
-                supports_attachments: None,
                 supports_tools: Some(false),
+                ..ApiModelMetadata::default()
             }],
         );
         let sample_tool = ToolDefinition {
@@ -3944,31 +3950,13 @@ mod tests {
 
         // 2. Unlisted rich NVIDIA Kimi with API supports_tools=true MUST serialize tools;
         //    sparse unlisted NVIDIA Ultra with supports_tools=None MUST omit tools.
-        cache_api_metadata(
-            "nvidia",
-            &[
-                ApiModelMetadata {
-                    model_id: "moonshotai/kimi-k3.1-pro".to_string(),
-                    context_window: Some(1_048_576),
-                    context_window_semantics: Some(ContextWindowSemantics::Combined),
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    supports_thinking: Some(true),
-                    supports_attachments: None,
-                    supports_tools: Some(true),
-                },
-                ApiModelMetadata {
-                    model_id: "nvidia/llama-3.1-nemotron-ultra-253b-v1".to_string(),
-                    context_window: None,
-                    context_window_semantics: None,
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    supports_thinking: None,
-                    supports_attachments: None,
-                    supports_tools: None,
-                },
-            ],
-        );
+        // 2. Shared P1 NVIDIA fixture: rich Kimi (tools=true) serializes tools;
+        //    sparse Ultra (`nvidia/nemotron-3-ultra-550b-a55b`) omits tools.
+        let p1_parsed = crate::infrastructure::providers::metadata::parse_openai_models_metadata(
+            crate::application::capabilities::tests::P1_NVIDIA_FIXTURE_JSON,
+        )
+        .expect("parse shared P1 fixture");
+        cache_api_metadata("nvidia", &p1_parsed);
         let nvidia_exec = OpenAiExecutor::compatible(
             "nvidia",
             "https://integrate.api.nvidia.com/v1/chat/completions".to_string(),
@@ -3991,8 +3979,8 @@ mod tests {
 
         let ultra_req = AiRequest {
             provider: "nvidia".to_string(),
-            model: "nvidia/llama-3.1-nemotron-ultra-253b-v1".to_string(),
-            ..gpt5_req
+            model: "nvidia/nemotron-3-ultra-550b-a55b".to_string(),
+            ..gpt5_req.clone()
         };
         let ultra_ns = serde_json::to_value(nvidia_exec.build_chat_completion_request(&ultra_req))
             .expect("serialize ultra");
@@ -4000,12 +3988,29 @@ mod tests {
             serde_json::to_value(nvidia_exec.build_stream_chat_completion_request(&ultra_req))
                 .expect("serialize ultra stream");
         assert!(
-            ultra_ns.get("tools").is_none(),
-            "sparse Ultra must omit tools"
+            ultra_ns.get("tools").is_some(),
+            "exact catalog Ultra preserves BuiltInCatalog tools on sparse API row"
+        );
+        assert_eq!(ultra_ns.get("tools"), ultra_st.get("tools"));
+
+        let unlisted_req = AiRequest {
+            provider: "nvidia".to_string(),
+            model: "nvidia/unlisted-sparse-model".to_string(),
+            ..gpt5_req
+        };
+        let unlisted_ns =
+            serde_json::to_value(nvidia_exec.build_chat_completion_request(&unlisted_req))
+                .expect("serialize unlisted");
+        let unlisted_st =
+            serde_json::to_value(nvidia_exec.build_stream_chat_completion_request(&unlisted_req))
+                .expect("serialize unlisted stream");
+        assert!(
+            unlisted_ns.get("tools").is_none(),
+            "sparse unlisted model must omit tools"
         );
         assert!(
-            ultra_st.get("tools").is_none(),
-            "streaming sparse Ultra must omit tools"
+            unlisted_st.get("tools").is_none(),
+            "streaming sparse unlisted model must omit tools"
         );
 
         clear_api_metadata_cache();

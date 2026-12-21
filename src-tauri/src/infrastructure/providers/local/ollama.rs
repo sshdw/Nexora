@@ -160,6 +160,7 @@ pub(crate) fn parse_ollama_show(
         context_window_semantics: context_window.map(|_| ContextWindowSemantics::Combined),
         max_output_tokens: None,
         supported_efforts,
+        reported_effort_evidence: None,
         supports_thinking,
         supports_attachments,
         supports_tools,
@@ -257,13 +258,7 @@ pub(crate) fn discover_ollama_models(
             } else {
                 ApiModelMetadata {
                     model_id: model_id.clone(),
-                    context_window: None,
-                    context_window_semantics: None,
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    supports_thinking: None,
-                    supports_attachments: None,
-                    supports_tools: None,
+                    ..ApiModelMetadata::default()
                 }
             }
         };

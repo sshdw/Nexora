@@ -106,6 +106,7 @@ pub(crate) fn parse_lmstudio_v1_models(
             context_window_semantics: context_window.map(|_| ContextWindowSemantics::Combined),
             max_output_tokens: None,
             supported_efforts,
+            reported_effort_evidence: None,
             supports_thinking,
             supports_attachments,
             supports_tools,

@@ -495,9 +495,7 @@ pub(crate) fn conversation_context_stats_for_selection(
     let total_tokens = input_tokens.saturating_add(output_tokens);
     let total_cost_micro_usd =
         pricing::cost_micro_for_model(model.as_deref().unwrap_or(""), input_tokens, output_tokens);
-    let effective_denominator = safe_input_capacity
-        .filter(|&v| v > 0)
-        .unwrap_or(context_limit);
+    let effective_denominator = safe_input_capacity.unwrap_or(context_limit);
     let usage_percent = if effective_denominator == 0 {
         0.0
     } else {
@@ -1287,13 +1285,9 @@ mod tests {
             "nvidia",
             &[ApiModelMetadata {
                 model_id: "nvidia/partial-no-window".to_string(),
-                context_window: None,
-                context_window_semantics: None,
-                max_output_tokens: None,
-                supported_efforts: None,
                 supports_thinking: Some(true),
-                supports_attachments: None,
                 supports_tools: Some(true),
+                ..ApiModelMetadata::default()
             }],
         );
         let partial = conversation_context_stats_for_selection(
@@ -1408,6 +1402,73 @@ mod tests {
         assert_eq!(unknown.safe_input_capacity, None);
         assert_eq!(unknown.context_limit, 0);
         assert!(unknown.usage_percent.abs() < f64::EPSILON);
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r4_known_zero_safe_input_capacity_stays_honest_instead_of_raw_window() {
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+        };
+        use crate::infrastructure::providers::metadata::{
+            ApiModelMetadata, ContextWindowSemantics,
+        };
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        let db = in_memory_database();
+        let conv_id = seed_conversation(&db, "Known zero safe capacity");
+        let runs = AgentRunRepository::new(&db);
+        let run_id = runs
+            .create_run(Some(conv_id), "claude-tiny", "supervised")
+            .expect("create run");
+        runs.append_step(
+            run_id,
+            1,
+            "model_turn",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(512),
+            Some(0),
+        )
+        .expect("append step");
+
+        // Combined window 1024 on Anthropic where DEFAULT_MAX_TOKENS is 1024 ->
+        // safe_input_capacity == Some(0). Stats MUST NOT fall back to raw 1024
+        // (which would falsely report 50.0% usage).
+        cache_api_metadata(
+            "anthropic",
+            &[ApiModelMetadata {
+                model_id: "claude-tiny".to_string(),
+                context_window: Some(1_024),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        let stats = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("anthropic"),
+            Some("claude-tiny"),
+        )
+        .expect("known zero stats");
+        assert_eq!(stats.context_window, Some(1_024));
+        assert_eq!(stats.safe_input_capacity, Some(0));
+        assert!(
+            stats.usage_percent.abs() < f64::EPSILON,
+            "known-zero safe_input_capacity must not divide by raw context_limit, got {}",
+            stats.usage_percent
+        );
 
         clear_api_metadata_cache();
     }

@@ -204,16 +204,11 @@ impl ConnectionModelCapabilities {
                     (Some(req), Some(cap)) => u64::from(req.min(cap)),
                     (Some(req), None) => u64::from(req),
                     (None, Some(cap)) => u64::from(cap),
-                    // When output ceiling is unknown on a small combined window (<= 20k,
-                    // e.g. 8192), cap the default reserve to 25% of the window rather than
-                    // saturating `safe_input_capacity` to 0 and disabling compaction.
-                    (None, None) => {
-                        if window_u64 > compaction::COMPACTION_RESERVED_TOKENS {
-                            compaction::COMPACTION_RESERVED_TOKENS
-                        } else {
-                            window_u64 / 4
-                        }
-                    }
+                    // When output ceiling is unknown on a combined window, reserve 25% of
+                    // the window capped at `COMPACTION_RESERVED_TOKENS` (20k) so usable
+                    // input stays continuous and monotonically non-decreasing across every
+                    // window size (including the 20,000 -> 20,001 boundary).
+                    (None, None) => (window_u64 / 4).min(compaction::COMPACTION_RESERVED_TOKENS),
                 };
                 let safe_input = window_u64.saturating_sub(reserved);
                 EffectiveInputBudget {
@@ -438,13 +433,20 @@ pub(crate) fn resolve_wire_effort_for_connection(
         return None;
     }
     let candidate = parsed.as_str();
+    let caps = resolve_model_capabilities_opt_db(None, connection_id, model_id);
+    // An explicit non-Unknown thinking denial (e.g. API `supports_thinking: false`)
+    // outranks a bare manual effort list on the wire.
+    if !caps.supports_thinking
+        && caps.field_provenance.supports_thinking != CapabilityProvenance::Unknown
+    {
+        return None;
+    }
     if let Some(manual_supported) = manual_effort_overrides.and_then(|map| map.get(model_id)) {
         return manual_supported
             .iter()
             .any(|e| e == candidate)
             .then_some(parsed);
     }
-    let caps = resolve_model_capabilities_opt_db(None, connection_id, model_id);
     caps.supported_efforts
         .iter()
         .any(|e| e == candidate)
@@ -511,20 +513,19 @@ pub(crate) fn manual_effort_overrides_for_connection(
     connection_id: &str,
 ) -> BTreeMap<String, Vec<String>> {
     let prefix = format!("{connection_id}::");
-    read_effective_overrides(db)
-        .into_iter()
+    let overrides = read_effective_overrides(db);
+    overrides
+        .iter()
         .filter_map(|(key, ov)| {
             let model = key.strip_prefix(&prefix)?;
             if model.is_empty() {
                 return None;
             }
-            let efforts = if ov.supports_thinking == Some(false) {
-                Vec::new()
-            } else {
-                let raw_efforts = ov.supported_efforts?;
-                filter_encodable_efforts(connection_id, &raw_efforts)
-            };
-            Some((model.to_string(), efforts))
+            if ov.supports_thinking != Some(false) && ov.supported_efforts.is_none() {
+                return None;
+            }
+            let resolved = resolve_capabilities_with_overrides(connection_id, model, &overrides);
+            Some((model.to_string(), resolved.supported_efforts))
         })
         .collect()
 }
@@ -904,22 +905,34 @@ fn resolve_capabilities_with_overrides(
             resolved.max_output_tokens = Some(mot);
             resolved.field_provenance.max_output_tokens = CapabilityProvenance::ApiMetadata;
         }
-        if meta.supports_thinking == Some(false) {
-            resolved.reported_effort_evidence = meta
-                .supported_efforts
-                .as_deref()
-                .map(sanitize_effort_evidence)
-                .unwrap_or_default();
-            resolved.supported_efforts.clear();
-            resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
-        } else if let Some(efforts) = &meta.supported_efforts {
-            resolved.reported_effort_evidence = sanitize_effort_evidence(efforts);
-            resolved.supported_efforts = filter_encodable_efforts(connection_id, efforts);
-            resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
-        }
         if let Some(thinking) = meta.supports_thinking {
             resolved.supports_thinking = thinking;
             resolved.field_provenance.supports_thinking = CapabilityProvenance::ApiMetadata;
+        }
+        let api_thinking_denied = !resolved.supports_thinking
+            && resolved.field_provenance.supports_thinking != CapabilityProvenance::Unknown;
+        if meta.supports_thinking == Some(false)
+            || (api_thinking_denied && meta.supported_efforts.is_some())
+        {
+            if let Some(raw_evidence) = meta
+                .reported_effort_evidence
+                .as_deref()
+                .or(meta.supported_efforts.as_deref())
+            {
+                resolved.reported_effort_evidence = sanitize_effort_evidence(raw_evidence);
+            } else {
+                resolved.reported_effort_evidence.clear();
+            }
+            resolved.supported_efforts.clear();
+            resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
+        } else if let Some(efforts) = &meta.supported_efforts {
+            let evidence_src = meta
+                .reported_effort_evidence
+                .as_deref()
+                .unwrap_or(efforts.as_slice());
+            resolved.reported_effort_evidence = sanitize_effort_evidence(evidence_src);
+            resolved.supported_efforts = filter_encodable_efforts(connection_id, efforts);
+            resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
         }
         if let Some(attachments) = meta.supports_attachments {
             resolved.supports_attachments = attachments;
@@ -932,7 +945,8 @@ fn resolve_capabilities_with_overrides(
         reconcile_cross_layer_limits(&mut resolved);
     }
 
-    // 3. User Manual Override (`Project > Personal`) strictly wins per field.
+    // 3. User Manual Override (`Project > Personal`) strictly wins per field,
+    //    except explicit denials outrank bare effort lists across layers.
     if let Some(ov) = overrides.get(&override_map_key(connection_id, model_id)) {
         if !ov.is_empty() {
             let mut applied_any = false;
@@ -954,24 +968,27 @@ fn resolve_capabilities_with_overrides(
                 resolved.field_provenance.max_output_tokens = CapabilityProvenance::ManualOverride;
                 applied_any = true;
             }
-            if ov.supports_thinking == Some(false) {
-                resolved.reported_effort_evidence = ov
-                    .supported_efforts
-                    .as_deref()
-                    .map(sanitize_effort_evidence)
-                    .unwrap_or_default();
-                resolved.supported_efforts.clear();
-                resolved.field_provenance.supported_efforts = CapabilityProvenance::ManualOverride;
+            if let Some(thinking) = ov.supports_thinking {
+                resolved.supports_thinking = thinking;
+                resolved.field_provenance.supports_thinking = CapabilityProvenance::ManualOverride;
                 applied_any = true;
+            }
+            let thinking_denied = !resolved.supports_thinking
+                && resolved.field_provenance.supports_thinking != CapabilityProvenance::Unknown;
+            if thinking_denied {
+                if let Some(efforts) = &ov.supported_efforts {
+                    resolved.reported_effort_evidence = sanitize_effort_evidence(efforts);
+                    applied_any = true;
+                }
+                resolved.supported_efforts.clear();
+                if ov.supports_thinking == Some(false) {
+                    resolved.field_provenance.supported_efforts =
+                        CapabilityProvenance::ManualOverride;
+                }
             } else if let Some(efforts) = &ov.supported_efforts {
                 resolved.reported_effort_evidence = sanitize_effort_evidence(efforts);
                 resolved.supported_efforts = filter_encodable_efforts(connection_id, efforts);
                 resolved.field_provenance.supported_efforts = CapabilityProvenance::ManualOverride;
-                applied_any = true;
-            }
-            if let Some(thinking) = ov.supports_thinking {
-                resolved.supports_thinking = thinking;
-                resolved.field_provenance.supports_thinking = CapabilityProvenance::ManualOverride;
                 applied_any = true;
             }
             if let Some(attachments) = ov.supports_attachments {
@@ -1370,7 +1387,7 @@ fn test_connection_with_execution(
 pub(crate) static TEST_CACHE_MUTEX: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::application::execution::ExecutionSources;
     use crate::infrastructure::database;
@@ -1464,6 +1481,7 @@ mod tests {
                 context_window_semantics: Some(ContextWindowSemantics::Combined),
                 max_output_tokens: Some(64_000),
                 supported_efforts: Some(vec!["low".to_string(), "high".to_string()]),
+                reported_effort_evidence: None,
                 supports_thinking: Some(true),
                 supports_attachments: Some(true),
                 supports_tools: Some(true),
@@ -2015,6 +2033,7 @@ mod tests {
                 context_window_semantics: Some(ContextWindowSemantics::Combined),
                 max_output_tokens: Some(32_000),
                 supported_efforts: Some(vec!["low".to_string(), "high".to_string()]),
+                reported_effort_evidence: None,
                 supports_thinking: Some(true),
                 supports_attachments: Some(false),
                 supports_tools: Some(true),
@@ -2148,6 +2167,7 @@ mod tests {
                     context_window_semantics: None,
                     max_output_tokens: None,
                     supported_efforts: None,
+                    reported_effort_evidence: None,
                     supports_thinking: None,
                     supports_attachments: None,
                     supports_tools: None,
@@ -2160,6 +2180,7 @@ mod tests {
                     context_window_semantics: None,
                     max_output_tokens: None,
                     supported_efforts: None,
+                    reported_effort_evidence: None,
                     supports_thinking: None,
                     supports_attachments: None,
                     supports_tools: None,
@@ -2173,6 +2194,7 @@ mod tests {
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
                     max_output_tokens: None,
                     supported_efforts: None,
+                    reported_effort_evidence: None,
                     supports_thinking: None,
                     supports_attachments: None,
                     supports_tools: None,
@@ -2246,6 +2268,7 @@ mod tests {
                 context_window_semantics: None,
                 max_output_tokens: None,
                 supported_efforts: None,
+                reported_effort_evidence: None,
                 supports_thinking: Some(false),
                 supports_attachments: Some(false),
                 supports_tools: Some(false),
@@ -2475,6 +2498,7 @@ mod tests {
                     context_window_semantics: None,
                     max_output_tokens: None,
                     supported_efforts: None,
+                    reported_effort_evidence: None,
                     supports_thinking: None,
                     supports_attachments: None,
                     supports_tools: None,
@@ -2485,6 +2509,7 @@ mod tests {
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
                     max_output_tokens: None,
                     supported_efforts: None,
+                    reported_effort_evidence: None,
                     supports_thinking: Some(true),
                     supports_attachments: Some(true),
                     supports_tools: Some(true),
@@ -2562,6 +2587,7 @@ mod tests {
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
                     max_output_tokens: None,
                     supported_efforts: None,
+                    reported_effort_evidence: None,
                     supports_thinking: Some(true),
                     supports_attachments: None,
                     supports_tools: Some(true),
@@ -2573,6 +2599,7 @@ mod tests {
                     context_window_semantics: None,
                     max_output_tokens: None,
                     supported_efforts: None,
+                    reported_effort_evidence: None,
                     supports_thinking: None,
                     supports_attachments: None,
                     supports_tools: None,
@@ -2585,6 +2612,7 @@ mod tests {
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
                     max_output_tokens: None,
                     supported_efforts: None,
+                    reported_effort_evidence: None,
                     supports_thinking: None,
                     supports_attachments: None,
                     supports_tools: None,
@@ -2668,6 +2696,7 @@ mod tests {
                     "vendor_turbo".to_string(),
                     "xhigh".to_string(),
                 ]),
+                reported_effort_evidence: None,
                 supports_thinking: Some(true),
                 supports_attachments: Some(false),
                 supports_tools: Some(true),
@@ -2747,6 +2776,7 @@ mod tests {
                 context_window_semantics: None,
                 max_output_tokens: None,
                 supported_efforts: Some(vec!["high".to_string()]),
+                reported_effort_evidence: None,
                 supports_thinking: Some(false),
                 supports_attachments: None,
                 supports_tools: None,
@@ -2797,6 +2827,7 @@ mod tests {
                 context_window_semantics: Some(ContextWindowSemantics::Combined),
                 max_output_tokens: Some(16_384),
                 supported_efforts: None,
+                reported_effort_evidence: None,
                 supports_thinking: None,
                 supports_attachments: None,
                 supports_tools: Some(true),
@@ -2868,6 +2899,7 @@ mod tests {
                 context_window_semantics: Some(ContextWindowSemantics::Combined),
                 max_output_tokens: None,
                 supported_efforts: None,
+                reported_effort_evidence: None,
                 supports_thinking: None,
                 supports_attachments: None,
                 supports_tools: None,
@@ -2894,44 +2926,65 @@ mod tests {
         clear_api_metadata_cache();
     }
 
+    /// Shared P1 fixture (owner #89): exact sparse NVIDIA Ultra row + rich NVIDIA Kimi row
+    /// + sparse unlisted NVIDIA row.
+    pub(crate) const P1_NVIDIA_FIXTURE_JSON: &[u8] = br#"{
+        "data": [
+            {
+                "id": "nvidia/nemotron-3-ultra-550b-a55b"
+            },
+            {
+                "id": "moonshotai/kimi-k3.1-pro",
+                "context_window": 1048576,
+                "supports_tools": true,
+                "supports_thinking": true
+            },
+            {
+                "id": "nvidia/unlisted-sparse-model"
+            }
+        ]
+    }"#;
+
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn pr03_r3_shared_p1_fixture_sparse_ultra_and_rich_kimi_end_to_end() {
+        use crate::application::execution::{AiMessage, AiRequest, AiRole, ToolDefinition};
+        use crate::infrastructure::providers::openai::OpenAiExecutor;
+
         let _guard = TEST_CACHE_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         clear_api_metadata_cache();
         let db = in_memory_db();
 
-        // Shared P1 fixture: exact sparse NVIDIA Ultra row + rich NVIDIA Kimi row.
-        let raw = br#"{
-            "data": [
-                {
-                    "id": "nvidia/llama-3.1-nemotron-ultra-253b-v1"
-                },
-                {
-                    "id": "moonshotai/kimi-k3.1-pro",
-                    "context_window": 1048576,
-                    "supports_tools": true,
-                    "supports_thinking": true
-                }
-            ]
-        }"#;
-        let parsed = crate::infrastructure::providers::metadata::parse_openai_models_metadata(raw)
-            .expect("parse P1 fixture");
+        let parsed = crate::infrastructure::providers::metadata::parse_openai_models_metadata(
+            P1_NVIDIA_FIXTURE_JSON,
+        )
+        .expect("parse P1 fixture");
+        // Sparse Ultra row in API payload has no limits or effort fields.
+        let parsed_ultra = parsed
+            .iter()
+            .find(|m| m.model_id == "nvidia/nemotron-3-ultra-550b-a55b")
+            .expect("sparse Ultra parsed");
+        assert_eq!(parsed_ultra.context_window, None);
+        assert_eq!(parsed_ultra.supported_efforts, None);
+        assert_eq!(parsed_ultra.supports_tools, None);
         cache_api_metadata("nvidia", &parsed);
 
-        // 1. Resolution: sparse Ultra stays Unknown (no guessed effort/tools/window);
-        //    rich Kimi gets ApiMetadata for window, tools, thinking and Unknown for omitted fields.
-        let ultra =
-            resolve_model_capabilities(&db, "nvidia", "nvidia/llama-3.1-nemotron-ultra-253b-v1");
-        assert_eq!(ultra.context_window, None);
+        // 1. Resolution:
+        //    - Exact sparse Ultra preserves BuiltInCatalog hosted limits (131k/16k, NOT 1M model-card
+        //      ceiling) and BuiltInCatalog provenance (thin `{ id }` never overwrites to ApiMetadata).
+        let ultra = resolve_model_capabilities(&db, "nvidia", "nvidia/nemotron-3-ultra-550b-a55b");
+        assert_eq!(ultra.context_window, Some(131_072));
+        assert_eq!(ultra.max_output_tokens, Some(16_384));
         assert_eq!(
             ultra.field_provenance.context_window,
-            CapabilityProvenance::Unknown
+            CapabilityProvenance::BuiltInCatalog
         );
-        assert!(!ultra.supports_tools);
-        assert!(ultra.supported_efforts.is_empty());
+        assert!(ultra.supports_tools);
+        assert_eq!(ultra.supported_efforts, vec!["medium", "high"]);
 
+        //    - Rich Kimi gets ApiMetadata for window, tools, thinking and Unknown for omitted fields.
         let kimi = resolve_model_capabilities(&db, "nvidia", "moonshotai/kimi-k3.1-pro");
         assert_eq!(kimi.context_window, Some(1_048_576));
         assert_eq!(
@@ -2942,10 +2995,20 @@ mod tests {
         assert!(kimi.supports_thinking);
         assert!(kimi.supported_efforts.is_empty());
 
-        // 2. Wire tools resolution: sparse Ultra omits tools; rich Kimi serializes tools.
-        assert!(!resolve_wire_tools_supported(
+        //    - Sparse unlisted NVIDIA model stays completely Unknown.
+        let unlisted = resolve_model_capabilities(&db, "nvidia", "nvidia/unlisted-sparse-model");
+        assert_eq!(unlisted.context_window, None);
+        assert_eq!(
+            unlisted.field_provenance.context_window,
+            CapabilityProvenance::Unknown
+        );
+        assert!(!unlisted.supports_tools);
+        assert!(unlisted.supported_efforts.is_empty());
+
+        // 2. Wire tools resolution & serialization parity:
+        assert!(resolve_wire_tools_supported(
             "nvidia",
-            "nvidia/llama-3.1-nemotron-ultra-253b-v1",
+            "nvidia/nemotron-3-ultra-550b-a55b",
             None
         ));
         assert!(resolve_wire_tools_supported(
@@ -2953,6 +3016,75 @@ mod tests {
             "moonshotai/kimi-k3.1-pro",
             None
         ));
+        assert!(!resolve_wire_tools_supported(
+            "nvidia",
+            "nvidia/unlisted-sparse-model",
+            None
+        ));
+        let nvidia_exec = OpenAiExecutor::compatible(
+            "nvidia",
+            "https://integrate.api.nvidia.com/v1/chat/completions".to_string(),
+        );
+        let sample_tools = std::sync::Arc::new(vec![ToolDefinition {
+            name: "read_file".to_string(),
+            description: "Read a file".to_string(),
+            parameters: serde_json::json!({"type": "object"}),
+        }]);
+        let sample_messages = std::sync::Arc::new(vec![AiMessage {
+            role: AiRole::User,
+            content: "hello".to_string(),
+            attachments: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_result: None,
+        }]);
+        let ultra_req = AiRequest {
+            provider: "nvidia".to_string(),
+            model: "nvidia/nemotron-3-ultra-550b-a55b".to_string(),
+            messages: std::sync::Arc::clone(&sample_messages),
+            tools: std::sync::Arc::clone(&sample_tools),
+            model_config: None,
+            request_timeout: None,
+        };
+        let (ultra_ns, ultra_st) = nvidia_exec.serialize_wire_requests_for_test(&ultra_req);
+        assert!(
+            ultra_ns.get("tools").is_some(),
+            "exact catalog Ultra preserves BuiltInCatalog tools on sparse API row"
+        );
+        assert_eq!(ultra_ns.get("tools"), ultra_st.get("tools"));
+
+        let kimi_req = AiRequest {
+            provider: "nvidia".to_string(),
+            model: "moonshotai/kimi-k3.1-pro".to_string(),
+            messages: std::sync::Arc::clone(&sample_messages),
+            tools: std::sync::Arc::clone(&sample_tools),
+            model_config: None,
+            request_timeout: None,
+        };
+        let (kimi_ns, kimi_st) = nvidia_exec.serialize_wire_requests_for_test(&kimi_req);
+        assert!(
+            kimi_ns.get("tools").is_some(),
+            "rich Kimi must serialize tools"
+        );
+        assert_eq!(kimi_ns.get("tools"), kimi_st.get("tools"));
+
+        let unlisted_req = AiRequest {
+            provider: "nvidia".to_string(),
+            model: "nvidia/unlisted-sparse-model".to_string(),
+            messages: sample_messages,
+            tools: sample_tools,
+            model_config: None,
+            request_timeout: None,
+        };
+        let (unlisted_ns, unlisted_st) =
+            nvidia_exec.serialize_wire_requests_for_test(&unlisted_req);
+        assert!(
+            unlisted_ns.get("tools").is_none(),
+            "sparse unlisted model must omit tools"
+        );
+        assert!(
+            unlisted_st.get("tools").is_none(),
+            "streaming sparse unlisted model must omit tools"
+        );
 
         // 3. Budgeting & Context Ring stats:
         let conv_id =
@@ -2964,12 +3096,15 @@ mod tests {
                 &db,
                 conv_id,
                 Some("nvidia"),
-                Some("nvidia/llama-3.1-nemotron-ultra-253b-v1"),
+                Some("nvidia/nemotron-3-ultra-550b-a55b"),
             )
             .expect("ultra stats");
-        assert_eq!(ultra_stats.context_window, None);
-        assert_eq!(ultra_stats.context_limit, 0);
-        assert_eq!(ultra_stats.safe_input_capacity, None);
+        assert_eq!(ultra_stats.context_window, Some(131_072));
+        assert_eq!(ultra_stats.safe_input_capacity, Some(114_688));
+        assert_eq!(
+            ultra.effective_input_budget(None, 0).safe_input_capacity,
+            ultra_stats.safe_input_capacity
+        );
 
         let kimi_stats =
             crate::application::context_stats::conversation_context_stats_for_selection(
@@ -2984,6 +3119,165 @@ mod tests {
         assert_eq!(
             kimi.effective_input_budget(None, 0).safe_input_capacity,
             kimi_stats.safe_input_capacity
+        );
+
+        let unlisted_stats =
+            crate::application::context_stats::conversation_context_stats_for_selection(
+                &db,
+                conv_id,
+                Some("nvidia"),
+                Some("nvidia/unlisted-sparse-model"),
+            )
+            .expect("unlisted stats");
+        assert_eq!(unlisted_stats.context_window, None);
+        assert_eq!(unlisted_stats.context_limit, 0);
+        assert_eq!(unlisted_stats.safe_input_capacity, None);
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r4_mixed_layer_denial_outranks_manual_effort_list_in_resolution_and_wire() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // API explicitly denies thinking (`supports_thinking: false`).
+        cache_api_metadata(
+            "openai",
+            &[ApiModelMetadata {
+                model_id: "gpt-5".to_string(),
+                supports_thinking: Some(false),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        // Manual override supplies ONLY an effort list (`supports_thinking: None`).
+        let manual = set_manual_override(
+            &db,
+            "openai",
+            "gpt-5",
+            Some(ModelCapabilityOverride {
+                supported_efforts: Some(vec!["high".to_string()]),
+                ..ModelCapabilityOverride::default()
+            }),
+        )
+        .expect("set manual effort-only override");
+
+        // Mixed-layer denial must keep sendable efforts empty in resolution,
+        // DB-extracted manual override map, and direct wire resolution.
+        assert!(!manual.supports_thinking);
+        assert!(
+            manual.supported_efforts.is_empty(),
+            "manual effort list alone must not resurrect efforts after API supports_thinking=false"
+        );
+        let manual_map = manual_effort_overrides_for_connection(&db, "openai");
+        assert_eq!(manual_map.get("gpt-5"), Some(&Vec::new()));
+
+        let raw_manual_map = BTreeMap::from([("gpt-5".to_string(), vec!["high".to_string()])]);
+        assert_eq!(
+            resolve_wire_effort_for_connection(
+                "openai",
+                "gpt-5",
+                Some("high"),
+                Some(&raw_manual_map),
+            ),
+            None,
+            "wire serialization must reject effort when API explicitly denied supports_thinking"
+        );
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r4_combined_unknown_output_reserve_is_continuous_across_20000_boundary() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        cache_api_metadata(
+            "openai",
+            &[
+                ApiModelMetadata {
+                    model_id: "win-20000".to_string(),
+                    context_window: Some(20_000),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+                ApiModelMetadata {
+                    model_id: "win-20001".to_string(),
+                    context_window: Some(20_001),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+            ],
+        );
+
+        let cap_20000 =
+            resolve_model_capabilities(&db, "openai", "win-20000").effective_input_budget(None, 0);
+        let cap_20001 =
+            resolve_model_capabilities(&db, "openai", "win-20001").effective_input_budget(None, 0);
+        assert_eq!(cap_20000.safe_input_capacity, Some(15_000));
+        assert_eq!(cap_20001.safe_input_capacity, Some(15_001));
+        assert!(
+            cap_20001.safe_input_capacity >= cap_20000.safe_input_capacity,
+            "usable input must be monotonic across 20_000 -> 20_001 boundary"
+        );
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r4_denial_preserves_provider_effort_evidence_while_clearing_sendable() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        let openai_raw = br#"{
+            "data": [{
+                "id": "gpt-denied-with-evidence",
+                "supports_thinking": false,
+                "supported_efforts": ["low", "high", "vendor_turbo"]
+            }]
+        }"#;
+        let openai_parsed =
+            crate::infrastructure::providers::metadata::parse_openai_models_metadata(openai_raw)
+                .expect("parse openai");
+        cache_api_metadata("openai", &openai_parsed);
+        let resolved_openai = resolve_model_capabilities(&db, "openai", "gpt-denied-with-evidence");
+        assert!(resolved_openai.supported_efforts.is_empty());
+        assert_eq!(
+            resolved_openai.reported_effort_evidence,
+            vec!["low", "high", "vendor_turbo"]
+        );
+
+        let anthropic_raw = br#"{
+            "data": [{
+                "id": "claude-denied-with-evidence",
+                "supported_efforts": ["low", "max"],
+                "capabilities": {
+                    "thinking": { "supported": true },
+                    "effort": { "supported": false, "high": true }
+                }
+            }]
+        }"#;
+        let anthropic_parsed =
+            crate::infrastructure::providers::metadata::parse_anthropic_models_metadata(
+                anthropic_raw,
+            )
+            .expect("parse anthropic");
+        cache_api_metadata("anthropic", &anthropic_parsed);
+        let resolved_anthropic =
+            resolve_model_capabilities(&db, "anthropic", "claude-denied-with-evidence");
+        assert!(resolved_anthropic.supported_efforts.is_empty());
+        assert_eq!(
+            resolved_anthropic.reported_effort_evidence,
+            vec!["low", "max"]
         );
 
         clear_api_metadata_cache();

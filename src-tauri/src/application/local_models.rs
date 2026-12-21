@@ -1077,12 +1077,8 @@ mod tests {
         let meta = |id: &str, supports_tools: Option<bool>| ApiModelMetadata {
             model_id: id.to_string(),
             context_window: Some(8192),
-            context_window_semantics: None,
-            max_output_tokens: None,
-            supported_efforts: None,
-            supports_thinking: None,
-            supports_attachments: None,
             supports_tools,
+            ..ApiModelMetadata::default()
         };
         cache_api_metadata(
             OLLAMA_NAME,
@@ -1188,12 +1184,8 @@ mod tests {
             &[ApiModelMetadata {
                 model_id: "lmstudio-keep".to_string(),
                 context_window: Some(8192),
-                context_window_semantics: None,
-                max_output_tokens: None,
-                supported_efforts: None,
-                supports_thinking: None,
-                supports_attachments: None,
                 supports_tools: Some(true),
+                ..ApiModelMetadata::default()
             }],
         );
 

@@ -10,21 +10,21 @@
 import type { ConversationContextStats } from "./tauri";
 
 /** Resolve the effective context window in tokens, preferring an explicit
- *  positive `safe_input_capacity` (aligned with compaction), then `context_window`,
- *  and falling back to a positive `context_limit`. */
+ *  non-negative `safe_input_capacity` (aligned with compaction, preserving
+ *  known zero), then `context_window`, and falling back to a positive `context_limit`. */
 export function resolveContextWindow(
   stats: ConversationContextStats | null
 ): number | null {
   if (!stats) return null;
   const safe = stats.safe_input_capacity;
-  if (safe !== undefined && safe !== null && safe > 0) return safe;
+  if (safe !== undefined && safe !== null && safe >= 0) return safe;
   const win = stats.context_window;
   if (win !== undefined && win !== null && win > 0) return win;
   return stats.context_limit > 0 ? stats.context_limit : null;
 }
 
 /** True when `resolveContextWindow(stats)` fell back to `stats.context_limit`
- *  because neither `stats.safe_input_capacity` nor `stats.context_window` was positive. */
+ *  because neither `stats.safe_input_capacity` nor `stats.context_window` was available. */
 export function isFallbackContextWindow(
   stats: ConversationContextStats | null
 ): boolean {
@@ -32,7 +32,7 @@ export function isFallbackContextWindow(
   const safe = stats.safe_input_capacity;
   const win = stats.context_window;
   const hasExplicit =
-    (safe !== undefined && safe !== null && safe > 0) ||
+    (safe !== undefined && safe !== null && safe >= 0) ||
     (win !== undefined && win !== null && win > 0);
   return !hasExplicit && stats.context_limit > 0;
 }

@@ -1416,6 +1416,7 @@ fn spawn_run(
                     .with_action_summary(action_summary)
                     .with_context_limit(context_limit)
                     .with_usable_input_budget(input_budget.safe_input_capacity)
+                    .with_tools_supported(model_caps.supports_tools)
                     .with_run_flags(resolved_flags.run_flags())
                     .with_audit_log(Arc::clone(&audit_log))
                     .with_event_sender(tx_for_recorder.clone())
@@ -1443,10 +1444,25 @@ fn spawn_run(
                 if let Some(instructions) = discovered_instructions {
                     runner = runner.with_project_instructions(instructions);
                 }
-                if let Some(effort) = effective_effort {
-                    runner = runner.with_model_config(
-                        ModelConfig::new(&run_request.model).with_effort(Some(effort)),
-                    );
+                let anthropic_capped_max_tokens = (run_request.provider
+                    == crate::infrastructure::providers::anthropic::PROVIDER_NAME)
+                    .then(|| {
+                        let default_max =
+                            crate::infrastructure::providers::anthropic::DEFAULT_MAX_TOKENS;
+                        model_caps
+                            .max_output_tokens
+                            .filter(|&cap| cap > 0 && cap < default_max)
+                    })
+                    .flatten();
+                if effective_effort.is_some() || anthropic_capped_max_tokens.is_some() {
+                    let mut cfg = ModelConfig::new(&run_request.model);
+                    if let Some(effort) = effective_effort {
+                        cfg = cfg.with_effort(Some(effort));
+                    }
+                    if let Some(max_tokens) = anthropic_capped_max_tokens {
+                        cfg = cfg.with_max_tokens(Some(max_tokens));
+                    }
+                    runner = runner.with_model_config(cfg);
                 }
                 if let Some(max_iterations) = run_request.max_iterations {
                     runner = runner.with_max_iterations(max_iterations);
@@ -5746,6 +5762,7 @@ mod tests {
             "gpt-5.6-terra",
             Some(crate::application::capabilities::ModelCapabilityOverride {
                 context_window: Some(30_000),
+                max_output_tokens: Some(20_000),
                 ..Default::default()
             }),
         )

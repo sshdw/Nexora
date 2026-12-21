@@ -117,7 +117,9 @@ pub(crate) fn build_remote_executor(
     }
     if name == CHATGPT_PLAN_PROVIDER {
         return Some(Arc::new(
-            ChatGptPlanExecutor::new().with_manual_effort_overrides(manual_effort_overrides),
+            ChatGptPlanExecutor::new()
+                .with_manual_effort_overrides(manual_effort_overrides)
+                .with_manual_tools_overrides(manual_tools_overrides),
         ));
     }
     if name == ANTHROPIC_PROVIDER_NAME {

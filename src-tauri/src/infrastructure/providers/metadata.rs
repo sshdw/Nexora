@@ -31,7 +31,7 @@ pub(crate) enum ContextWindowSemantics {
 }
 
 /// Capability fields discovered from a provider's zero-token `/models` endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ApiModelMetadata {
     /// Upstream model identifier.
     pub model_id: String,
@@ -42,13 +42,18 @@ pub(crate) struct ApiModelMetadata {
     pub context_window_semantics: Option<ContextWindowSemantics>,
     /// Reported maximum output/completion tokens (> 0), when exposed by the API.
     pub max_output_tokens: Option<u32>,
-    /// Explicit supported reasoning effort strings from API metadata, if any.
+    /// Sendable reasoning effort strings from API metadata, if any.
     ///
     /// - `None` = absent/unknown (never fabricated from a bare thinking boolean).
-    /// - `Some(vec![])` = explicitly unsupported or empty effort list.
-    /// - `Some(non_empty)` = provider-reported effort strings preserved as evidence
-    ///   (including unknown provider strings, which are never sent blindly on the wire).
+    /// - `Some(vec![])` = explicitly unsupported or denied (`supports_thinking: false`
+    ///   or `effort.supported: false`).
+    /// - `Some(non_empty)` = provider-reported effort strings (adapter-encodable
+    ///   filtering happens during capability resolution).
     pub supported_efforts: Option<Vec<String>>,
+    /// Raw provider-reported effort evidence strings (preserved even when a
+    /// thinking/effort denial clears sendable `supported_efforts` to `Some(vec![])`).
+    #[serde(default)]
+    pub reported_effort_evidence: Option<Vec<String>>,
     /// Whether the API metadata explicitly advertises thinking/reasoning support.
     pub supports_thinking: Option<bool>,
     /// Whether the API metadata explicitly advertises image/file/multimodal input.
@@ -66,6 +71,7 @@ impl ApiModelMetadata {
         self.context_window.is_some()
             || self.max_output_tokens.is_some()
             || self.supported_efforts.is_some()
+            || self.reported_effort_evidence.is_some()
             || self.supports_thinking.is_some()
             || self.supports_attachments.is_some()
             || self.supports_tools.is_some()
@@ -618,6 +624,7 @@ fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
         })
         .map(|raw| sanitize_effort_evidence(&raw));
 
+    let reported_effort_evidence = explicit_efforts.clone();
     let supported_efforts = if supports_thinking == Some(false) {
         Some(Vec::new())
     } else {
@@ -630,6 +637,7 @@ fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
         context_window_semantics,
         max_output_tokens,
         supported_efforts,
+        reported_effort_evidence,
         supports_thinking,
         supports_attachments,
         supports_tools,
@@ -694,10 +702,9 @@ struct AnthropicEffortCapabilities {
 }
 
 impl AnthropicEffortCapabilities {
-    fn to_efforts(&self) -> Option<Vec<String>> {
-        if self.supported == Some(false) {
-            return Some(Vec::new());
-        }
+    /// Extract all enabled effort level names reported by Anthropic as raw
+    /// provider evidence, regardless of `self.supported`.
+    fn reported_levels(&self) -> Option<Vec<String>> {
         let mut efforts = Vec::new();
         let mut saw_any_level_flag = false;
         for (name, flag) in [
@@ -733,6 +740,13 @@ impl AnthropicEffortCapabilities {
             None
         }
     }
+
+    fn to_efforts(&self) -> Option<Vec<String>> {
+        if self.supported == Some(false) {
+            return Some(Vec::new());
+        }
+        self.reported_levels()
+    }
 }
 
 #[derive(Deserialize)]
@@ -762,6 +776,7 @@ struct AnthropicCapabilities {
 }
 
 /// Parse Anthropic `/v1/models` JSON payloads.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn parse_anthropic_models_metadata(
     bytes: &[u8],
 ) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
@@ -832,20 +847,27 @@ pub(crate) fn parse_anthropic_models_metadata(
                 .and_then(|c| c.effort.as_ref())
                 .and_then(|e| e.supported)
                 == Some(false);
+            let raw_effort_evidence = entry
+                .supported_efforts
+                .or_else(|| caps.and_then(|c| c.supported_efforts.clone()))
+                .map(|raw| sanitize_effort_evidence(&raw))
+                .or_else(|| {
+                    caps.and_then(|c| {
+                        c.effort
+                            .as_ref()
+                            .and_then(AnthropicEffortCapabilities::reported_levels)
+                    })
+                });
             let supported_efforts = if supports_thinking == Some(false) || effort_denied {
                 Some(Vec::new())
             } else {
-                entry
-                    .supported_efforts
-                    .or_else(|| caps.and_then(|c| c.supported_efforts.clone()))
-                    .map(|raw| sanitize_effort_evidence(&raw))
-                    .or_else(|| {
-                        caps.and_then(|c| {
-                            c.effort
-                                .as_ref()
-                                .and_then(AnthropicEffortCapabilities::to_efforts)
-                        })
+                raw_effort_evidence.clone().or_else(|| {
+                    caps.and_then(|c| {
+                        c.effort
+                            .as_ref()
+                            .and_then(AnthropicEffortCapabilities::to_efforts)
                     })
+                })
             };
             let separate_input = min_positive(&[entry.max_input_tokens]);
             let combined_context = min_positive(&[entry.context_window]);
@@ -858,6 +880,7 @@ pub(crate) fn parse_anthropic_models_metadata(
                 context_window_semantics,
                 max_output_tokens,
                 supported_efforts,
+                reported_effort_evidence: raw_effort_evidence,
                 supports_thinking,
                 supports_attachments,
                 supports_tools,
@@ -928,6 +951,7 @@ pub(crate) fn parse_gemini_models_metadata(
                 context_window_semantics,
                 max_output_tokens,
                 supported_efforts,
+                reported_effort_evidence: None,
                 supports_thinking: entry.thinking,
                 supports_attachments: non_generative_denial,
                 supports_tools: non_generative_denial,
@@ -1375,6 +1399,10 @@ mod tests {
         assert_eq!(openai_items.len(), 1);
         assert_eq!(openai_items[0].supports_thinking, Some(false));
         assert_eq!(openai_items[0].supported_efforts, Some(Vec::new()));
+        assert_eq!(
+            openai_items[0].reported_effort_evidence.as_deref(),
+            Some(&["low".to_string(), "high".to_string(), "max".to_string()][..])
+        );
 
         let anthropic_raw = br#"{
             "data": [
@@ -1400,8 +1428,16 @@ mod tests {
             parse_anthropic_models_metadata(anthropic_raw).expect("parse anthropic");
         assert_eq!(anthropic_items.len(), 2);
         assert_eq!(anthropic_items[0].supported_efforts, Some(Vec::new()));
+        assert_eq!(
+            anthropic_items[0].reported_effort_evidence.as_deref(),
+            Some(&["low".to_string(), "high".to_string(), "max".to_string()][..])
+        );
         assert_eq!(anthropic_items[1].supports_thinking, Some(false));
         assert_eq!(anthropic_items[1].supported_efforts, Some(Vec::new()));
+        assert_eq!(
+            anthropic_items[1].reported_effort_evidence.as_deref(),
+            Some(&["high".to_string()][..])
+        );
     }
 
     #[test]

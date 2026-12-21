@@ -20,6 +20,7 @@ const TOOL_NAMESPACE: &str = "nexora";
 pub(crate) struct ChatGptPlanExecutor {
     http: Option<HttpClient>,
     manual_effort_overrides: BTreeMap<String, Vec<String>>,
+    manual_tools_overrides: BTreeMap<String, bool>,
 }
 
 impl ChatGptPlanExecutor {
@@ -27,6 +28,7 @@ impl ChatGptPlanExecutor {
         Self {
             http: HttpClient::single_stream_attempt(),
             manual_effort_overrides: BTreeMap::new(),
+            manual_tools_overrides: BTreeMap::new(),
         }
     }
 
@@ -40,8 +42,19 @@ impl ChatGptPlanExecutor {
         self
     }
 
+    /// Attach DB-resolved manual `supports_tools` overrides (`model_id -> bool`).
+    #[must_use]
+    pub(crate) fn with_manual_tools_overrides(mut self, overrides: BTreeMap<String, bool>) -> Self {
+        self.manual_tools_overrides = overrides;
+        self
+    }
+
     fn manual_effort_overrides(&self) -> Option<&BTreeMap<String, Vec<String>>> {
         (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides)
+    }
+
+    fn manual_tools_overrides(&self) -> Option<&BTreeMap<String, bool>> {
+        (!self.manual_tools_overrides.is_empty()).then_some(&self.manual_tools_overrides)
     }
 
     fn send(
@@ -59,6 +72,7 @@ impl ChatGptPlanExecutor {
         let body = serde_json::to_vec(&request_body_with_overrides(
             request,
             self.manual_effort_overrides(),
+            self.manual_tools_overrides(),
         )?)
         .map_err(|_| ExecutorError::InvalidRequest)?;
         let exchange = http.post_stream(
@@ -235,12 +249,13 @@ fn encode_input_message(
 
 #[cfg(test)]
 fn request_body(request: &AiRequest) -> Result<Value, ExecutorError> {
-    request_body_with_overrides(request, None)
+    request_body_with_overrides(request, None, None)
 }
 
 fn request_body_with_overrides(
     request: &AiRequest,
     manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
+    manual_tools_overrides: Option<&BTreeMap<String, bool>>,
 ) -> Result<Value, ExecutorError> {
     let mut input = Vec::new();
     for message in request.messages.iter() {
@@ -265,7 +280,12 @@ fn request_body_with_overrides(
             }
         }
     }
-    if !request.tools.is_empty() {
+    let tools_supported = crate::application::capabilities::resolve_wire_tools_supported(
+        PROVIDER_NAME,
+        &request.model,
+        manual_tools_overrides,
+    );
+    if tools_supported && !request.tools.is_empty() {
         let tools: Vec<_> = request
             .tools
             .iter()
@@ -793,9 +813,12 @@ mod tests {
             vec!["xhigh".to_owned(), "max".to_owned()],
         );
         let exec = ChatGptPlanExecutor::new().with_manual_effort_overrides(overrides);
-        let body_override =
-            request_body_with_overrides(&req_unknown, exec.manual_effort_overrides())
-                .expect("manual override permits xhigh");
+        let body_override = request_body_with_overrides(
+            &req_unknown,
+            exec.manual_effort_overrides(),
+            exec.manual_tools_overrides(),
+        )
+        .expect("manual override permits xhigh");
         assert_eq!(body_override["reasoning"]["effort"], "xhigh");
 
         // Adapter gating still rejects `max` on the Responses API even if manually listed.
@@ -805,8 +828,89 @@ mod tests {
                 .with_effort(Some("max".into())),
         );
         assert!(matches!(
-            request_body_with_overrides(&req_max, exec.manual_effort_overrides()),
+            request_body_with_overrides(
+                &req_max,
+                exec.manual_effort_overrides(),
+                exec.manual_tools_overrides()
+            ),
             Err(ExecutorError::InvalidRequest)
         ));
+    }
+
+    #[test]
+    fn pr03_r4_chatgpt_plan_tool_denial_omits_tools_for_manual_and_api_denials() {
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+        };
+        use crate::infrastructure::providers::metadata::ApiModelMetadata;
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        let mut req = fixture_request();
+        req.model = "gpt-5".to_owned();
+        req.tools = Arc::new(vec![nexora_core::provider::ToolDefinition {
+            name: "read_file".to_owned(),
+            description: "Read a file".to_owned(),
+            parameters: json!({"type": "object", "properties": {}}),
+        }]);
+
+        // 1. Manual denial omits tools even when BuiltInCatalog says supports_tools=true.
+        let mut deny = BTreeMap::new();
+        deny.insert("gpt-5".to_owned(), false);
+        let exec_deny = ChatGptPlanExecutor::new().with_manual_tools_overrides(deny.clone());
+        let body_manual_deny = request_body_with_overrides(
+            &req,
+            exec_deny.manual_effort_overrides(),
+            exec_deny.manual_tools_overrides(),
+        )
+        .expect("serialize with manual tool denial");
+        assert!(
+            body_manual_deny.get("tools").is_none(),
+            "manual tool denial must omit tools on ChatGPT Plan wire"
+        );
+
+        // 2. Registry builder preserves manual_tools_overrides for ChatGPT Plan.
+        let built = crate::infrastructure::providers::registry::build_remote_executor(
+            PROVIDER_NAME,
+            BTreeMap::new(),
+            deny,
+        );
+        assert!(built.is_some());
+
+        // 3. API denial omits tools on ChatGPT Plan wire.
+        cache_api_metadata(
+            PROVIDER_NAME,
+            &[ApiModelMetadata {
+                model_id: "gpt-5".to_owned(),
+                supports_tools: Some(false),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        let body_api_deny = request_body(&req).expect("serialize with API tool denial");
+        assert!(
+            body_api_deny.get("tools").is_none(),
+            "API tool denial must omit tools on ChatGPT Plan wire"
+        );
+
+        // 4. Manual allow enables tools for an unlisted model.
+        req.model = "custom-chatgpt-plan-model".to_owned();
+        let mut allow = BTreeMap::new();
+        allow.insert("custom-chatgpt-plan-model".to_owned(), true);
+        let exec_allow = ChatGptPlanExecutor::new().with_manual_tools_overrides(allow);
+        let body_allow = request_body_with_overrides(
+            &req,
+            exec_allow.manual_effort_overrides(),
+            exec_allow.manual_tools_overrides(),
+        )
+        .expect("serialize with manual tool allow");
+        assert!(
+            body_allow.get("tools").is_some(),
+            "manual tool allow must serialize tools on ChatGPT Plan wire"
+        );
+
+        clear_api_metadata_cache();
     }
 }

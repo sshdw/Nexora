@@ -89,4 +89,18 @@ describe("contextUsage", () => {
     expect(isFallbackContextWindow(gpt5)).toBe(false);
     expect(resolveUsagePercent(gpt5)).toBeCloseTo(50.0, 2);
   });
+
+  it("preserves known-zero safe_input_capacity instead of falling back to raw context_window", () => {
+    const zeroCap = makeStats({
+      context_window: 4_096,
+      context_limit: 4_096,
+      safe_input_capacity: 0,
+      total_tokens: 500,
+      usage_percent: 0,
+      has_token_data: true,
+    });
+    expect(resolveContextWindow(zeroCap)).toBe(0);
+    expect(isFallbackContextWindow(zeroCap)).toBe(false);
+    expect(resolveUsagePercent(zeroCap)).toBeNull();
+  });
 });
