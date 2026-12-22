@@ -326,22 +326,9 @@ pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
 /// values yield an empty list rather than an error.
 #[must_use]
 pub(crate) fn parse_recent(raw: Option<&str>) -> Vec<String> {
-    let Some(text) = raw else {
-        return Vec::new();
-    };
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    match serde_json::from_str::<Vec<String>>(trimmed) {
-        Ok(items) => items
-            .into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .take(WORKSPACE_RECENT_MAX)
-            .collect(),
-        Err(_) => Vec::new(),
-    }
+    normalized_stored_roots(decode_stored_roots(raw).unwrap_or_default())
+        .take(WORKSPACE_RECENT_MAX)
+        .collect()
 }
 
 /// Insert `new_root` at the front of the recent list, de-duplicated and capped
@@ -360,21 +347,18 @@ pub(crate) fn push_recent(existing_raw: Option<&str>, new_root: &str) -> String 
 /// yield an empty list) but with NO cap — the registry never evicts.
 #[must_use]
 pub(crate) fn parse_registry(raw: Option<&str>) -> Vec<String> {
-    let Some(text) = raw else {
-        return Vec::new();
-    };
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    match serde_json::from_str::<Vec<String>>(trimmed) {
-        Ok(items) => items
-            .into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        Err(_) => Vec::new(),
-    }
+    normalized_stored_roots(decode_stored_roots(raw).unwrap_or_default()).collect()
+}
+
+fn decode_stored_roots(raw: Option<&str>) -> serde_json::Result<Vec<String>> {
+    raw.map_or_else(|| Ok(Vec::new()), |text| serde_json::from_str(text.trim()))
+}
+
+fn normalized_stored_roots(paths: Vec<String>) -> impl Iterator<Item = String> {
+    paths
+        .into_iter()
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty())
 }
 
 /// Insert `new_root` at the front of the registry, de-duplicated and
@@ -496,7 +480,13 @@ pub(crate) struct RootsList {
     pub active: String,
     /// True only when an explicitly chosen root still passes validation.
     pub configured: bool,
-    /// Every registered root, active first, de-duplicated.
+    /// True only for an unconfigured active projection known to have no
+    /// matching registry entry. Unknown provenance leaves the projection visible.
+    pub active_is_implicit: bool,
+    /// Both registry sources were read and decoded completely. When false,
+    /// the effective root and readable entries are usable but not exhaustive.
+    pub registry_complete: bool,
+    /// The effective root followed by readable registry entries, de-duplicated.
     pub roots: Vec<String>,
 }
 
@@ -512,8 +502,11 @@ pub(crate) fn list_roots(db: &Database, default_root: &Path) -> RootsList {
         .unwrap_or(default_root)
         .to_string_lossy()
         .into_owned();
+    let (registered, registry_complete) = stored_registry_projection(db);
+    let active_is_implicit =
+        configured_root.is_none() && registry_complete && !registered.contains(&active_text);
     let mut roots = vec![active_text.clone()];
-    for item in stored_registry(db) {
+    for item in registered {
         if item != active_text && !roots.contains(&item) {
             roots.push(item);
         }
@@ -521,6 +514,8 @@ pub(crate) fn list_roots(db: &Database, default_root: &Path) -> RootsList {
     RootsList {
         active: active_text,
         configured: configured_root.is_some(),
+        active_is_implicit,
+        registry_complete,
         roots,
     }
 }
@@ -665,14 +660,41 @@ pub(crate) fn unregister_root(
 /// then legacy extras — so upgrading never loses registered roots.
 #[must_use]
 fn stored_registry(db: &Database) -> Vec<String> {
+    stored_registry_projection(db).0
+}
+
+/// Preserve the tolerant registry projection, plus whether both inputs were
+/// read and decoded completely. An uncertain list cannot prove non-membership.
+fn stored_registry_projection(db: &Database) -> (Vec<String>, bool) {
     let service = SettingsService::new(db);
-    let mut merged = parse_registry(service.read(WORKSPACE_ROOTS_KEY).ok().flatten().as_deref());
-    for item in parse_recent(service.read(WORKSPACE_RECENT_KEY).ok().flatten().as_deref()) {
+    let (mut merged, modern_complete) =
+        read_registry_setting(&service, WORKSPACE_ROOTS_KEY, usize::MAX);
+    let (legacy, legacy_complete) =
+        read_registry_setting(&service, WORKSPACE_RECENT_KEY, WORKSPACE_RECENT_MAX);
+    for item in legacy {
         if !merged.contains(&item) {
             merged.push(item);
         }
     }
-    merged
+    (merged, modern_complete && legacy_complete)
+}
+
+fn read_registry_setting(
+    service: &SettingsService<'_>,
+    key: &str,
+    limit: usize,
+) -> (Vec<String>, bool) {
+    let Ok(raw) = service.read(key) else {
+        return (Vec::new(), false);
+    };
+    let Ok(paths) = decode_stored_roots(raw.as_deref()) else {
+        return (Vec::new(), false);
+    };
+    let complete = paths.len() <= limit && paths.iter().all(|path| !path.trim().is_empty());
+    (
+        normalized_stored_roots(paths).take(limit).collect(),
+        complete,
+    )
 }
 
 /// Whether two canonical roots overlap: equal, or one contains the other.
@@ -1355,6 +1377,90 @@ mod tests {
             "invalid workspace root: path must not be empty"
         );
         let _ = std::fs::remove_dir_all(&fallback);
+    }
+
+    #[test]
+    fn implicit_root_not_project_explicit_same_path_stays_visible() {
+        let db = crate::infrastructure::database::in_memory_database();
+        let fallback = strip_verbatim(temp_dir());
+        let other = temp_dir();
+        let fallback_path = fallback.to_str().unwrap();
+        let other_path = other.to_str().unwrap();
+
+        let fresh = list_roots(&db, &fallback);
+        assert!(fresh.active_is_implicit);
+        assert_eq!(fresh.active, fallback_path);
+        assert_eq!(fresh.roots, vec![fallback_path]);
+        register_root(&db, fallback_path).unwrap();
+        assert!(!list_roots(&db, &fallback).active_is_implicit);
+        register_root(&db, other_path).unwrap();
+        let restored = unregister_root(&db, other_path, &fallback).unwrap();
+        assert!(!restored.configured);
+        assert!(!restored.active_is_implicit);
+        assert_eq!(restored.roots, vec![fallback_path]);
+        assert_eq!(resolve_workspace_root(&db, &fallback), fallback);
+        std::fs::remove_dir_all(other).unwrap();
+        std::fs::remove_dir_all(fallback).unwrap();
+    }
+
+    #[test]
+    fn implicit_root_requires_known_registry_absence() {
+        let db = crate::infrastructure::database::in_memory_database();
+        let settings = SettingsService::new(&db);
+        let fallback = strip_verbatim(temp_dir());
+        let other = strip_verbatim(temp_dir());
+        let fallback_path = fallback.to_str().unwrap();
+        let other_path = other.to_str().unwrap();
+
+        let absent = list_roots(&db, &fallback);
+        assert!(absent.active_is_implicit);
+        assert!(absent.registry_complete);
+        settings.write(WORKSPACE_ROOTS_KEY, Some("[]")).unwrap();
+        settings.write(WORKSPACE_RECENT_KEY, Some("[]")).unwrap();
+        let empty = list_roots(&db, &fallback);
+        assert!(empty.active_is_implicit);
+        assert!(empty.registry_complete);
+
+        let serialized_other = serde_json::to_string(&[other_path]).unwrap();
+        settings
+            .write(WORKSPACE_RECENT_KEY, Some(&serialized_other))
+            .unwrap();
+        settings.write(WORKSPACE_ROOTS_KEY, Some("[")).unwrap();
+        let unknown_modern = list_roots(&db, &fallback);
+        assert_eq!(unknown_modern.active, fallback_path);
+        assert!(!unknown_modern.registry_complete);
+        assert_eq!(unknown_modern.roots, vec![fallback_path, other_path]);
+        assert!(
+            !unknown_modern.active_is_implicit,
+            "invalid modern list is not absence"
+        );
+
+        settings
+            .write(WORKSPACE_ROOTS_KEY, Some(&serialized_other))
+            .unwrap();
+        settings.write(WORKSPACE_RECENT_KEY, Some("null")).unwrap();
+        let unknown_legacy = list_roots(&db, &fallback);
+        assert_eq!(unknown_legacy.roots, vec![fallback_path, other_path]);
+        assert!(!unknown_legacy.registry_complete);
+        assert!(
+            !unknown_legacy.active_is_implicit,
+            "invalid legacy list is not absence"
+        );
+
+        let serialized_fallback = serde_json::to_string(&[fallback_path]).unwrap();
+        settings
+            .write(WORKSPACE_RECENT_KEY, Some(&serialized_fallback))
+            .unwrap();
+        let known_registered_legacy = list_roots(&db, &fallback);
+        assert_eq!(
+            known_registered_legacy.roots,
+            vec![fallback_path, other_path]
+        );
+        assert!(!known_registered_legacy.active_is_implicit);
+        assert!(known_registered_legacy.registry_complete);
+
+        std::fs::remove_dir_all(other).unwrap();
+        std::fs::remove_dir_all(fallback).unwrap();
     }
 
     #[test]

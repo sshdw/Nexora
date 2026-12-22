@@ -405,6 +405,9 @@
 
 .nex-project-head-wrap {
   position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
 }
 
 .nex-project-head-wrap > span {
@@ -430,8 +433,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .nex-project-head:hover,
-  .nex-project-head-wrap:hover .nex-project-head {
+  .nex-project-head:hover {
     background: var(--bg-surface-2);
   }
 }
@@ -498,59 +500,41 @@
 }
 
 .nex-project-actions {
-  position: absolute;
-  top: 50%;
-  inset-inline-end: var(--space-xxs);
-  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
-  gap: 0;
-  padding-inline-start: var(--space-xxs);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface-2);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--motion-duration-hover) var(--ease-hover);
-}
-
-.nex-project-head:focus-visible .nex-project-count,
-.nex-project-head-wrap:focus-within .nex-project-count,
-.nex-project-head-wrap.is-menu-open .nex-project-count {
-  opacity: 1;
-}
-
-.nex-project-head-wrap:focus-within .nex-project-actions,
-.nex-project-head-wrap.is-menu-open .nex-project-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.nex-project-head-wrap.has-actions-1:focus-within .nex-project-head,
-.nex-project-head-wrap.has-actions-1.is-menu-open .nex-project-head {
-  padding-inline-end: 36px;
-}
-
-.nex-project-head-wrap.has-actions-2:focus-within .nex-project-head,
-.nex-project-head-wrap.has-actions-2.is-menu-open .nex-project-head {
-  padding-inline-end: 62px;
+  padding-inline-end: var(--space-xxs);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .nex-project-head-wrap:hover .nex-project-count {
-    opacity: 1;
+  .nex-project-actions {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--motion-duration-hover) var(--ease-hover);
   }
 
-  .nex-project-head-wrap:hover .nex-project-actions {
+  .nex-project-head-wrap:hover .nex-project-actions,
+  .nex-project-head-wrap:has(:focus-visible) .nex-project-actions,
+  .nex-project-head-wrap.is-menu-open .nex-project-actions {
     opacity: 1;
     pointer-events: auto;
   }
 
-  .nex-project-head-wrap.has-actions-1:hover .nex-project-head {
-    padding-inline-end: 36px;
+  .nex-project-head-wrap:hover .nex-project-count {
+    opacity: 1;
   }
+}
 
-  .nex-project-head-wrap.has-actions-2:hover .nex-project-head {
-    padding-inline-end: 62px;
+.nex-project-head-wrap:has(:focus-visible) .nex-project-count,
+.nex-project-head-wrap.is-menu-open .nex-project-count {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nex-project-head,
+  .nex-project-chevron,
+  .nex-project-count,
+  .nex-project-actions {
+    transition: none;
   }
 }
 

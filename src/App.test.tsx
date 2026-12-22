@@ -58,6 +58,13 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
     pendingTurn: null as Promise<void> | null,
     pendingCompatStatus: null as Promise<CompatStatus> | null,
     workspaceConfigured: false,
+    workspaceRegistryRead: null as null | (() => Promise<unknown>),
+    onSetWorkspaceRoot: null as null | ((path: string) => string),
+    resolvedWorkspaceRoot: undefined as string | undefined,
+    workspaceRegistry: null as null | {
+      active: string; configured: boolean; active_is_implicit: boolean;
+      registry_complete: boolean; roots: string[];
+    },
     pendingRevert: null as Promise<void> | null,
     undoFixture: false,
     splitSubagentsFixture: false,
@@ -317,10 +324,18 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
           };
         case "get_workspace_root":
           return "D:\\projects\\nx";
+        case "set_workspace_root":
+          return state.onSetWorkspaceRoot?.(String(args?.path));
+        case "get_resolved_settings":
+          return state.resolvedWorkspaceRoot === undefined ? null : {
+            workspace_root: state.resolvedWorkspaceRoot, has_project_config: false, entries: {}, blocked: [], config_notice: null,
+          };
         case "roots_list":
-          return {
+          return state.workspaceRegistryRead ? state.workspaceRegistryRead() : state.workspaceRegistry ?? {
             active: "D:\\projects\\nx",
             configured: state.workspaceConfigured,
+            active_is_implicit: !state.workspaceConfigured,
+            registry_complete: true,
             roots: ["D:\\projects\\nx"],
           };
         case "get_active_agent_run":
@@ -362,6 +377,10 @@ beforeEach(() => {
   state.pendingTurn = null;
   state.pendingCompatStatus = null;
   state.workspaceConfigured = false;
+  state.workspaceRegistry = null;
+  state.workspaceRegistryRead = null;
+  state.onSetWorkspaceRoot = null;
+  state.resolvedWorkspaceRoot = undefined;
   state.pendingRevert = null;
   state.promptSkills = [];
   state.undoFixture = false;
@@ -599,6 +618,160 @@ describe("App — buildConnectionGroups & mergeConnectionModels", () => {
       },
     ]);
   });
+});
+
+it("locks project registry writes until the current full read succeeds", async () => {
+  const path = "/user/Retained";
+  const active = "/app-data/agent_workspace";
+  state.extraConversations.push({ id: 91, title: "Retained during failure", status: "active",
+    created_at: 1_700_000_000, updated_at: 1_700_000_000, workspace_root: path });
+  let reject!: (error: unknown) => void;
+  state.workspaceRegistryRead = () => new Promise((_resolve, fail) => { reject = fail; });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sessions" }));
+  const status = () => screen.getByRole("status", { name: "" });
+  const add = () => screen.getByRole("button", { name: "Add project" });
+  const assertReadOnly = () => {
+    expect(screen.getByText("Retained during failure")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New conversation in Retained" })).toBeInTheDocument();
+    expect(add()).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Actions for Retained" })).toBeNull();
+  };
+  await screen.findByText("Retained during failure");
+  expect(status()).toHaveTextContent(/loading/i);
+  assertReadOnly();
+  await act(async () => { reject({ kind: "io", message: "Registry unavailable" }); });
+  expect(status()).toHaveTextContent("The projects list couldn't be loaded.");
+  assertReadOnly();
+
+  const partial = { active, configured: false, registry_complete: false, active_is_implicit: false,
+    roots: [active, path] };
+  state.workspaceRegistryRead = async () => partial;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("The projects list is incomplete.");
+  assertReadOnly();
+
+  // A rejected retry must replace the partial status, not offer stale authority.
+  state.workspaceRegistryRead = async () => { throw { kind: "io", message: "Registry unavailable" }; };
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("The projects list couldn't be loaded.");
+  assertReadOnly();
+
+  state.workspaceRegistryRead = async () => ({ ...partial, registry_complete: true, active_is_implicit: true });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(add()).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Actions for Retained" }));
+  expect(screen.getByRole("menuitem", { name: "Set as active workspace" })).toBeInTheDocument();
+  expect(screen.getByRole("menuitem", { name: "Remove project" })).toBeInTheDocument();
+  expect(mockInvoke.mock.calls.filter(([command]) =>
+    ["roots_add", "roots_remove", "set_workspace_root"].includes(command))).toHaveLength(0);
+});
+
+it("does not present or authorize a stale Settings workspace after a switch and failed reread", async () => {
+  const alpha = "/fixture/Alpha";
+  const beta = "/fixture/Beta";
+  let active = alpha;
+  let reading: "complete" | "unavailable" | "partial" = "complete";
+  state.resolvedWorkspaceRoot = alpha;
+  state.workspaceRegistryRead = async () => {
+    if (reading === "unavailable") throw { kind: "io", message: "Fixture projection failed" };
+    return { active, configured: true, active_is_implicit: false,
+      registry_complete: reading === "complete", roots: [alpha, beta] };
+  };
+  state.onSetWorkspaceRoot = (path) => {
+    active = path;
+    state.resolvedWorkspaceRoot = path;
+    reading = "unavailable";
+    return path;
+  };
+  state.extraConversations.push({ id: 92, title: "Retained Alpha thread", status: "active",
+    created_at: 1_700_000_000, updated_at: 1_700_000_000, workspace_root: alpha });
+  render(<App />);
+
+  async function settings() {
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    return screen.findByRole("dialog", { name: "Settings" });
+  }
+  async function currentRoot(dialog: HTMLElement) {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Workspace folder" }));
+    return (await within(dialog).findByText("Current root")).closest(".nex-settings-row");
+  }
+  async function projectScope(dialog: HTMLElement) {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Appearance" }));
+    return within(dialog).findByRole("radio", { name: "Project (.nexora)" });
+  }
+  async function close(dialog: HTMLElement) {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  }
+
+  fireEvent.click(await screen.findByRole("button", { name: "Sessions" }));
+  await screen.findByRole("button", { name: "Actions for Beta" });
+  let dialog = await settings();
+  expect(await currentRoot(dialog)).toHaveTextContent(alpha);
+  expect(await projectScope(dialog)).toBeEnabled();
+  await close(dialog);
+  fireEvent.click(screen.getByRole("button", { name: "Actions for Beta" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Set as active workspace" }));
+  await screen.findByText("The projects list couldn't be loaded.");
+  expect(active).toBe(beta);
+  expect(screen.getByText("Retained Alpha thread")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "New conversation in Alpha" })).toBeEnabled();
+
+  dialog = await settings();
+  const unavailableRoot = await currentRoot(dialog);
+  expect(unavailableRoot).toHaveTextContent("Unavailable");
+  expect(unavailableRoot).not.toHaveTextContent(alpha);
+  expect(await projectScope(dialog)).toBeDisabled();
+  await close(dialog);
+  reading = "partial"; // The registry can be incomplete while the current root is authoritative.
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("The projects list is incomplete.");
+  dialog = await settings();
+  expect(await currentRoot(dialog)).toHaveTextContent(beta);
+  expect(await projectScope(dialog)).toBeEnabled();
+  await close(dialog);
+  reading = "complete";
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add project" })).toBeEnabled());
+  dialog = await settings();
+  expect(await currentRoot(dialog)).toHaveTextContent(beta);
+  expect(await projectScope(dialog)).toBeEnabled();
+  expect(mockInvoke.mock.calls.filter(([name]) => name === "save_scoped_setting")).toHaveLength(0);
+});
+
+it("keeps partial project history read-only and retries the authoritative registry", async () => {
+  const active = "/app-data/agent_workspace";
+  const registered = "/user/agent_workspace";
+  state.workspaceRegistry = { active, configured: false, active_is_implicit: false,
+    registry_complete: false, roots: [active, registered] };
+  state.extraConversations.push({
+    id: 90, title: "Retained project thread", status: "active",
+    created_at: 1_700_000_000, updated_at: 1_700_000_000, workspace_root: registered,
+  });
+  const { container } = render(<App />);
+  const rows = () => Array.from(container.querySelectorAll("[data-project-path]"))
+    .map((row) => row.getAttribute("data-project-path"));
+  fireEvent.click(await screen.findByRole("button", { name: "Sessions" }));
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  expect(retry.closest('[role="status"]')).toHaveTextContent(/projects list is incomplete/i);
+  expect(rows()).toEqual([active, registered]);
+  expect(screen.getByText("Retained project thread")).toBeInTheDocument();
+  expect(screen.getByText("Inactive session")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add project" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /^Actions for agent_workspace/ })).toBeNull();
+
+  mockInvoke.mockClear();
+  state.workspaceRegistry = { ...state.workspaceRegistry, active_is_implicit: true, registry_complete: true };
+  fireEvent.click(retry);
+  await waitFor(() => expect(rows()).toEqual([registered]));
+  expect(mockInvoke).toHaveBeenCalledWith("roots_list");
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Add project" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Actions for agent_workspace" }));
+  expect(screen.getByRole("menuitem", { name: "Remove project" })).toBeInTheDocument();
+  expect(screen.getByText("Inactive session")).toBeInTheDocument();
+  expect(mockInvoke).not.toHaveBeenCalledWith("roots_remove", expect.anything());
 });
 
 describe("App — ModelPicker connectionGroups & selectConnectionModel integration", () => {
