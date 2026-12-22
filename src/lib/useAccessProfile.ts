@@ -14,6 +14,8 @@ export const FULL_ACCESS_ACKNOWLEDGED_KEY = "agent.full_access_acknowledged";
 
 export interface SetAccessProfileOptions {
   acknowledgeFullAccess?: boolean;
+  /** The caller presents its own failure, e.g. in a confirmation dialog. */
+  failurePresentation?: "caller";
 }
 
 export interface AccessProfileStore {
@@ -92,7 +94,9 @@ export function useAccessProfile(): AccessProfileStore {
         update(previous);
         updateAck(previousAck);
         const message = tr(getLocale(), "access.saveFailed");
-        setError(message);
+        // The original dialog receives the returned error. Do not also
+        // publish this operation's denial to remountable inline controls.
+        if (options?.failurePresentation !== "caller") setError(message);
         return message;
       } finally {
         writing.current = false;

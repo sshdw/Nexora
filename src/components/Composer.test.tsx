@@ -2608,6 +2608,7 @@ describe("composer — Stage 5 PR 5B & Stage 13 UI-PR 6: Plan in + menu, active 
         '[data-slot="popover-content"]'
       ) as HTMLElement;
       expect(accessMenu.style.maxHeight).toBe("310px");
+      expect(accessMenu).toHaveAttribute("data-align", "end");
       const checkedRadio = within(accessGroup).getByRole("radio", {
         name: "Auto-approve safe",
       });

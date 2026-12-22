@@ -47,6 +47,7 @@ import {
   type AppearanceStore,
   type Theme,
 } from "../lib/useAppearance";
+import type { SetAccessProfileOptions } from "../lib/useAccessProfile";
 import type { AutonomyStore } from "../lib/useAutonomy";
 import {
   CHATGPT_PLAN_PROVIDER,
@@ -467,6 +468,22 @@ export default function SettingsView({
   const [retryAfterRegistry, setRetryAfterRegistry] = useState<number | null>(null);
   const currentReadProblem = resolvedReadProblem?.scope === resolvedScope ? resolvedReadProblem : null;
   const [scopedSaveError, setScopedSaveError] = useState<string | null>(null);
+  const accessWriteRef = useRef(false);
+  const activeAccessScope = saveScope === "personal" ? "personal" : resolvedScope;
+  const [accessWriteScope, setAccessWriteScope] =
+    useState<typeof activeAccessScope | null>(null);
+  const accessWriteSequence = useRef(0);
+  const [accessSuccess, setAccessSuccess] =
+    useState<{ id: number; scope: typeof activeAccessScope } | null>(null);
+  const consumeAccessSuccess = useCallback((id: number) => {
+    setAccessSuccess((latest) => latest?.id === id ? null : latest);
+  }, []);
+  const [projectAccessWrite, setProjectAccessWrite] = useState<{
+    scope: typeof resolvedScope;
+    error: string | null;
+  } | null>(null);
+  const projectAccessFeedback = projectAccessWrite?.scope === resolvedScope
+    ? projectAccessWrite : null;
 
   useLayoutEffect(() => {
     resolvedScopeRef.current = resolvedScope;
@@ -679,7 +696,6 @@ export default function SettingsView({
   // Empty query shows structure (single-section view); a query stacks every
   // matching group so matched keys are visible without navigating.
   const visibleSections: SettingsSectionId[] = matches ?? [section];
-
   const hasScopedProvider = scopedProvider !== undefined && scopedProvider !== null;
   const providerScopeReadFailed = !workspaceLoading && (!workspaceScopeKnown || currentReadProblem !== null);
   // roots_list supplies the visible folder identity. Layered Settings
@@ -773,17 +789,18 @@ export default function SettingsView({
   const persistProjectKey = async (
     key: string,
     value: string | null,
-    options?: { suppressError?: boolean }
+    options?: { suppressError?: boolean; reportError?: (message: string) => void }
   ): Promise<boolean> => {
+    const reportError = options?.reportError ?? setScopedSaveError;
     if (resolvedScopeRef.current !== resolvedScope) return false;
     if (!hasProjectWorkspace) {
       if (!options?.suppressError) {
-        setScopedSaveError(t("settings.scopeWorkspaceRequired"));
+        reportError(t("settings.scopeWorkspaceRequired"));
       }
       return false;
     }
     if ((key === "provider.selected" || key === "provider.model") && !providerProjectScopeCurrent) {
-      if (!options?.suppressError) setScopedSaveError(t("settings.providerScopeLoadFailed"));
+      if (!options?.suppressError) reportError(t("settings.providerScopeLoadFailed"));
       return false;
     }
     setScopedSaveError(null);
@@ -799,7 +816,7 @@ export default function SettingsView({
           typeof e === "object" && e !== null && "message" in e
             ? String((e as { message: unknown }).message)
             : tr(getLocale(), "settings.scopeWorkspaceRequired");
-        setScopedSaveError(msg);
+        reportError(msg);
       }
       if (resolvedScopeRef.current === resolvedScope && request === resolvedRequest.current) {
         void refreshResolvedSettings();
@@ -821,19 +838,45 @@ export default function SettingsView({
 
   const handleAccessProfileChange = async (
     profile: AccessProfile,
-    options?: { acknowledgeFullAccess?: boolean }
+    options?: SetAccessProfileOptions
   ): Promise<string | null> => {
-    setScopedSaveError(null);
-    if (saveScope === "project") {
-      const ok = await persistProjectKey("agent.access_profile", profile);
-      return ok ? null : tr(getLocale(), "access.saveFailed");
+    if (accessWriteRef.current || autonomy.access.saving) {
+      return tr(getLocale(), "access.saving");
     }
-    const err = await autonomy.access.setProfile(profile, options);
-    await refreshResolvedSettings();
-    if (err === null) {
-      onAccessProfileApplied?.(profile);
+    accessWriteRef.current = true;
+    const operation: NonNullable<typeof accessSuccess> = {
+      id: ++accessWriteSequence.current,
+      scope: activeAccessScope,
+    };
+    setAccessWriteScope(operation.scope);
+    setAccessSuccess(null);
+    try {
+      setScopedSaveError(null);
+      if (saveScope === "project") {
+        const pending = { scope: resolvedScope, error: null };
+        setProjectAccessWrite(pending);
+        let denial = tr(getLocale(), "access.saveFailed");
+        const ok = await persistProjectKey("agent.access_profile", profile, {
+          reportError: (message) => { denial = message; },
+        });
+        const error = ok ? null : denial;
+        setProjectAccessWrite((latest) => latest === pending
+          ? { ...pending, error: options?.failurePresentation === "caller" ? null : error }
+          : latest);
+        if (ok) setAccessSuccess(operation);
+        return error;
+      }
+      const err = await autonomy.access.setProfile(profile, options);
+      await refreshResolvedSettings();
+      if (err === null) {
+        setAccessSuccess(operation);
+        onAccessProfileApplied?.(profile);
+      }
+      return err;
+    } finally {
+      accessWriteRef.current = false;
+      setAccessWriteScope(null);
     }
-    return err;
   };
 
   const handleProviderChange = async (name: string) => {
@@ -1107,6 +1150,18 @@ export default function SettingsView({
               spendValue={spendValue}
               onSpendDraftChange={setSpendDraft}
               onSpendCommit={commitSpendLimit}
+              accessWriteLocked={accessWriteScope !== null || autonomy.access.saving}
+              accessFeedback={{
+                scope: activeAccessScope,
+                saving: accessWriteScope === activeAccessScope ||
+                  (saveScope === "personal" && autonomy.access.saving),
+                error: saveScope === "project"
+                  ? projectAccessFeedback?.error ?? null
+                  : autonomy.access.error,
+                completionId: accessSuccess?.scope === activeAccessScope
+                  ? accessSuccess.id : undefined,
+                onCompletionShown: consumeAccessSuccess,
+              }}
               effectiveAccessProfile={effectiveAccessProfile}
               onAccessProfileChange={(profile, options) =>
                 handleAccessProfileChange(profile, options)

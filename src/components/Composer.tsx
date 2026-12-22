@@ -1920,8 +1920,10 @@ export default function Composer({
                       </PopoverTrigger>
                     </span>
                   </PopoverAnchor>
+                  {/* Labels grow leftward in the right-aligned toolbar. Keep
+                      the popover on the invariant trailing edge of its anchor. */}
                   <PopoverContent
-                    align="start"
+                    align="end"
                     side={accessLayout.side}
                     sideOffset={accessLayout.sideOffset}
                     collisionPadding={12}

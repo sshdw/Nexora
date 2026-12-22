@@ -63,6 +63,30 @@ describe("AccessProfileControl", () => {
     expect(store.setProfile).not.toHaveBeenCalled();
   });
 
+  it("keeps a pending list option focused and ignores keyboard and pointer writes", () => {
+    const store = makeStore();
+    const view = (saving: boolean) => (
+      <LocaleProvider>
+        <AccessProfileControl store={{ ...store, saving }} variant="list" />
+      </LocaleProvider>
+    );
+    const { rerender } = render(view(false));
+    const radio = screen.getByRole("radio", { name: "Auto-approve safe" });
+    radio.focus();
+    rerender(view(true));
+    expect(radio).toHaveFocus();
+    expect(radio).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(radio, { key: "End" });
+    fireEvent.click(radio);
+    expect(store.setProfile).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    rerender(view(false));
+    fireEvent.keyDown(radio, { key: "End" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(store.setProfile).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("falls back to store.setProfile when onProfileChange is omitted", async () => {
     const store = makeStore();
 

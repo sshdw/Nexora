@@ -69,12 +69,15 @@ export interface SegmentedGroupProps<T extends string> {
    * visible heading id (e.g. the Settings theme label). */
   label?: string;
   labelledBy?: string;
+  "aria-busy"?: boolean;
   options: readonly SegmentOption<T>[];
   value: T | null;
   onChange: (value: T) => void;
   variant?: "standard" | "connected";
   semantics?: "radio" | "tabs";
   disabled?: boolean;
+  /** Temporarily block activation without dropping keyboard focus. */
+  activationLocked?: boolean;
   /** Glide Select sliding pill (R4-08). On for the standard variant by
    * default; the connected variant never draws it (flush hairline is
    * that variant's selection grammar). Pass `false` where a slide is
@@ -112,12 +115,14 @@ function cancelFrame(handle: number): void {
 export default function SegmentedGroup<T extends string>({
   label,
   labelledBy,
+  "aria-busy": ariaBusy,
   options,
   value,
   onChange,
   variant = "standard",
   semantics = "radio",
   disabled = false,
+  activationLocked = false,
   indicator = true,
   className = "",
 }: SegmentedGroupProps<T>) {
@@ -294,6 +299,20 @@ export default function SegmentedGroup<T extends string>({
     event: React.KeyboardEvent<HTMLButtonElement>,
     index: number
   ) => {
+    if (activationLocked) {
+      switch (event.key) {
+        case "ArrowRight":
+        case "ArrowDown":
+        case "ArrowLeft":
+        case "ArrowUp":
+        case "Home":
+        case "End":
+        case "Enter":
+        case " ":
+          event.preventDefault();
+      }
+      return;
+    }
     switch (event.key) {
       case "ArrowRight":
       case "ArrowDown":
@@ -332,6 +351,7 @@ export default function SegmentedGroup<T extends string>({
       role={isTabs ? "tablist" : "radiogroup"}
       aria-label={label}
       aria-labelledby={labelledBy}
+      aria-busy={ariaBusy}
     >
       {hasIndicator && hasSelection ? (
         <span className="nex-seg-indicator" aria-hidden="true" />
@@ -350,12 +370,14 @@ export default function SegmentedGroup<T extends string>({
             aria-selected={isTabs ? selected : undefined}
             aria-checked={!isTabs ? selected : undefined}
             aria-label={option.ariaLabel}
+            aria-disabled={activationLocked || undefined}
             title={option.title}
             data-label={option.label}
             className={cn(
               "relative z-10 inline-flex min-w-0 flex-col items-center justify-center text-sm whitespace-nowrap transition-[color,background-color,transform] duration-[var(--nex-sys-motion-duration-hover)] ease-[var(--nex-sys-motion-easing-standard)] outline-none active:scale-[var(--nex-sys-motion-scale-press)] motion-reduce:transition-none motion-reduce:active:scale-none",
               "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
               "disabled:pointer-events-none disabled:opacity-50",
+              activationLocked && "cursor-default opacity-50 active:scale-none",
               isConnected
                 ? "h-8 border-r border-border px-3 last:border-r-0"
                 : // No radius utility here: `components.css` gives the
@@ -383,7 +405,7 @@ export default function SegmentedGroup<T extends string>({
                 : -1
             }
             disabled={optionDisabled}
-            onClick={() => onChange(option.value)}
+            onClick={() => { if (!activationLocked) onChange(option.value); }}
             onKeyDown={(event) => handleKeyDown(event, index)}
           >
             {option.leading ? (

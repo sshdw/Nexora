@@ -426,6 +426,37 @@
   gap: var(--space-xs);
 }
 
+/* Reserve the same space for every localized access hint and save state.
+   Long backend denials stay readable (including via keyboard scrolling)
+   without relocating the cost controls below the access field. */
+.nex-access-hints {
+  display: grid;
+}
+
+.nex-access-hints > * {
+  grid-area: 1 / 1;
+}
+
+.nex-access-hints > [aria-hidden="true"] {
+  visibility: hidden;
+}
+
+.nex-access-feedback {
+  display: grid;
+  grid-template-rows: 2lh;
+  font-size: var(--type-size-label-medium);
+  line-height: 1.4;
+}
+
+.nex-access-feedback > p {
+  grid-area: 1 / 1;
+  margin: 0;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
 .nex-settings-label {
   font-size: 13px;
   font-weight: 500;
