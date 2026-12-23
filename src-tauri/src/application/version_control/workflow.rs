@@ -328,18 +328,15 @@ pub(crate) fn git_branches(workspace_root: &Path) -> Result<Vec<GitBranch>, Vers
     let mut out = Vec::new();
     for item in branches {
         let (branch, _) = item.map_err(|_| VersionControlError::GitFailed)?;
-        let Some(name) = branch
+        let name = branch
             .name()
             .map_err(|_| VersionControlError::GitFailed)?
-            .map(str::to_string)
-        else {
-            continue;
-        };
+            .to_string();
         let is_current = branch.is_head();
         let upstream = branch
             .upstream()
             .ok()
-            .and_then(|u| u.name().ok().flatten().map(str::to_string));
+            .and_then(|u| u.name().ok().map(str::to_string));
         let last_commit_hash = branch
             .get()
             .peel_to_commit()
