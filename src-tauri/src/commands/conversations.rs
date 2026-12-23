@@ -14,7 +14,7 @@
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::application::agent::service::resolve_effective_effort;
-use crate::application::capabilities::resolve_model_capabilities;
+use crate::application::capabilities::resolve_requested_effort;
 use crate::application::conversations::{ConversationService, MessageWithAttachments};
 use crate::application::execution::{AiResponse, ReasoningEffort, StreamEvent};
 use crate::infrastructure::database::Database;
@@ -227,18 +227,11 @@ pub(crate) async fn send_message(
                 ChatPromptData::Selection(selection)
             }
         });
-        let effective_effort = effort
-            .as_deref()
-            .and_then(ReasoningEffort::parse)
-            .and_then(|parsed| {
-                let candidate = parsed.as_str();
-                let caps = resolve_model_capabilities(db.inner(), &provider, &model);
-                caps.supported_efforts
-                    .iter()
-                    .any(|e| e == candidate)
-                    .then(|| candidate.to_string())
-            })
-            .or_else(|| resolve_effective_effort(db.inner(), &provider, &model));
+        let effective_effort = match effort.as_deref() {
+            Some(raw) if ReasoningEffort::is_provider_default(raw) => None,
+            Some(raw) => resolve_requested_effort(db.inner(), &provider, &model, raw),
+            None => resolve_effective_effort(db.inner(), &provider, &model),
+        };
         let emit_handle = app.clone();
         let result: Result<AiResponse, CommandError> = ConversationService::new(db.inner())
             .send_message_with_context(

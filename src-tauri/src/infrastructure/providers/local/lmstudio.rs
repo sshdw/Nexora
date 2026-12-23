@@ -5,7 +5,9 @@
 use nexora_core::provider::CancellationToken;
 use serde::Deserialize;
 
-use crate::infrastructure::providers::metadata::{parse_openai_models_metadata, ApiModelMetadata};
+use crate::infrastructure::providers::metadata::{
+    parse_openai_models_metadata, ApiModelMetadata, ContextWindowSemantics, EffortSupport,
+};
 use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOutcome};
 
 use super::{
@@ -91,21 +93,21 @@ pub(crate) fn parse_lmstudio_v1_models(
             .and_then(|c| c.trained_for_tool_use);
         let supports_thinking = entry.capabilities.as_ref().and_then(|c| c.reasoning);
         let supports_attachments = entry.capabilities.as_ref().and_then(|c| c.vision);
-        let supported_efforts = match supports_thinking {
-            Some(true) => Some(vec![
-                "low".to_string(),
-                "medium".to_string(),
-                "high".to_string(),
-            ]),
-            Some(false) => Some(Vec::new()),
-            None => None,
+        // LM Studio exposes a boolean reasoning flag, not graded effort levels.
+        let supported_efforts = if supports_thinking == Some(false) {
+            Some(Vec::new())
+        } else {
+            None
         };
 
         let metadata = ApiModelMetadata {
             model_id: model_id.clone(),
             context_window,
+            context_window_semantics: context_window.map(|_| ContextWindowSemantics::Combined),
             max_output_tokens: None,
+            effort_support: EffortSupport::Unknown,
             supported_efforts,
+            reported_effort_evidence: None,
             supports_thinking,
             supports_attachments,
             supports_tools,
@@ -196,5 +198,41 @@ pub(crate) fn discover_lmstudio_models(
             401 | 403 => LocalDiscoveryError::AuthFailed,
             status => LocalDiscoveryError::HttpStatus(status),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr03_r2_lmstudio_bare_reasoning_flag_does_not_fabricate_efforts() {
+        let raw = br#"{
+            "models": [
+                {
+                    "type": "llm",
+                    "key": "thinker-1",
+                    "capabilities": { "reasoning": true, "trained_for_tool_use": true }
+                },
+                {
+                    "type": "llm",
+                    "key": "plain-1",
+                    "capabilities": { "reasoning": false, "vision": true }
+                }
+            ]
+        }"#;
+        let models = parse_lmstudio_v1_models(raw).expect("parse lmstudio models");
+        assert_eq!(models.len(), 2);
+
+        assert_eq!(models[0].metadata.supports_thinking, Some(true));
+        assert_eq!(models[0].metadata.supports_tools, Some(true));
+        assert_eq!(models[0].metadata.supported_efforts, None);
+
+        assert_eq!(models[1].metadata.supports_thinking, Some(false));
+        assert_eq!(models[1].metadata.supports_attachments, Some(true));
+        assert_eq!(
+            models[1].metadata.supported_efforts.as_deref(),
+            Some(&[][..])
+        );
     }
 }

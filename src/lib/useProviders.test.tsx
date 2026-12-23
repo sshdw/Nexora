@@ -452,6 +452,19 @@ describe("useProviders — load", () => {
     expect(result.current.error).toBeNull();
   });
 
+  it("hydrates persisted max effort and still drops unknown effort strings", async () => {
+    state.settings.set("provider.effort", "max");
+    const { result, unmount } = renderHook(useProviders);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.selectedEffort).toBe("max");
+    unmount();
+
+    state.settings.set("provider.effort", "vendor_turbo");
+    const unknown = renderHook(useProviders);
+    await waitFor(() => expect(unknown.result.current.loading).toBe(false));
+    expect(unknown.result.current.selectedEffort).toBeNull();
+  });
+
   it("retries initial Composer hydration after an overlapping OAuth setup write", async () => {
     state.settings.set("provider.effort", "medium");
     const capability = {

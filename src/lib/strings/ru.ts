@@ -286,8 +286,11 @@ export const ru: Record<StringKey, string> = {
   "conv.contextAria": "Контекстное окно: использовано {percent}%",
   "conv.contextAriaNa": "Контекстное окно: н/д",
   "conv.contextAriaUnknown": "Контекстное окно: Неизвестно",
+  "conv.contextAriaExhausted": "Контекстное окно: Исчерпано (0 доступно)",
   "conv.contextTooltip": "Контекст · {used} / {limit} ({percent}%)",
   "conv.contextTooltipUnknown": "Контекст · {used} / Неизвестно",
+  "conv.contextTooltipExhausted": "Контекст · {used} / 0 (исчерпано)",
+  "conv.contextTooltipExhaustedNoUsage": "Контекст · 0 доступно (исчерпано)",
   "conv.contextTooltipNa": "Контекст · Нет данных о токенах",
   "conv.hintSend": "Enter — отправить · Shift+Enter — новая строка",
   "conv.hintSetup":

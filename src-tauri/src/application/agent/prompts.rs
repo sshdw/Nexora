@@ -143,6 +143,10 @@ pub(crate) struct AssemblyBudget<'a> {
     /// Model window override (`None` resolves via `context_limit_for`,
     /// `Some(0)` disables budgeting — the legacy byte-identical path).
     pub context_limit: Option<u64>,
+    /// Optional precomputed usable input budget (`Combined` vs `SeparateInput`
+    /// semantics already applied). When `Some`, drives both opening assembly
+    /// and system-content budgeting without subtracting reserved output twice.
+    pub usable_input_budget: Option<u64>,
     /// Lifecycle state framing the stage section (fixed vocabulary only).
     pub state: RunState,
     /// Current pipeline stage (`None` omits the stage section).
@@ -160,6 +164,7 @@ impl AssemblyBudget<'_> {
             provider: "",
             model: "",
             context_limit: Some(0),
+            usable_input_budget: None,
             state: RunState::Running,
             stage: None,
             project_instructions: None,
@@ -218,7 +223,7 @@ fn system_content_for(
         tool_outputs: &[],
         history_summary: None,
     };
-    let assembled = assembly::assemble(&input);
+    let assembled = assembly::assemble_with_usable_budget(&input, budget.usable_input_budget);
     let mut content = assembled
         .section(assembly::SectionKind::SystemIdentity)
         .unwrap_or("")
@@ -280,7 +285,9 @@ pub(crate) fn build_initial_messages_budgeted(
     let windowed = history::window(prior_messages, history::DEFAULT_HISTORY_WINDOW);
     let resolved =
         assembly::resolve_context_limit(budget.provider, budget.model, budget.context_limit);
-    let usable = compaction::usable_context_tokens(resolved);
+    let usable = budget
+        .usable_input_budget
+        .unwrap_or_else(|| compaction::usable_context_tokens(resolved));
     let mut extra_dropped = 0_usize;
     let mut request_text = user_request.to_string();
     loop {
@@ -300,7 +307,8 @@ pub(crate) fn build_initial_messages_budgeted(
         let total = compaction::estimate_tokens(&system_content)
             .saturating_add(assembly::messages_size_tokens(retained))
             .saturating_add(compaction::estimate_tokens(&request_text));
-        if resolved == 0 || usable == 0 || total <= usable {
+        let is_unbounded = budget.usable_input_budget.is_none() && (resolved == 0 || usable == 0);
+        if is_unbounded || total <= usable {
             return render_opening(system_content, retained, &request_text);
         }
         if start < windowed.messages.len() {
@@ -702,6 +710,7 @@ mod tests {
             provider: "openai",
             model: "gpt-5.6-terra",
             context_limit: Some(28_000),
+            usable_input_budget: None,
             state: RunState::Running,
             stage: None,
             project_instructions: None,
@@ -752,6 +761,7 @@ mod tests {
             provider: "openai",
             model: "gpt-5.6-terra",
             context_limit: Some(0),
+            usable_input_budget: None,
             state: RunState::Running,
             stage: Some(crate::application::agent::pipeline::PipelineStage::Act),
             project_instructions: None,
@@ -799,5 +809,34 @@ mod tests {
         assert!(with[0]
             .content
             .contains("Follow repository test naming rules."));
+    }
+
+    #[test]
+    fn pr03_r3_explicit_zero_usable_input_budget_bounds_history_instead_of_unbounded() {
+        let history = vec![
+            user_message(&"older turn ".repeat(200)),
+            AiMessage {
+                role: AiRole::Assistant,
+                content: "older reply ".repeat(200),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            },
+        ];
+        let budget = AssemblyBudget {
+            provider: "ollama",
+            model: "small-8k",
+            context_limit: Some(8_192),
+            usable_input_budget: Some(0),
+            state: RunState::Running,
+            stage: None,
+            project_instructions: None,
+        };
+        let messages = build_initial_messages_budgeted(&history, None, "current goal", &budget);
+        // Explicit `Some(0)` must NOT short-circuit to unbounded: all carried history
+        // must be dropped, leaving only [System, User].
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, AiRole::System);
+        assert_eq!(messages[1].role, AiRole::User);
     }
 }

@@ -2182,4 +2182,59 @@ mod stage4_tests {
             assert!(!err.contains("example.com"));
         }
     }
+
+    #[test]
+    fn pr03_r3_resolve_settings_preserves_max_effort_across_layers() {
+        let db = test_db();
+        let ws = temp_ws("max-effort-layers");
+
+        // Personal `max` survives resolution.
+        SettingsService::new(&db)
+            .write(SELECTED_EFFORT_KEY, Some("max"))
+            .expect("write personal max effort");
+        let personal_snap = resolve_settings(&db, Some(&ws), None);
+        assert_eq!(
+            personal_snap.entries[SELECTED_EFFORT_KEY].value.as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            personal_snap.entries[SELECTED_EFFORT_KEY].source,
+            SettingSource::Personal
+        );
+
+        // Project `max` survives resolution and overrides personal `low`.
+        SettingsService::new(&db)
+            .write(SELECTED_EFFORT_KEY, Some("low"))
+            .expect("write personal low");
+        std::fs::create_dir_all(ws.join(".nexora")).expect("create .nexora");
+        std::fs::write(
+            ws.join(".nexora/config.json"),
+            r#"{"provider.effort": "max"}"#,
+        )
+        .expect("write project config");
+        let project_snap = resolve_settings(&db, Some(&ws), None);
+        assert_eq!(
+            project_snap.entries[SELECTED_EFFORT_KEY].value.as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            project_snap.entries[SELECTED_EFFORT_KEY].source,
+            SettingSource::Project
+        );
+
+        // Session `max` survives resolution.
+        let mut session = BTreeMap::new();
+        session.insert(SELECTED_EFFORT_KEY.to_string(), "max".to_string());
+        let session_snap = resolve_settings(&db, Some(&ws), Some(&session));
+        assert_eq!(
+            session_snap.entries[SELECTED_EFFORT_KEY].value.as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            session_snap.entries[SELECTED_EFFORT_KEY].source,
+            SettingSource::Session
+        );
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
 }

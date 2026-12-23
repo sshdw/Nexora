@@ -4,7 +4,9 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use crate::application::agent::control::{AgentRunEvent, RunControl};
-use crate::application::execution::{AiMessage, TokenUsage};
+use crate::application::execution::{
+    AiAttachment, AiAttachmentPayload, AiMessage, TokenUsage, ToolCall,
+};
 
 use super::assembly;
 use super::compaction;
@@ -107,23 +109,72 @@ pub(crate) fn honor_allowance(
     }
 }
 
-/// Conservative fallback billing for one turn when the provider omits
-/// `usage` (NEX-AGENT-002).
-///
-/// The input side is the message-size estimate of the history actually sent
-/// ([`assembly::messages_size_tokens`]); the output side is the
-/// length-based estimate of the returned content
-/// ([`compaction::estimate_tokens`]). Both estimators already inflate by
-/// their safety margin, and each side is clamped to at least one token so a
-/// billed turn is never silently $0 at the policy rate. Known-free model IDs
-/// still bill $0 downstream in [`RunBudget::cost_for`].
+/// Conservative per-binary-attachment token overhead (images / PDFs) shared by
+/// opening admission and missing-usage fallback billing.
+pub(crate) const BINARY_ATTACHMENT_OVERHEAD_TOKENS: u64 = 1_024;
+
+/// Estimate token overhead of binary attachments only (inline text attachments
+/// are already counted inside `AiMessage::composed_content`).
 #[must_use]
-pub(crate) fn estimate_usage(messages: &[AiMessage], response_content: &str) -> TokenUsage {
+pub(crate) fn estimate_binary_attachments_tokens(attachments: &[AiAttachment]) -> u64 {
+    attachments.iter().fold(0_u64, |acc, att| {
+        if matches!(att.payload, AiAttachmentPayload::Base64(_)) {
+            acc.saturating_add(BINARY_ATTACHMENT_OVERHEAD_TOKENS)
+        } else {
+            acc
+        }
+    })
+}
+
+/// Sum binary-attachment token overhead across a full in-run message slice.
+#[must_use]
+pub(crate) fn estimate_messages_binary_attachments_tokens(messages: &[AiMessage]) -> u64 {
+    messages.iter().fold(0_u64, |acc, msg| {
+        acc.saturating_add(estimate_binary_attachments_tokens(&msg.attachments))
+    })
+}
+
+/// Whole-request input token estimate shared by opening admission and
+/// missing-usage fallback billing: composed messages (which already include
+/// inline text attachments, live prompt context when attached, and Plan
+/// instructions) + binary attachment overhead + wire-eligible tool schemas.
+#[must_use]
+pub(crate) fn estimate_whole_request_input_tokens(
+    messages: &[AiMessage],
+    eligible_tools_tokens: u64,
+) -> u64 {
+    assembly::messages_size_tokens(messages)
+        .saturating_add(estimate_messages_binary_attachments_tokens(messages))
+        .saturating_add(eligible_tools_tokens)
+}
+
+/// Conservative whole-request fallback billing for one turn when the provider
+/// omits `usage` (NEX-AGENT-002 / PR 03 #4).
+#[must_use]
+pub(crate) fn estimate_whole_request_usage(
+    messages: &[AiMessage],
+    eligible_tools_tokens: u64,
+    response_content: &str,
+    response_tool_calls: &[ToolCall],
+) -> TokenUsage {
+    let mut output = compaction::estimate_tokens(response_content);
+    for call in response_tool_calls {
+        output = output
+            .saturating_add(compaction::estimate_tokens(&call.name))
+            .saturating_add(compaction::estimate_tokens(&call.arguments));
+    }
     TokenUsage {
-        input_tokens: assembly::messages_size_tokens(messages).max(1),
-        output_tokens: compaction::estimate_tokens(response_content).max(1),
+        input_tokens: estimate_whole_request_input_tokens(messages, eligible_tools_tokens).max(1),
+        output_tokens: output.max(1),
         cached_tokens: 0,
     }
+}
+
+/// Conservative fallback billing for one message-only turn when the provider
+/// omits `usage` (NEX-AGENT-002).
+#[must_use]
+pub(crate) fn estimate_usage(messages: &[AiMessage], response_content: &str) -> TokenUsage {
+    estimate_whole_request_usage(messages, 0, response_content, &[])
 }
 
 /// Accumulate one turn's billed cost and trip the spend guard (Task 4.3).
@@ -799,6 +850,352 @@ mod tests {
             .run("openai", "m", "cred", "q")
             .expect("at limit completes");
         assert_eq!(ans, "done");
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn compat_usage_fallback_counts_prepared_wire_overhead_once() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering as AtomicOrdering},
+            Arc, Mutex,
+        };
+
+        use crate::application::agent::prompts;
+        use crate::application::agent::tools::ToolRegistry;
+        use crate::application::capabilities::{
+            prepare_run_execution_policy, set_manual_override, EffortSelection,
+            ModelCapabilityOverride,
+        };
+        use crate::application::compat::CompatEndpointService;
+        use crate::application::execution::{
+            AiAttachment, AiAttachmentPayload, ExecutionSources, RequestExecutionService,
+        };
+        use crate::infrastructure::providers::openai::CompatConfig;
+        use crate::infrastructure::providers::registry::provider_executors;
+        use nexora_core::provider::{
+            CredentialError, CredentialSource, ToolDefinition, OPENAI_COMPAT_NAME,
+        };
+
+        struct StubCompatCreds;
+        impl CredentialSource for StubCompatCreds {
+            fn exists(&self, _provider: &str) -> Result<bool, CredentialError> {
+                Ok(true)
+            }
+            fn read(&self, _provider: &str) -> Result<Option<String>, CredentialError> {
+                Ok(Some("compat-billing-key".to_string()))
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = listener.local_addr().expect("addr");
+        let scripted_usage: Arc<Mutex<Option<(u64, u64)>>> = Arc::new(Mutex::new(None));
+        let scripted_usage_srv = Arc::clone(&scripted_usage);
+        let captured: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = Arc::clone(&captured);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+
+        let server = thread::spawn(move || {
+            while !stop_srv.load(AtomicOrdering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = Vec::new();
+                        let mut hdr_end = None;
+                        let mut tmp = [0_u8; 4096];
+                        while hdr_end.is_none() {
+                            match stream.read(&mut tmp) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    buf.extend_from_slice(&tmp[..n]);
+                                    hdr_end = buf
+                                        .windows(4)
+                                        .position(|w| w == b"\r\n\r\n")
+                                        .map(|p| p + 4);
+                                }
+                            }
+                        }
+                        let Some(body_start) = hdr_end else {
+                            continue;
+                        };
+                        let headers = String::from_utf8_lossy(&buf[..body_start]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        while buf.len() < body_start + content_len {
+                            match stream.read(&mut tmp) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                            }
+                        }
+                        let body_slice = &buf[body_start..buf.len().min(body_start + content_len)];
+                        let json: serde_json::Value =
+                            serde_json::from_slice(body_slice).unwrap_or(serde_json::Value::Null);
+                        captured_srv.lock().expect("lock").push(json);
+
+                        let usage_opt = *scripted_usage_srv.lock().expect("lock");
+                        let sse = if let Some((inp, out)) = usage_opt {
+                            format!(
+                                "data: {{\"id\":\"1\",\"model\":\"m\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"ok\"}}}}],\"usage\":{{\"prompt_tokens\":{inp},\"completion_tokens\":{out}}}}}\n\ndata: [DONE]\n\n"
+                            )
+                        } else {
+                            "data: {\"id\":\"1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n".to_string()
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let ws = temp_workspace();
+        let endpoint_url = format!("http://{addr}/v1/chat/completions");
+        let built_in_defs = ToolRegistry::definitions();
+        let eligible_schema_tokens: u64 = built_in_defs
+            .iter()
+            .filter(|t: &&ToolDefinition| t.is_wire_eligible())
+            .fold(0_u64, |acc, tool| {
+                acc.saturating_add(compaction::estimate_tokens(&tool.name))
+                    .saturating_add(compaction::estimate_tokens(&tool.description))
+                    .saturating_add(compaction::estimate_tokens(&tool.parameters.to_string()))
+            });
+
+        let text_att = AiAttachment {
+            file_name: "context.txt".to_string(),
+            mime_type: Some("text/plain".to_string()),
+            file_size_bytes: Some(64),
+            payload: AiAttachmentPayload::Text("inline attachment payload".to_string()),
+        };
+        let bin_att = AiAttachment {
+            file_name: "diagram.png".to_string(),
+            mime_type: Some("image/png".to_string()),
+            file_size_bytes: Some(16),
+            payload: AiAttachmentPayload::Base64("aGVsbG8=".to_string()),
+        };
+        let live_ctx = "selected focus region".to_string();
+        let user_prompt = "explain this module";
+
+        let budget_calc = RunBudget::new(10, None);
+        let mut idx = 0_usize;
+
+        for report_usage in [None, Some((900_u64, 25_u64))] {
+            for tools_enabled in [true, false] {
+                for with_binary in [false, true] {
+                    idx += 1;
+                    let model_id = format!("pr03-r5-billing-m-{idx}");
+                    let db = in_memory_database();
+
+                    // Align both endpoint toggle and per-model manual override so #8
+                    // cannot mask #4 in either direction.
+                    CompatEndpointService::new(&db)
+                        .write_config(&CompatConfig {
+                            base_url: endpoint_url.clone(),
+                            model: model_id.clone(),
+                            organization: None,
+                            headers: Vec::new(),
+                            supports_tools: tools_enabled,
+                        })
+                        .expect("save compat");
+                    set_manual_override(
+                        &db,
+                        OPENAI_COMPAT_NAME,
+                        &model_id,
+                        Some(ModelCapabilityOverride {
+                            supports_tools: Some(tools_enabled),
+                            supports_attachments: Some(true),
+                            ..ModelCapabilityOverride::default()
+                        }),
+                    )
+                    .expect("save override");
+
+                    let executor = RequestExecutionService::with_sources(
+                        &db,
+                        ExecutionSources::with_test_sources(
+                            provider_executors(),
+                            Arc::new(StubCompatCreds),
+                        ),
+                    )
+                    .resolve_executor_for(OPENAI_COMPAT_NAME)
+                    .expect("resolve compat executor");
+                    let policy = prepare_run_execution_policy(
+                        Some(&db),
+                        Some(&ws),
+                        OPENAI_COMPAT_NAME,
+                        &model_id,
+                        EffortSelection::Explicit(None),
+                        None,
+                    );
+
+                    let mut turn_attachments = vec![text_att.clone()];
+                    if with_binary {
+                        turn_attachments.push(bin_att.clone());
+                    }
+
+                    // Compute exact expected fallback message estimate once (including
+                    // live prompt context and inline text attachment via composed_content,
+                    // never double-charged).
+                    let mut opening_request = user_prompt.to_string();
+                    crate::application::prompt_context::add_to_user_message(
+                        &mut opening_request,
+                        &live_ctx,
+                    );
+                    let mut expected_msgs = prompts::build_initial_messages_with_instructions(
+                        &[],
+                        None,
+                        None,
+                        &opening_request,
+                    );
+                    expected_msgs
+                        .last_mut()
+                        .expect("user message")
+                        .attachments
+                        .clone_from(&turn_attachments);
+                    let msg_only_input = assembly::messages_size_tokens(&expected_msgs);
+                    let expected_fallback_input = msg_only_input
+                        + if with_binary {
+                            BINARY_ATTACHMENT_OVERHEAD_TOKENS
+                        } else {
+                            0
+                        }
+                        + if tools_enabled {
+                            eligible_schema_tokens
+                        } else {
+                            0
+                        };
+
+                    *scripted_usage.lock().expect("lock") = report_usage;
+                    captured.lock().expect("lock").clear();
+
+                    let ans = AgentRunner::new(executor.as_ref(), &ws)
+                        .with_prepared_run_policy(&policy, &model_id)
+                        .with_prompt_context(Some(live_ctx.clone()))
+                        .with_attachments(turn_attachments.clone())
+                        .with_run_recorder(RunRecorder::new(&db))
+                        .run(
+                            OPENAI_COMPAT_NAME,
+                            &model_id,
+                            "compat-billing-key",
+                            user_prompt,
+                        )
+                        .expect("compat run completes");
+                    assert_eq!(ans, "ok");
+
+                    // Verify actual captured wire request matches the policy.
+                    {
+                        let reqs = captured.lock().expect("lock");
+                        assert_eq!(reqs.len(), 1);
+                        let has_wire_tools = reqs[0].get("tools").is_some();
+                        assert_eq!(has_wire_tools, tools_enabled);
+                    }
+
+                    let runs_repo = AgentRunRepository::new(&db);
+                    let persisted_run =
+                        runs_repo.list_runs_by_started_at_desc().expect("runs")[0].clone();
+                    let steps = runs_repo.list_steps(persisted_run.id).expect("steps");
+                    assert_eq!(steps.len(), 1);
+
+                    if let Some((rep_in, rep_out)) = report_usage {
+                        // Reported provider usage is already whole-request evidence:
+                        // never add tool-schema or binary overhead on top of it!
+                        let expected_cost = budget_calc.cost_for(
+                            &model_id,
+                            TokenUsage {
+                                input_tokens: rep_in,
+                                output_tokens: rep_out,
+                                cached_tokens: 0,
+                            },
+                        );
+                        assert_eq!(
+                            persisted_run.spent_micro_usd,
+                            Some(expected_cost),
+                            "reported usage must bill exact provider totals without extra overhead"
+                        );
+                        assert_eq!(steps[0].input_tokens, Some(rep_in));
+                        assert_eq!(steps[0].output_tokens, Some(rep_out));
+                    } else {
+                        // Usage absent: bills whole-request fallback ledger once while
+                        // keeping persisted provider usage columns honestly NULL.
+                        let expected_cost = budget_calc.cost_for(
+                            &model_id,
+                            TokenUsage {
+                                input_tokens: expected_fallback_input,
+                                output_tokens: compaction::estimate_tokens("ok").max(1),
+                                cached_tokens: 0,
+                            },
+                        );
+                        assert_eq!(
+                            persisted_run.spent_micro_usd,
+                            Some(expected_cost),
+                            "fallback usage must count messages + wire schemas + binary overhead once (tools={tools_enabled}, binary={with_binary})"
+                        );
+                        assert_eq!(
+                            steps[0].input_tokens, None,
+                            "estimated billing must never be written into persisted provider input_tokens"
+                        );
+                        assert_eq!(
+                            steps[0].output_tokens, None,
+                            "estimated billing must never be written into persisted provider output_tokens"
+                        );
+
+                        // When wire overhead (tools or binary) is present, a spend limit
+                        // above message-only cost and below whole-request cost MUST trip!
+                        if tools_enabled || with_binary {
+                            let msg_only_cost = budget_calc.cost_for(
+                                &model_id,
+                                TokenUsage {
+                                    input_tokens: msg_only_input,
+                                    output_tokens: compaction::estimate_tokens("ok").max(1),
+                                    cached_tokens: 0,
+                                },
+                            );
+                            assert!(expected_cost > msg_only_cost);
+                            let mid_limit = msg_only_cost + (expected_cost - msg_only_cost) / 2;
+                            let trip_err = AgentRunner::new(executor.as_ref(), &ws)
+                                .with_prepared_run_policy(&policy, &model_id)
+                                .with_prompt_context(Some(live_ctx.clone()))
+                                .with_attachments(turn_attachments)
+                                .with_spend_limit(mid_limit)
+                                .run(
+                                    OPENAI_COMPAT_NAME,
+                                    &model_id,
+                                    "compat-billing-key",
+                                    user_prompt,
+                                )
+                                .expect_err(
+                                    "whole-request fallback overhead must trip mid spend limit",
+                                );
+                            assert!(matches!(
+                                trip_err,
+                                AgentError::SpendLimitExceeded { spent_micro, .. }
+                                if spent_micro == expected_cost
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        stop.store(true, AtomicOrdering::SeqCst);
+        let _ = server.join();
         let _ = fs::remove_dir_all(&ws);
     }
 }

@@ -312,9 +312,10 @@ impl<'a> RequestExecutionService<'a> {
         })
     }
 
-    /// Resolve the concrete executor for `provider` from the active sources,
-    /// validating and building the dynamic OpenAI-compatible executor when
-    /// `provider == "openai_compat"`.
+    /// Resolve the concrete executor for `provider` exclusively through the
+    /// injected [`ProviderExecutorResolver`], attaching the complete prepared
+    /// [`nexora_core::provider::PreparedConnectionPolicy`] without bypassing
+    /// the injected source when manual overrides exist.
     pub(crate) fn resolve_executor_for(&self, provider: &str) -> Result<SharedExecutor> {
         if provider == OPENAI_COMPAT_NAME {
             let config = crate::application::compat::CompatEndpointService::new(self.db)
@@ -325,28 +326,45 @@ impl<'a> RequestExecutionService<'a> {
                 .map_err(|err| RequestError::InvalidCompatEndpoint {
                     reason: err.to_string(),
                 })?;
-            return Ok(self.sources.executors.compat_executor(&CompatEndpoint {
+            let endpoint = CompatEndpoint {
                 endpoint: config.normalized_endpoint(),
                 organization: config.organization.clone(),
                 headers: config.headers.clone(),
                 supports_tools: config.supports_tools,
-            }));
+            };
+            let policy = crate::application::capabilities::prepare_connection_policy(
+                self.db,
+                provider,
+                Some(config.supports_tools),
+            );
+            return Ok(self
+                .sources
+                .executors
+                .compat_executor_with_policy(&endpoint, &policy));
         }
         if crate::infrastructure::providers::catalog::local::is_local_provider(provider) {
-            if !local_models::has_custom_local_settings(self.db, provider) {
-                if let Some(registered) = self.sources.executors.resolve(provider) {
-                    return Ok(registered);
-                }
-            }
-            return local_models::build_local_executor_for(self.db, provider).map_err(|err| {
-                RequestError::InvalidCompatEndpoint {
-                    reason: err.to_string(),
-                }
-            });
+            let endpoint =
+                local_models::resolve_local_endpoint_config(self.db, provider).map_err(|err| {
+                    RequestError::InvalidCompatEndpoint {
+                        reason: err.to_string(),
+                    }
+                })?;
+            let policy = crate::application::capabilities::prepare_connection_policy(
+                self.db, provider, None,
+            );
+            return self
+                .sources
+                .executors
+                .local_executor_with_policy(provider, &endpoint, &policy)
+                .ok_or_else(|| RequestError::ExecutorUnavailable {
+                    name: provider.to_string(),
+                });
         }
+        let policy =
+            crate::application::capabilities::prepare_connection_policy(self.db, provider, None);
         self.sources
             .executors
-            .resolve(provider)
+            .resolve_with_policy(provider, &policy)
             .ok_or_else(|| RequestError::ExecutorUnavailable {
                 name: provider.to_string(),
             })
@@ -834,5 +852,142 @@ mod tests {
             })
             .expect("write valid compat config");
         assert!(service.resolve_executor_for(OPENAI_COMPAT_NAME).is_ok());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn pr03_r5_resolve_executor_for_preserves_injected_authority_and_forwards_policy() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::Mutex;
+
+        let db = crate::infrastructure::database::in_memory_database();
+        let empty_sources = sources_for(ExecutorRegistry::new(), StubCredentials::without_secret());
+        let empty_service = RequestExecutionService::with_sources(&db, empty_sources);
+
+        // 1. Presence of manual overrides in `app_settings` MUST NOT bypass an
+        //    empty injected `ExecutorRegistry` to construct a concrete provider.
+        crate::application::capabilities::set_manual_override(
+            &db,
+            "deepseek",
+            "custom-deepseek",
+            Some(crate::application::capabilities::ModelCapabilityOverride {
+                supports_thinking: Some(true),
+                supported_efforts: Some(vec!["low".to_string(), "high".to_string()]),
+                ..Default::default()
+            }),
+        )
+        .expect("set remote override");
+        assert!(
+            matches!(
+                empty_service.resolve_executor_for("deepseek"),
+                Err(RequestError::ExecutorUnavailable { ref name }) if name == "deepseek"
+            ),
+            "manual overrides must never bypass the injected ProviderExecutorResolver"
+        );
+
+        // 2. Through the concrete `NexoraProviderExecutors` resolver, `resolve_executor_for`
+        //    forwards the prepared policy and serializes the resolved effort onto the wire.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let captured = Arc::new(Mutex::new(None::<serde_json::Value>));
+        let captured_srv = Arc::clone(&captured);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).expect("read");
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&raw[..pos]);
+                    let len = headers
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= pos + 4 + len {
+                        *captured_srv.lock().unwrap() =
+                            serde_json::from_slice(&raw[pos + 4..pos + 4 + len]).ok();
+                        break;
+                    }
+                }
+            }
+            let reply = r#"{"model":"custom-model","choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            stream.write_all(http.as_bytes()).expect("write");
+        });
+
+        crate::application::compat::CompatEndpointService::new(&db)
+            .write_config(&crate::infrastructure::providers::openai::CompatConfig {
+                base_url: format!("http://127.0.0.1:{}/v1/chat/completions", addr.port()),
+                model: "custom-model".to_string(),
+                organization: None,
+                headers: Vec::new(),
+                supports_tools: false,
+            })
+            .expect("write loopback compat config");
+        crate::application::capabilities::set_manual_override(
+            &db,
+            OPENAI_COMPAT_NAME,
+            "custom-model",
+            Some(crate::application::capabilities::ModelCapabilityOverride {
+                supports_thinking: Some(true),
+                supported_efforts: Some(vec!["high".to_string()]),
+                ..Default::default()
+            }),
+        )
+        .expect("set compat override");
+
+        let real_sources = ExecutionSources::with_test_sources(
+            crate::infrastructure::providers::registry::provider_executors(),
+            Arc::new(StubCredentials::with_secret("sk-test")),
+        );
+        let real_service = RequestExecutionService::with_sources(&db, real_sources);
+        let exec = real_service
+            .resolve_executor_for(OPENAI_COMPAT_NAME)
+            .expect("resolve configured compat executor");
+        let req = AiRequest {
+            provider: OPENAI_COMPAT_NAME.to_string(),
+            model: "custom-model".to_string(),
+            messages: Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hello".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: Arc::new(vec![ToolDefinition {
+                name: "read_file".to_string(),
+                description: "Read".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            }]),
+            model_config: Some(ModelConfig::new("custom-model").with_effort(Some("high".into()))),
+            request_timeout: Some(std::time::Duration::from_secs(5)),
+        };
+        let resp = exec
+            .execute(&req, "sk-test", &CancellationToken::new())
+            .expect("execute against loopback");
+        server.join().expect("server thread");
+        assert_eq!(resp.content, "ok");
+        let body = captured.lock().unwrap().take().expect("captured json");
+        assert_eq!(
+            body.get("reasoning_effort"),
+            Some(&serde_json::json!("high"))
+        );
+        assert!(
+            body.get("tools").is_none(),
+            "compat supports_tools=false without per-model tool override must omit tools"
+        );
     }
 }

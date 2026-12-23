@@ -45,12 +45,15 @@
 
 use nexora_core::provider::{
     AiAttachmentPayload, AiMessage, AiRequest, AiResponse, AiRole, CancellationToken,
-    ExecutorError, ProviderExecutor, ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
+    ExecutorError, PreparedConnectionPolicy, PreparedModelPolicy, ProviderExecutor,
+    ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
 };
 // `AiAttachment`, `ToolDefinition`, and `AiToolResult` are referenced only by
 // this module's unit tests.
 #[cfg(test)]
 use nexora_core::provider::{AiAttachment, AiToolResult, ModelConfig, ToolDefinition};
+
+use std::borrow::Cow;
 
 use super::transport::{
     Credential, HttpClient, PostOutcome, PostRequest, StreamOutcome, StreamPostError,
@@ -76,7 +79,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Anthropic's Messages API requires `max_tokens`; a generous default is
 /// supplied so the request is always valid without inventing model-selection
 /// behavior.
-const DEFAULT_MAX_TOKENS: u32 = 1024;
+pub(crate) const DEFAULT_MAX_TOKENS: u32 = 1024;
 
 /// Anthropic models currently supported by the provider (DATABASE.md В§7.5:
 /// model lists are hardcoded in the MVP and managed by the application layer).
@@ -134,6 +137,7 @@ pub(crate) fn rate_for_model(model: &str) -> Option<(u64, u64)> {
 pub(crate) struct AnthropicExecutor {
     client: HttpClient,
     endpoint: String,
+    policy: Option<PreparedConnectionPolicy>,
 }
 
 impl AnthropicExecutor {
@@ -149,7 +153,32 @@ impl AnthropicExecutor {
         Self {
             client: HttpClient::new(),
             endpoint,
+            policy: None,
         }
+    }
+
+    pub(crate) fn with_endpoint_for_registry(endpoint: String) -> Self {
+        Self::with_endpoint(endpoint)
+    }
+
+    /// Attach the prepared connection execution policy snapshot.
+    #[must_use]
+    pub(crate) fn with_execution_policy(mut self, policy: PreparedConnectionPolicy) -> Self {
+        self.policy = Some(policy);
+        self
+    }
+
+    fn model_policy(&self, model: &str) -> Cow<'_, PreparedModelPolicy> {
+        if let Some(ref policy) = self.policy {
+            return Cow::Borrowed(policy.for_model(model));
+        }
+        Cow::Owned(
+            crate::application::capabilities::prepare_db_less_model_policy(
+                PROVIDER_NAME,
+                model,
+                None,
+            ),
+        )
     }
 
     /// Translate, send, and normalize one request.
@@ -162,7 +191,8 @@ impl AnthropicExecutor {
         credential: &str,
         token: &CancellationToken,
     ) -> Result<AiResponse, AnthropicError> {
-        let body = anthropic_request(request);
+        let policy = self.model_policy(&request.model);
+        let body = anthropic_request_with_policy(request, &policy);
         let wire = serde_json::to_vec(&body).map_err(|_| AnthropicError::UnexpectedResponse)?;
         let outcome = self
             .client
@@ -210,7 +240,8 @@ impl AnthropicExecutor {
         token: &CancellationToken,
         on_event: &dyn Fn(StreamEvent),
     ) -> Result<AiResponse, AnthropicError> {
-        let mut body = anthropic_request(request);
+        let policy = self.model_policy(&request.model);
+        let mut body = anthropic_request_with_policy(request, &policy);
         body.stream = Some(true);
         let wire = serde_json::to_vec(&body).map_err(|_| AnthropicError::UnexpectedResponse)?;
         let mut acc = AnthropicStreamAccumulator::new(&request.model);
@@ -425,7 +456,20 @@ struct AnthropicSource {
 /// substituted (FR-004). [`AiRole::System`] messages are aggregated into the
 /// top-level `system` parameter; `user` and `assistant` messages map to the
 /// corresponding Anthropic `messages.role` and remain in chronological order.
+#[cfg(test)]
 fn anthropic_request(request: &AiRequest) -> AnthropicRequest {
+    let policy = crate::application::capabilities::prepare_db_less_model_policy(
+        PROVIDER_NAME,
+        &request.model,
+        None,
+    );
+    anthropic_request_with_policy(request, &policy)
+}
+
+fn anthropic_request_with_policy(
+    request: &AiRequest,
+    policy: &PreparedModelPolicy,
+) -> AnthropicRequest {
     let system = collect_system(&request.messages)
         .map(|text| {
             vec![AnthropicSystemBlock {
@@ -458,39 +502,38 @@ fn anthropic_request(request: &AiRequest) -> AnthropicRequest {
             content: anthropic_content(message),
         })
         .collect();
-    let tool_count = request.tools.len();
-    let tools: Vec<AnthropicWireTool> = request
-        .tools
-        .iter()
+    let eligible = policy.eligible_tools(&request.tools);
+    let tool_count = eligible.len();
+    let tools: Vec<AnthropicWireTool> = eligible
+        .into_iter()
         .enumerate()
         .map(|(idx, tool)| AnthropicWireTool {
             name: tool.name.clone(),
             description: tool.description.clone(),
             input_schema: tool.parameters.clone(),
-            // Place the ephemeral cache breakpoint on the final tool so the
-            // entire tool-definition prefix is cached across turns (S11-09).
+            // Place the ephemeral cache breakpoint on the final eligible tool so
+            // the entire tool-definition prefix is cached across turns (S11-09).
             cache_control: (idx + 1 == tool_count).then(AnthropicCacheControl::ephemeral),
         })
         .collect();
-    let max_tokens = request
-        .model_config
-        .as_ref()
-        .and_then(|cfg| cfg.max_tokens)
-        .filter(|&n| n > 0)
+    let requested_max_tokens = request.model_config.as_ref().and_then(|cfg| cfg.max_tokens);
+    let max_tokens = policy
+        .effective_wire_max_tokens(requested_max_tokens)
         .unwrap_or(DEFAULT_MAX_TOKENS);
-    let output_config = request
+    let raw_effort = request
         .model_config
         .as_ref()
-        .and_then(|cfg| cfg.effort.as_deref())
-        .and_then(ReasoningEffort::parse)
-        .map(|effort| AnthropicOutputConfig {
-            effort: match effort {
-                ReasoningEffort::Low => "low",
-                ReasoningEffort::Medium => "medium",
-                ReasoningEffort::High => "high",
-                ReasoningEffort::XHigh => "max",
-            },
-        });
+        .and_then(|cfg| cfg.effort.as_deref());
+    let output_config = policy.resolve_wire_effort(raw_effort).and_then(|effort| {
+        let wire = match effort {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+            ReasoningEffort::Max => "max",
+            ReasoningEffort::XHigh => return None,
+        };
+        Some(AnthropicOutputConfig { effort: wire })
+    });
     AnthropicRequest {
         model: request.model.clone(),
         max_tokens,
@@ -1376,6 +1419,7 @@ mod tests {
         let executor = AnthropicExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(), // unreachable -> network failure
+            policy: None,
         };
         // The boundary surfaces the classified category (here: network), never an
         // Anthropic-specific or secret-bearing type.
@@ -1392,6 +1436,7 @@ mod tests {
         let executor = AnthropicExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(),
+            policy: None,
         };
         let credential = "sk-secret-example";
         let err = executor
@@ -1596,7 +1641,7 @@ mod tests {
     fn request_with_tools_serializes_with_native_shape() {
         let request = AiRequest {
             provider: PROVIDER_NAME.to_string(),
-            model: "claude-sonnet-5".to_string(),
+            model: SUPPORTED_MODELS[0].to_string(),
             messages: std::sync::Arc::new(vec![AiMessage {
                 role: AiRole::User,
                 content: "Use the tool".to_string(),
@@ -2369,8 +2414,9 @@ mod tests {
         let endpoint = format!("http://{addr}/v1/messages");
         let executor = AnthropicExecutor::with_endpoint(endpoint);
         let mut req = sample_request();
+        req.model = "claude-sonnet-4-20250514".to_string();
         req.model_config =
-            Some(ModelConfig::new("claude-sonnet-5").with_effort(Some("xhigh".to_string())));
+            Some(ModelConfig::new("claude-sonnet-4-20250514").with_effort(Some("max".to_string())));
         let events = std::sync::Mutex::new(Vec::new());
         let resp = executor
             .execute_stream_events(&req, "sk-secret", &CancellationToken::new(), &|ev| {
@@ -2403,8 +2449,60 @@ mod tests {
     }
 
     #[test]
+    fn pr03_p6_anthropic_wire_effort_gating_default_max_and_haiku_thinking_only() {
+        let serialize_both = |model: &str, effort: Option<&str>| {
+            let mut req = sample_request();
+            req.model = model.to_string();
+            req.model_config = effort.map(|e| ModelConfig::new(model).with_effort(Some(e.into())));
+            let non_stream = serde_json::to_value(anthropic_request(&req)).expect("json");
+            let mut stream_body = anthropic_request(&req);
+            stream_body.stream = Some(true);
+            let stream = serde_json::to_value(stream_body).expect("json");
+            assert_eq!(
+                non_stream.get("output_config"),
+                stream.get("output_config"),
+                "streaming and non-streaming output_config must match for {model} ({effort:?})"
+            );
+            non_stream.get("output_config").cloned()
+        };
+
+        // Explicit provider default omits `output_config`.
+        assert_eq!(serialize_both("claude-sonnet-4-20250514", None), None);
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("default")),
+            None
+        );
+        // Supported efforts (`low`, `high`, `max`).
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("low")),
+            Some(serde_json::json!({ "effort": "low" }))
+        );
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("high")),
+            Some(serde_json::json!({ "effort": "high" }))
+        );
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("max")),
+            Some(serde_json::json!({ "effort": "max" }))
+        );
+        // `xhigh` is not silently substituted on Anthropic.
+        assert_eq!(
+            serialize_both("claude-sonnet-4-20250514", Some("xhigh")),
+            None
+        );
+        // Haiku 4.5 supports extended thinking on/off only (`supported_efforts: []`) -> omitted.
+        assert_eq!(
+            serialize_both("claude-haiku-4-5-20251001", Some("high")),
+            None
+        );
+        // Unlisted model with no verified effort metadata omits `output_config`.
+        assert_eq!(serialize_both("claude-unlisted", Some("high")), None);
+    }
+
+    #[test]
     fn s11_09_anthropic_cache_control_serialized_on_system_and_last_tool() {
         let mut req = sample_request();
+        req.model = SUPPORTED_MODELS[0].to_string();
         req.tools = std::sync::Arc::new(vec![
             ToolDefinition {
                 name: "read_file".to_string(),
@@ -2476,5 +2574,138 @@ mod tests {
                 cached_tokens: 900,
             })
         );
+    }
+
+    #[test]
+    fn pr03_r2_anthropic_manual_effort_overrides_gate_wire_output_config() {
+        use std::collections::BTreeMap;
+
+        let req = AiRequest {
+            provider: PROVIDER_NAME.to_string(),
+            model: "custom-claude-proxy".to_string(),
+            messages: std::sync::Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hi".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: std::sync::Arc::new(Vec::new()),
+            model_config: Some(
+                ModelConfig::new("custom-claude-proxy").with_effort(Some("max".to_string())),
+            ),
+            request_timeout: None,
+        };
+        assert!(anthropic_request(&req).output_config.is_none());
+
+        let policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                "custom-claude-proxy".to_string(),
+                PreparedModelPolicy {
+                    sendable_efforts: vec![ReasoningEffort::Low, ReasoningEffort::Max],
+                    default_wire_max_tokens: Some(DEFAULT_MAX_TOKENS),
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec = AnthropicExecutor::new().with_execution_policy(policy);
+        let body = anthropic_request_with_policy(&req, &exec.model_policy(&req.model));
+        assert_eq!(body.output_config.as_ref().map(|c| c.effort), Some("max"));
+    }
+
+    #[test]
+    fn pr03_r3_anthropic_tools_honor_resolved_denial_and_manual_override_with_stream_parity() {
+        use std::collections::BTreeMap;
+
+        let mut req = sample_request();
+        req.model = SUPPORTED_MODELS[0].to_string();
+        req.tools = std::sync::Arc::new(vec![ToolDefinition {
+            name: "read_file".to_string(),
+            description: "Read a file".to_string(),
+            parameters: serde_json::json!({"type": "object"}),
+        }]);
+
+        // Manual denial omits tools in both non-streaming and streaming wire payloads.
+        let deny_policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                req.model.clone(),
+                PreparedModelPolicy {
+                    supports_tools: false,
+                    default_wire_max_tokens: Some(DEFAULT_MAX_TOKENS),
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec_deny = AnthropicExecutor::new().with_execution_policy(deny_policy);
+        let ns = anthropic_request_with_policy(&req, &exec_deny.model_policy(&req.model));
+        let mut st = anthropic_request_with_policy(&req, &exec_deny.model_policy(&req.model));
+        st.stream = Some(true);
+        assert!(ns.tools.is_empty());
+        assert!(st.tools.is_empty());
+
+        // Unlisted model with manual supports_tools=true serializes tools cleanly.
+        req.model = "custom-claude-proxy".to_string();
+        let allow_policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                "custom-claude-proxy".to_string(),
+                PreparedModelPolicy {
+                    supports_tools: true,
+                    default_wire_max_tokens: Some(DEFAULT_MAX_TOKENS),
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec_allow = AnthropicExecutor::new().with_execution_policy(allow_policy);
+        let allowed = anthropic_request_with_policy(&req, &exec_allow.model_policy(&req.model));
+        assert_eq!(allowed.tools.len(), 1);
+    }
+
+    #[test]
+    fn pr03_r4_anthropic_max_tokens_clamps_to_lower_resolved_output_cap() {
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+        };
+        use crate::infrastructure::providers::metadata::{
+            ApiModelMetadata, ContextWindowSemantics,
+        };
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        cache_api_metadata(
+            PROVIDER_NAME,
+            &[ApiModelMetadata {
+                model_id: "claude-low-out".to_string(),
+                context_window: Some(16_384),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                max_output_tokens: Some(512),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        let mut req = sample_request();
+        req.model = "claude-low-out".to_string();
+        req.model_config = None;
+
+        let ns = anthropic_request(&req);
+        let mut st = anthropic_request(&req);
+        st.stream = Some(true);
+        assert_eq!(
+            ns.max_tokens, 512,
+            "non-streaming Anthropic max_tokens must clamp to lower resolved max_output_tokens"
+        );
+        assert_eq!(
+            st.max_tokens, 512,
+            "streaming Anthropic max_tokens must clamp to lower resolved max_output_tokens"
+        );
+
+        clear_api_metadata_cache();
     }
 }

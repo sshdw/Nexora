@@ -50,12 +50,15 @@
 
 use nexora_core::provider::{
     AiAttachmentPayload, AiMessage, AiRequest, AiResponse, AiRole, CancellationToken,
-    ExecutorError, ProviderExecutor, ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
+    ExecutorError, PreparedConnectionPolicy, PreparedModelPolicy, ProviderExecutor,
+    ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
 };
 // `AiAttachment`, `ToolDefinition`, and `AiToolResult` are referenced only by
 // this module's unit tests.
 #[cfg(test)]
 use nexora_core::provider::{AiAttachment, AiToolResult, ModelConfig, ToolDefinition};
+
+use std::borrow::Cow;
 
 use super::transport::{
     Credential, HttpClient, PostOutcome, PostRequest, StreamOutcome, StreamPostError,
@@ -95,6 +98,7 @@ pub(crate) fn rate_for_model(model: &str) -> Option<(u64, u64)> {
 pub(crate) struct GeminiExecutor {
     client: HttpClient,
     endpoint: String,
+    policy: Option<PreparedConnectionPolicy>,
 }
 
 impl GeminiExecutor {
@@ -110,7 +114,32 @@ impl GeminiExecutor {
         Self {
             client: HttpClient::new(),
             endpoint,
+            policy: None,
         }
+    }
+
+    pub(crate) fn with_endpoint_for_registry(endpoint: String) -> Self {
+        Self::with_endpoint(endpoint)
+    }
+
+    /// Attach the prepared connection execution policy snapshot.
+    #[must_use]
+    pub(crate) fn with_execution_policy(mut self, policy: PreparedConnectionPolicy) -> Self {
+        self.policy = Some(policy);
+        self
+    }
+
+    fn model_policy(&self, model: &str) -> Cow<'_, PreparedModelPolicy> {
+        if let Some(ref policy) = self.policy {
+            return Cow::Borrowed(policy.for_model(model));
+        }
+        Cow::Owned(
+            crate::application::capabilities::prepare_db_less_model_policy(
+                PROVIDER_NAME,
+                model,
+                None,
+            ),
+        )
     }
 
     /// Translate, send, and normalize one request.
@@ -123,7 +152,8 @@ impl GeminiExecutor {
         credential: &str,
         token: &CancellationToken,
     ) -> Result<AiResponse, GeminiError> {
-        let body = generate_content_request(request);
+        let policy = self.model_policy(&request.model);
+        let body = generate_content_request_with_policy(request, &policy);
         let wire = serde_json::to_vec(&body).map_err(|_| GeminiError::UnexpectedResponse)?;
         let outcome = self
             .client
@@ -171,7 +201,8 @@ impl GeminiExecutor {
         token: &CancellationToken,
         on_event: &dyn Fn(StreamEvent),
     ) -> Result<AiResponse, GeminiError> {
-        let body = generate_content_request(request);
+        let policy = self.model_policy(&request.model);
+        let body = generate_content_request_with_policy(request, &policy);
         let wire = serde_json::to_vec(&body).map_err(|_| GeminiError::UnexpectedResponse)?;
         let mut acc = GeminiStreamAccumulator::new(&request.model);
         let outcome = self.client.post_stream(
@@ -403,7 +434,20 @@ struct SystemInstruction {
 /// Crate-visible so the shared tool definitions can pin their Gemini wire
 /// reduction from the application side (`agent::tools`), where the
 /// definitions live.
+#[cfg(test)]
 pub(crate) fn generate_content_request(request: &AiRequest) -> GenerateContentRequest {
+    let policy = crate::application::capabilities::prepare_db_less_model_policy(
+        PROVIDER_NAME,
+        &request.model,
+        None,
+    );
+    generate_content_request_with_policy(request, &policy)
+}
+
+fn generate_content_request_with_policy(
+    request: &AiRequest,
+    policy: &PreparedModelPolicy,
+) -> GenerateContentRequest {
     let system = collect_system(&request.messages);
     let contents: Vec<GeminiContent> = request
         .messages
@@ -427,13 +471,13 @@ pub(crate) fn generate_content_request(request: &AiRequest) -> GenerateContentRe
             parts: request_parts(message),
         })
         .collect();
-    let tools = if request.tools.is_empty() {
+    let eligible = policy.eligible_tools(&request.tools);
+    let tools = if eligible.is_empty() {
         Vec::new()
     } else {
         vec![GeminiTool {
-            function_declarations: request
-                .tools
-                .iter()
+            function_declarations: eligible
+                .into_iter()
                 .map(|tool| GeminiFunctionDeclaration {
                     name: tool.name.clone(),
                     description: tool.description.clone(),
@@ -445,21 +489,24 @@ pub(crate) fn generate_content_request(request: &AiRequest) -> GenerateContentRe
                 .collect(),
         }]
     };
-    let generation_config = request
+    let raw_effort = request
         .model_config
         .as_ref()
-        .and_then(|cfg| cfg.effort.as_deref())
-        .and_then(ReasoningEffort::parse)
-        .map(|effort| GeminiGenerationConfig {
+        .and_then(|cfg| cfg.effort.as_deref());
+    let generation_config = policy.resolve_wire_effort(raw_effort).and_then(|effort| {
+        let thinking_level = match effort {
+            ReasoningEffort::Low => "LOW",
+            ReasoningEffort::Medium => "MEDIUM",
+            ReasoningEffort::High => "HIGH",
+            ReasoningEffort::XHigh | ReasoningEffort::Max => return None,
+        };
+        Some(GeminiGenerationConfig {
             thinking_config: Some(GeminiThinkingConfig {
-                thinking_level: match effort {
-                    ReasoningEffort::Low => "LOW",
-                    ReasoningEffort::Medium => "MEDIUM",
-                    ReasoningEffort::High | ReasoningEffort::XHigh => "HIGH",
-                },
+                thinking_level,
                 include_thoughts: true,
             }),
-        });
+        })
+    });
     GenerateContentRequest {
         contents,
         system_instruction: system.map(|text| SystemInstruction {
@@ -1382,6 +1429,7 @@ mod tests {
         let executor = GeminiExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(), // unreachable -> network failure
+            policy: None,
         };
         // The boundary surfaces the classified category (here: network), never a
         // Gemini-specific or secret-bearing type.
@@ -1398,6 +1446,7 @@ mod tests {
         let executor = GeminiExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(),
+            policy: None,
         };
         let credential = "sk-secret-example";
         let err = executor
@@ -1686,7 +1735,7 @@ mod tests {
     fn request_with_tools_serializes_with_native_shape() {
         let request = AiRequest {
             provider: PROVIDER_NAME.to_string(),
-            model: "gemini-3.6-flash".to_string(),
+            model: SUPPORTED_MODELS[0].to_string(),
             messages: std::sync::Arc::new(vec![AiMessage {
                 role: AiRole::User,
                 content: "Use the tool".to_string(),
@@ -2507,10 +2556,9 @@ mod tests {
 
         let executor = GeminiExecutor::with_endpoint(format!("http://{addr}/v1beta"));
         let mut req = sample_request();
-        req.model = "gemini-3.1-pro-preview".to_string();
-        req.model_config = Some(
-            ModelConfig::new("gemini-3.1-pro-preview").with_effort(Some("medium".to_string())),
-        );
+        req.model = "gemini-2.5-pro".to_string();
+        req.model_config =
+            Some(ModelConfig::new("gemini-2.5-pro").with_effort(Some("medium".to_string())));
         let events = std::sync::Mutex::new(Vec::new());
         let resp = executor
             .execute_stream_events(&req, "sk-secret", &CancellationToken::new(), &|ev| {
@@ -2522,7 +2570,7 @@ mod tests {
         assert!(captured_path
             .lock()
             .expect("lock")
-            .contains("/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse"));
+            .contains("/models/gemini-2.5-pro:streamGenerateContent?alt=sse"));
         let sent: serde_json::Value =
             serde_json::from_str(&captured_body.lock().expect("lock")).expect("json");
         assert_eq!(
@@ -2551,6 +2599,43 @@ mod tests {
         assert!(evs.contains(&StreamEvent::ThinkingDelta("thinking...".to_string())));
         assert!(evs.contains(&StreamEvent::TextDelta("Hi ".to_string())));
         assert!(evs.contains(&StreamEvent::TextDelta("there".to_string())));
+    }
+
+    #[test]
+    fn pr03_p6_gemini_wire_effort_gating_omits_default_unsupported_and_lite() {
+        let serialize_gen_cfg = |model: &str, effort: Option<&str>| {
+            let mut req = sample_request();
+            req.model = model.to_string();
+            req.model_config = effort.map(|e| ModelConfig::new(model).with_effort(Some(e.into())));
+            let body = serde_json::to_value(generate_content_request(&req)).expect("json");
+            body.get("generationConfig").cloned()
+        };
+
+        // Explicit provider default omits `generationConfig`.
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", None), None);
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", Some("default")), None);
+        // Supported levels (`low`, `medium`, `high`).
+        assert_eq!(
+            serialize_gen_cfg("gemini-2.5-pro", Some("low")),
+            Some(serde_json::json!({
+                "thinkingConfig": { "thinkingLevel": "LOW", "includeThoughts": true }
+            }))
+        );
+        assert_eq!(
+            serialize_gen_cfg("gemini-2.5-pro", Some("high")),
+            Some(serde_json::json!({
+                "thinkingConfig": { "thinkingLevel": "HIGH", "includeThoughts": true }
+            }))
+        );
+        // Unsupported levels (`xhigh`, `max`, unknown) must NOT downgrade to `HIGH`.
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", Some("xhigh")), None);
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", Some("max")), None);
+        assert_eq!(serialize_gen_cfg("gemini-2.5-pro", Some("turbo")), None);
+        // Optional-thinking lite model (`supported_efforts: []`) omits `thinkingConfig`.
+        assert_eq!(
+            serialize_gen_cfg("gemini-2.5-flash-lite", Some("high")),
+            None
+        );
     }
 
     #[test]
@@ -2660,5 +2745,106 @@ mod tests {
                 cached_tokens: 1400,
             })
         );
+    }
+
+    #[test]
+    fn pr03_r2_gemini_manual_effort_overrides_gate_wire_thinking_config() {
+        use std::collections::BTreeMap;
+
+        let req = AiRequest {
+            provider: PROVIDER_NAME.to_string(),
+            model: "custom-gemini-model".to_string(),
+            messages: std::sync::Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hi".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: std::sync::Arc::new(Vec::new()),
+            model_config: Some(
+                ModelConfig::new("custom-gemini-model").with_effort(Some("high".to_string())),
+            ),
+            request_timeout: None,
+        };
+        assert!(generate_content_request(&req).generation_config.is_none());
+
+        let policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                "custom-gemini-model".to_string(),
+                PreparedModelPolicy {
+                    sendable_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec = GeminiExecutor::new().with_execution_policy(policy);
+        let body = generate_content_request_with_policy(&req, &exec.model_policy(&req.model));
+        let level = body
+            .generation_config
+            .and_then(|g| g.thinking_config)
+            .map(|t| t.thinking_level);
+        assert_eq!(level, Some("HIGH"));
+    }
+
+    #[test]
+    fn pr03_r3_gemini_tools_honor_resolved_denial_and_manual_override_with_stream_parity() {
+        use std::collections::BTreeMap;
+
+        let mut req = AiRequest {
+            provider: PROVIDER_NAME.to_string(),
+            model: SUPPORTED_MODELS[0].to_string(),
+            messages: std::sync::Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hi".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: std::sync::Arc::new(vec![ToolDefinition {
+                name: "read_file".to_string(),
+                description: "Read a file".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            }]),
+            model_config: None,
+            request_timeout: None,
+        };
+
+        // Manual denial omits tools.
+        let deny_policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                req.model.clone(),
+                PreparedModelPolicy {
+                    supports_tools: false,
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec_deny = GeminiExecutor::new().with_execution_policy(deny_policy);
+        let body_deny =
+            generate_content_request_with_policy(&req, &exec_deny.model_policy(&req.model));
+        assert!(body_deny.tools.is_empty());
+
+        // Unlisted model with manual supports_tools=true serializes tools.
+        req.model = "custom-gemini-proxy".to_string();
+        let allow_policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                "custom-gemini-proxy".to_string(),
+                PreparedModelPolicy {
+                    supports_tools: true,
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec_allow = GeminiExecutor::new().with_execution_policy(allow_policy);
+        let body_allow =
+            generate_content_request_with_policy(&req, &exec_allow.model_policy(&req.model));
+        assert_eq!(body_allow.tools.len(), 1);
     }
 }

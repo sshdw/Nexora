@@ -153,17 +153,7 @@ fn resolve_shell_target(
     app: &AppHandle,
     db_ref: &Database,
     provider: &str,
-    effort: Option<&str>,
 ) -> Result<ResolvedShellTarget, CommandError> {
-    if let Some(raw_effort) = effort {
-        if let Some(parsed) = crate::application::execution::ReasoningEffort::parse(raw_effort) {
-            let _ = crate::application::settings::SettingsService::new(db_ref).write(
-                nexora_core::config::SELECTED_EFFORT_KEY,
-                Some(parsed.as_str()),
-            );
-        }
-    }
-
     let credential = RequestExecutionService::new(db_ref)
         .resolve_credential(provider)
         .map_err(CommandError::from)?;
@@ -215,7 +205,7 @@ fn launch_run_from_shell(
             "a provider and model are required",
         ));
     }
-    let target = resolve_shell_target(app, db_ref, &provider, effort.as_deref())?;
+    let target = resolve_shell_target(app, db_ref, &provider)?;
     let prompt_context = super::prompt_context::admit(
         app,
         db_ref,
@@ -250,6 +240,7 @@ fn launch_run_from_shell(
             is_plan,
             attachment_ids,
             prompt_context,
+            requested_effort: effort,
             ..RunLaunchOptions::default()
         },
     )
@@ -449,12 +440,13 @@ pub(crate) async fn decide_run_plan(
                         "a provider and model are required to start implementation",
                     ));
                 }
-                let resolved = resolve_shell_target(&handle, &db_client, &prov, effort.as_deref())?;
+                let resolved = resolve_shell_target(&handle, &db_client, &prov)?;
                 Some(PlanLaunchTarget {
                     workspace_root: resolved.root,
                     provider: prov,
                     model: mod_name,
                     credential: resolved.credential,
+                    requested_effort: effort,
                     mode: resolved.mode,
                     preset: resolved.preset,
                     spend_limit_micro_usd: resolved.spend_limit_micro_usd,
@@ -502,8 +494,8 @@ pub(crate) async fn continue_agent_run(
         let registry = handle.state::<ManagedRegistry>();
         let db_client = db.inner().clone();
         let registry_arc = Arc::clone(registry.inner());
-        let resolved = resolve_shell_target(&handle, &db_client, &provider, effort.as_deref())?;
-        let launched_run_id = service::continue_run(
+        let resolved = resolve_shell_target(&handle, &db_client, &provider)?;
+        let launched_run_id = service::continue_run_with_effort(
             &db_client,
             registry_arc,
             resolved.host,
@@ -515,6 +507,7 @@ pub(crate) async fn continue_agent_run(
             resolved.credential,
             resolved.mode,
             resolved.preset,
+            effort,
         )
         .map_err(CommandError::from)?;
         Ok::<StartAgentRunResponse, CommandError>(StartAgentRunResponse {

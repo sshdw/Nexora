@@ -197,18 +197,43 @@ export function chatgptOAuthDisconnect(): Promise<void> {
 export type CapabilityProvenance =
   "manual_override" | "api_metadata" | "built_in_catalog" | "unknown";
 
-export type EffortLevel = "low" | "medium" | "high" | "xhigh";
+export type ContextWindowSemantics = "combined" | "separate_input";
+
+export interface CapabilityFieldProvenance {
+  context_window: CapabilityProvenance;
+  max_output_tokens: CapabilityProvenance;
+  supported_efforts: CapabilityProvenance;
+  supports_thinking: CapabilityProvenance;
+  supports_attachments: CapabilityProvenance;
+  supports_tools: CapabilityProvenance;
+}
+
+export interface HeuristicCapabilityHints {
+  family: string;
+  context_window: number;
+  max_output_tokens: number;
+  supported_efforts: string[];
+  supports_thinking: boolean;
+  supports_attachments: boolean;
+  supports_tools: boolean;
+}
+
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ConnectionModelCapabilities {
   connection_id: string;
   model_id: string;
   context_window: number | null;
+  context_window_semantics?: ContextWindowSemantics | null;
   max_output_tokens: number | null;
   supported_efforts: string[];
+  reported_effort_evidence?: string[];
   supports_thinking: boolean;
   supports_attachments: boolean;
   supports_tools: boolean;
   provenance: CapabilityProvenance;
+  field_provenance?: CapabilityFieldProvenance;
+  heuristic_hints?: HeuristicCapabilityHints | null;
   has_manual_override: boolean;
 }
 

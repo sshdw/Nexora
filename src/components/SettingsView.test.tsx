@@ -1507,6 +1507,7 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     const ctxInput = await screen.findByLabelText("Context window (tokens)");
     fireEvent.change(ctxInput, { target: { value: "256000" } });
     fireEvent.click(screen.getByLabelText("xhigh"));
+    fireEvent.click(screen.getByLabelText("max"));
     fireEvent.click(screen.getByLabelText("Attachments"));
     fireEvent.click(screen.getByRole("button", { name: "Save override" }));
 
@@ -1516,7 +1517,7 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
         modelId: "gpt-5.2",
         overrideSpec: {
           context_window: 256000,
-          supported_efforts: ["low", "medium", "high", "xhigh"],
+          supported_efforts: ["low", "medium", "high", "xhigh", "max"],
           supports_thinking: true,
           supports_tools: true,
           supports_attachments: true,

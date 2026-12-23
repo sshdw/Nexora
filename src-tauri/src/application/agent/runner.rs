@@ -100,6 +100,7 @@ use super::lifecycle::{observe_transition, BudgetHandles, RunState};
 use super::pipeline::PipelineStage;
 use super::prompts;
 use crate::application::flags::RunFlags;
+use nexora_core::provider::UsableInputCapacity;
 
 // ---------------------------------------------------------------------------
 // Runner
@@ -172,6 +173,14 @@ pub(crate) struct AgentRunner<'a> {
     /// against — while reactive overflow recovery stays live. Applied via
     /// [`Self::with_context_limit`].
     context_limit_tokens: Option<u64>,
+    /// Optional semantics-aware usable input token budget computed from
+    /// [`crate::application::capabilities::ConnectionModelCapabilities::effective_input_budget`].
+    /// When `None`, falls back to [`compaction::usable_context_tokens`].
+    usable_input_budget_tokens: Option<u64>,
+    /// Optional explicit override for whether tool schemas will be serialized
+    /// on the wire for this run. When `None`, resolved via
+    /// [`crate::application::capabilities::prepare_db_less_model_policy`].
+    tools_supported_override: Option<bool>,
     /// Per-request model selection overrides (temperature / output-token
     /// cap). `None` (the default) keeps the historical wire shape; applied
     /// via [`Self::with_model_config`] and threaded into every provider
@@ -250,7 +259,7 @@ struct CompactionScope<'a> {
     model: &'a str,
     credential: &'a str,
     token: &'a CancellationToken,
-    context_limit: u64,
+    usable_budget: u64,
 }
 
 impl<'a> AgentRunner<'a> {
@@ -277,6 +286,8 @@ impl<'a> AgentRunner<'a> {
             action_summary: None,
             assembly_stage: None,
             context_limit_tokens: None,
+            usable_input_budget_tokens: None,
+            tools_supported_override: None,
             model_config: None,
             run_flags: RunFlags::default(),
             checkpoint_ctx: None,
@@ -583,6 +594,37 @@ impl<'a> AgentRunner<'a> {
         self
     }
 
+    /// Supply a semantics-aware usable input budget (separate input limits do
+    /// not subtract output twice; combined windows reserve output headroom).
+    #[must_use]
+    pub(crate) fn with_usable_input_budget(mut self, usable_input_budget: Option<u64>) -> Self {
+        self.usable_input_budget_tokens = usable_input_budget;
+        self
+    }
+
+    /// Declare whether the selected `(provider, model)` serializes tool schemas
+    /// on the wire so token budgeting charges only overhead actually sent.
+    #[must_use]
+    pub(crate) fn with_tools_supported(mut self, tools_supported: bool) -> Self {
+        self.tools_supported_override = Some(tools_supported);
+        self
+    }
+
+    /// Configure context window, usable input capacity, wire tool projection,
+    /// and model selection overrides from a single [`PreparedRunPolicy`].
+    #[must_use]
+    pub(crate) fn with_prepared_run_policy(
+        mut self,
+        policy: &crate::application::capabilities::PreparedRunPolicy,
+        model_id: &str,
+    ) -> Self {
+        self.context_limit_tokens = Some(policy.model_policy.context_window.unwrap_or(0));
+        self.usable_input_budget_tokens = policy.model_policy.safe_input_capacity.as_option();
+        self.tools_supported_override = Some(policy.model_policy.supports_tools);
+        self.model_config = policy.build_model_config(model_id);
+        self
+    }
+
     /// Attach per-request model selection overrides (temperature /
     /// output-token cap). `None` (the default) keeps the historical wire
     /// shape: no `temperature` or `max_tokens` member is sent. Executors
@@ -743,7 +785,7 @@ impl<'a> AgentRunner<'a> {
         reason: CompactionReason,
         scope: &CompactionScope<'_>,
     ) -> CompactionOutcome {
-        let usable = compaction::usable_context_tokens(scope.context_limit);
+        let usable = scope.usable_budget;
         let budget = compaction::preserve_recent_budget(usable);
         let plan = compaction::plan_compaction(messages, budget);
         if plan.summarize.is_empty() {
@@ -926,6 +968,37 @@ impl<'a> AgentRunner<'a> {
         // trigger dormant; reactive overflow recovery needs no window).
         let mut governor = ContextGovernor::new();
         let context_limit = self.context_limit_tokens.unwrap_or(0);
+        let tools_on_wire = self.tools_supported_override.unwrap_or_else(|| {
+            crate::application::capabilities::prepare_db_less_model_policy(provider, model, None)
+                .supports_tools
+        });
+        let tools_overhead_tokens = if tools_on_wire {
+            estimate_tools_tokens(&tools)
+        } else {
+            0
+        };
+        let plan_overhead_tokens = if self.is_plan {
+            compaction::estimate_tokens(prompts::PLAN_MODE_INSTRUCTIONS)
+        } else {
+            0
+        };
+        let attachments_overhead_tokens = estimate_attachments_tokens(&self.current_attachments);
+        let usable_capacity = if let Some(known) = self.usable_input_budget_tokens {
+            UsableInputCapacity::Known(known)
+        } else {
+            let fallback = compaction::usable_context_tokens(context_limit);
+            if context_limit > 0 && fallback > 0 {
+                UsableInputCapacity::Known(fallback)
+            } else {
+                UsableInputCapacity::Unknown
+            }
+        };
+        let opening_usable_budget = usable_capacity.as_option().map(|known| {
+            known
+                .saturating_sub(tools_overhead_tokens)
+                .saturating_sub(plan_overhead_tokens)
+                .saturating_sub(attachments_overhead_tokens)
+        });
         // History opens with the fixed agent system prompt, the retained
         // conversation tail and the user request, budgeted to the model
         // window (smart context assembly in `prompts`). With the `assembly`
@@ -934,6 +1007,7 @@ impl<'a> AgentRunner<'a> {
             provider,
             model,
             context_limit: self.context_limit_tokens,
+            usable_input_budget: opening_usable_budget,
             state: RunState::Running,
             stage: self.assembly_stage,
             project_instructions: self.project_instructions.as_deref(),
@@ -971,30 +1045,46 @@ impl<'a> AgentRunner<'a> {
                 }
             }
         }
+        // Whole-request opening estimate: messages (including plan instructions,
+        // live prompt context, and text attachments) + binary attachments +
+        // wire-eligible tool schemas. Both numerator and denominator use
+        // whole-request accounting so the governor never double-subtracts overhead.
+        let opening_whole_request_tokens =
+            budget::estimate_whole_request_input_tokens(&messages, tools_overhead_tokens);
+        // Hard opening admission bound: `run_flags.assembly` selects how opening
+        // history is fitted, not whether a known capacity is enforced. Refuse any
+        // known over-capacity opening (including Known(0)) regardless of assembly.
+        if let UsableInputCapacity::Known(known_usable_budget) = usable_capacity {
+            if opening_whole_request_tokens > known_usable_budget {
+                observe_transition(RunState::Running, RunState::Failed);
+                return Err(AgentError::ContextExhausted);
+            }
+        }
+        let governor_usable_budget = match usable_capacity {
+            UsableInputCapacity::Known(known) => known,
+            UsableInputCapacity::Unknown => 0,
+        };
         // Size-seed the existing threshold path: when the assembled opening
         // window itself crosses 0.8, the next step boundary compacts through
         // the unchanged governor/decide + compaction-event path (the usage is
         // seeded exactly once via the hook; a run without an explicit window
         // stays dormant and the first real turn overwrites the seed). Part of
         // the smart-assembly path: skipped with the `assembly` flag off.
-        if self.run_flags.assembly {
-            if let Some(window) = self.context_limit_tokens.filter(|window| *window > 0) {
-                let estimated = assembly::messages_size_tokens(&messages);
-                let mut hook = ProactiveHook::new();
-                // Loud terminal arm: a fresh hook cannot have fired, so an
-                // `Err` here is a model bug — surface it through the existing
-                // `ContextExhausted` terminal instead of silently proceeding.
-                match hook.poll(estimated, window) {
-                    Ok(true) => governor.observe(Some(TokenUsage {
-                        input_tokens: estimated,
-                        output_tokens: 0,
-                        cached_tokens: 0,
-                    })),
-                    Ok(false) => {}
-                    Err(err) => {
-                        observe_transition(RunState::Running, RunState::Failed);
-                        return Err(err);
-                    }
+        if self.run_flags.assembly && governor_usable_budget > 0 {
+            let mut hook = ProactiveHook::new();
+            // Loud terminal arm: a fresh hook cannot have fired, so an
+            // `Err` here is a model bug — surface it through the existing
+            // `ContextExhausted` terminal instead of silently proceeding.
+            match hook.poll_usable(opening_whole_request_tokens, governor_usable_budget) {
+                Ok(true) => governor.observe(Some(TokenUsage {
+                    input_tokens: opening_whole_request_tokens,
+                    output_tokens: 0,
+                    cached_tokens: 0,
+                })),
+                Ok(false) => {}
+                Err(err) => {
+                    observe_transition(RunState::Running, RunState::Failed);
+                    return Err(err);
                 }
             }
         }
@@ -1061,13 +1151,24 @@ impl<'a> AgentRunner<'a> {
             // compaction (Task T4 / M16) runs after the governance gates — the
             // cancel -> pause -> allowance order is load-bearing — and before
             // the next request is built.
+            let live_context_tokens = live_context
+                .as_deref()
+                .map_or(0, compaction::estimate_tokens);
+            let compaction_usable_budget = if governor_usable_budget > 0 {
+                governor_usable_budget
+                    .saturating_sub(tools_overhead_tokens)
+                    .saturating_sub(live_context_tokens)
+                    .max(1)
+            } else {
+                0
+            };
             if control.is_some_and(RunControl::take_compaction_request) {
                 let scope = CompactionScope {
                     provider,
                     model,
                     credential,
                     token: control.map_or(&idle_token, RunControl::token),
-                    context_limit,
+                    usable_budget: compaction_usable_budget,
                 };
                 self.execute_compaction_cycle(
                     &mut messages,
@@ -1077,7 +1178,7 @@ impl<'a> AgentRunner<'a> {
                     &mut record,
                 )?;
             }
-            match governor.decide(&messages, context_limit) {
+            match governor.decide_usable(&messages, governor_usable_budget) {
                 ContextAction::Proceed => {}
                 ContextAction::Exhausted => {
                     observe_transition(RunState::Running, RunState::Failed);
@@ -1089,7 +1190,7 @@ impl<'a> AgentRunner<'a> {
                         model,
                         credential,
                         token: control.map_or(&idle_token, RunControl::token),
-                        context_limit,
+                        usable_budget: compaction_usable_budget,
                     };
                     self.execute_compaction_cycle(
                         &mut messages,
@@ -1172,12 +1273,18 @@ impl<'a> AgentRunner<'a> {
             // arms `return`/`continue`).
             drop(request);
             messages = Arc::unwrap_or_clone(shared);
-            // Budget the actual request when the provider omitted usage,
-            // including any selected context in the live payload.
+            // Budget the actual whole request when the provider omitted usage,
+            // including any selected context in the live payload, binary
+            // attachments, and wire-eligible tool schemas (each counted once).
             let usage = outcome.as_ref().ok().map(|response| {
-                response
-                    .usage
-                    .unwrap_or_else(|| budget::estimate_usage(&messages, &response.content))
+                response.usage.unwrap_or_else(|| {
+                    budget::estimate_whole_request_usage(
+                        &messages,
+                        tools_overhead_tokens,
+                        &response.content,
+                        &response.tool_calls,
+                    )
+                })
             });
             if let Some((index, length)) = live_context_position {
                 messages[index].content.truncate(length);
@@ -1199,7 +1306,7 @@ impl<'a> AgentRunner<'a> {
                         model,
                         credential,
                         token,
-                        context_limit,
+                        usable_budget: compaction_usable_budget,
                     };
                     self.execute_compaction_cycle(
                         &mut messages,
@@ -1414,6 +1521,34 @@ impl<'a> AgentRunner<'a> {
             dispatch_outcome?;
         }
     }
+}
+
+/// Estimate token overhead of wire-eligible tool schemas supplied on every turn.
+fn estimate_tools_tokens(tools: &[ToolDefinition]) -> u64 {
+    tools
+        .iter()
+        .filter(|tool| tool.is_wire_eligible())
+        .fold(0_u64, |acc, tool| {
+            acc.saturating_add(compaction::estimate_tokens(&tool.name))
+                .saturating_add(compaction::estimate_tokens(&tool.description))
+                .saturating_add(compaction::estimate_tokens(&tool.parameters.to_string()))
+        })
+}
+
+/// Estimate total token overhead of current turn attachments (text + binary).
+fn estimate_attachments_tokens(attachments: &[crate::application::execution::AiAttachment]) -> u64 {
+    attachments.iter().fold(0_u64, |acc, att| {
+        let payload_tokens = match &att.payload {
+            crate::application::execution::AiAttachmentPayload::Text(text) => {
+                compaction::estimate_tokens(&att.file_name)
+                    .saturating_add(compaction::estimate_tokens(text))
+            }
+            crate::application::execution::AiAttachmentPayload::Base64(_) => {
+                budget::BINARY_ATTACHMENT_OVERHEAD_TOKENS
+            }
+        };
+        acc.saturating_add(payload_tokens)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2802,6 +2937,953 @@ mod tests {
             0,
             "ReadOnly access profile must never execute web runtime on dispatch"
         );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn pr03_r2_runner_with_usable_input_budget_drives_compaction_and_hook() {
+        let ws = temp_workspace();
+
+        // 1. Combined window (400k total, 128k output -> 272k usable; 0.8 = 217_600).
+        //    Reported usage 220k crosses 217_600 -> compacts (3 executor calls: turn, summarizer, final),
+        //    whereas raw context_limit (400k - 20k = 380k; 0.8 = 304k) would NOT compact.
+        //    Sized past `MAX_PRESERVE_RECENT_TOKENS` (15k) so the plan folds `h1` cleanly.
+        let mut history = history_exchange("h1", &format!("OLD-WORK {}", "a".repeat(30_000)));
+        history.extend(history_exchange(
+            "h2",
+            &format!("MID-WORK {}", "b".repeat(30_000)),
+        ));
+        history.extend(history_exchange(
+            "h3",
+            &format!("NEW-WORK {}", "c".repeat(30_000)),
+        ));
+        let fake_combined = FakeExecutor::new(vec![
+            Ok(usage_tool_response("t0", 220_000, 10)),
+            Ok(text_response("folded combined summary")),
+            Ok(usage_response("combined done", 100, 10)),
+        ]);
+        let ans = AgentRunner::new(&fake_combined, &ws)
+            .with_history(history.clone())
+            .with_context_limit(400_000)
+            .with_usable_input_budget(Some(272_000))
+            .run("openai", "m", "cred", "continue task")
+            .expect("combined run completes");
+        assert_eq!(ans, "combined done");
+        assert_eq!(
+            fake_combined.requests.borrow().len(),
+            3,
+            "combined usable_input_budget=272k must trigger compaction at 220k input tokens"
+        );
+
+        // 2. SeparateInput window (100k input, no second 20k reserve; 0.8 = 80k).
+        //    Reported usage 70k stays under 80k -> does NOT compact (2 executor calls),
+        //    whereas raw context_limit (100k - 20k = 80k; 0.8 = 64k) WOULD compact.
+        let fake_separate = FakeExecutor::new(vec![
+            Ok(usage_tool_response("t0", 70_000, 10)),
+            Ok(usage_response("separate done", 70_500, 10)),
+        ]);
+        let ans_sep = AgentRunner::new(&fake_separate, &ws)
+            .with_history(history)
+            .with_context_limit(100_000)
+            .with_usable_input_budget(Some(100_000))
+            .run("gemini", "m", "cred", "continue task")
+            .expect("separate input run completes");
+        assert_eq!(ans_sep, "separate done");
+        assert_eq!(
+            fake_separate.requests.borrow().len(),
+            2,
+            "separate_input usable_input_budget=100k must not subtract 20k twice or compact at 70k"
+        );
+
+        // 3. Opening seed check uses usable_input_budget (not raw context_limit).
+        let big_history = history_exchange("hb1", &format!("TRIM-ME {}", "z".repeat(20_000)));
+        let fake_seed = FakeExecutor::new(vec![Ok(usage_response("seed done", 50, 10))]);
+        let ans_seed = AgentRunner::new(&fake_seed, &ws)
+            .with_history(big_history)
+            .with_context_limit(400_000)
+            .with_usable_input_budget(Some(1_000))
+            .run("openai", "m", "cred", "short goal")
+            .expect("seed run completes");
+        assert_eq!(ans_seed, "seed done");
+        let first_req = &fake_seed.requests.borrow()[0];
+        assert!(
+            !first_req
+                .messages
+                .iter()
+                .any(|m| m.content.contains("TRIM-ME")),
+            "opening assembly must trim history against usable_input_budget=1_000, not raw 400k"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn pr03_r3_opening_proactive_hook_seeds_compaction_and_accounts_for_overhead() {
+        let ws = temp_workspace();
+        // Choose history + attachment + plan overhead so opening assembly retains
+        // both exchanges (`hk1` and `hk2`), while the assembled total including
+        // PLAN_MODE_INSTRUCTIONS and attachments crosses 0.8 * usable_budget.
+        // Removing `hook.poll_usable` causes `governor` to skip pre-turn compaction
+        // and fail this assertion immediately.
+        let mut hook_history = history_exchange("hk1", &format!("HOOK-OLD {}", "h".repeat(12_000)));
+        hook_history.extend(history_exchange(
+            "hk2",
+            &format!("HOOK-NEW {}", "j".repeat(12_000)),
+        ));
+        let fake_hook = FakeExecutor::new(vec![
+            Ok(text_response("opening hook summary")),
+            Ok(usage_response("after opening hook", 50, 10)),
+        ]);
+        let ans_hook = AgentRunner::new(&fake_hook, &ws)
+            .with_plan(true)
+            .with_history(hook_history)
+            .with_attachments(vec![crate::application::execution::AiAttachment {
+                file_name: "notes.txt".to_string(),
+                mime_type: Some("text/plain".to_string()),
+                file_size_bytes: Some(6_600),
+                payload: crate::application::execution::AiAttachmentPayload::Text(
+                    "attachment ".repeat(600),
+                ),
+            }])
+            .with_context_limit(400_000)
+            .with_usable_input_budget(Some(12_000))
+            .with_tools_supported(true)
+            .run("openai", "gpt-5", "cred", "continue hook task")
+            .expect("hook run completes");
+        assert_eq!(ans_hook, "after opening hook");
+        let hook_reqs = fake_hook.requests.borrow();
+        assert_eq!(
+            hook_reqs.len(),
+            2,
+            "opening ProactiveHook must trigger summarizer before first main turn"
+        );
+        assert!(
+            hook_reqs[0].tools.is_empty(),
+            "first executor call must be the tool-less compaction summarizer seeded by poll_usable"
+        );
+        assert!(
+            hook_reqs[1]
+                .messages
+                .iter()
+                .any(|m| m.content.contains("opening hook summary")),
+            "second executor call must receive the compacted summary from the opening hook"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn pr03_r4_opening_over_budget_overhead_and_known_zero_fail_without_sending() {
+        let ws = temp_workspace();
+
+        // 1. Known-zero usable input budget must refuse to send any request.
+        let fake_zero = FakeExecutor::new(vec![Ok(usage_response("must not run", 10, 10))]);
+        let err_zero = AgentRunner::new(&fake_zero, &ws)
+            .with_context_limit(4_096)
+            .with_usable_input_budget(Some(0))
+            .run("openai", "m", "cred", "hello")
+            .expect_err("known-zero usable input budget must fail with ContextExhausted");
+        assert!(matches!(err_zero, AgentError::ContextExhausted));
+        assert!(
+            fake_zero.requests.borrow().is_empty(),
+            "known-zero budget must not send an over-budget payload to the provider"
+        );
+
+        // 2. Fixed overhead (system + plan + large attachment) exceeding a positive
+        //    usable budget must fail with ContextExhausted instead of trimming the
+        //    user prompt to empty and still sending the unfitted full payload.
+        let fake_over = FakeExecutor::new(vec![Ok(usage_response("must not run", 10, 10))]);
+        let err_over = AgentRunner::new(&fake_over, &ws)
+            .with_plan(true)
+            .with_attachments(vec![crate::application::execution::AiAttachment {
+                file_name: "huge.txt".to_string(),
+                mime_type: Some("text/plain".to_string()),
+                file_size_bytes: Some(8_000),
+                payload: crate::application::execution::AiAttachmentPayload::Text(
+                    "x".repeat(8_000),
+                ),
+            }])
+            .with_context_limit(4_096)
+            .with_usable_input_budget(Some(600))
+            .run("openai", "m", "cred", "summarize this")
+            .expect_err("over-budget fixed overhead must fail with ContextExhausted");
+        assert!(matches!(err_over, AgentError::ContextExhausted));
+        assert!(
+            fake_over.requests.borrow().is_empty(),
+            "over-budget opening overhead must not send an unfitted request"
+        );
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn pr03_r4_tools_omitted_on_wire_are_not_charged_and_governor_uses_whole_request_accounting() {
+        let ws = temp_workspace();
+
+        // 1. Unlisted sparse model with no verified tool support naturally omits
+        //    tools on the wire (`supports_tools = false` without any test override)
+        //    and must NOT be charged tool-schema overhead during opening fit.
+        //    A 1,000-token budget is smaller than the built-in tool schemas (~1,800
+        //    tokens), yet easily fits the system prompt + user request (~300 tokens).
+        let fake_no_tools = FakeExecutor::new(vec![Ok(usage_response("no-tools ok", 300, 10))]);
+        let ans_no_tools = AgentRunner::new(&fake_no_tools, &ws)
+            .with_context_limit(8_192)
+            .with_usable_input_budget(Some(1_000))
+            .run(
+                "nvidia",
+                "nvidia/unlisted-sparse-model",
+                "cred",
+                "keep this exact goal",
+            )
+            .expect("sparse model without wire tools must fit without schema overhead");
+        assert_eq!(ans_no_tools, "no-tools ok");
+        let reqs_no_tools = fake_no_tools.requests.borrow();
+        assert_eq!(reqs_no_tools.len(), 1);
+        assert!(
+            reqs_no_tools[0]
+                .messages
+                .iter()
+                .any(|m| m.content.contains("keep this exact goal")),
+            "user request must not be truncated by unserialized tool schemas"
+        );
+
+        // 1b. Positive control on protected `nvidia/nemotron-3-ultra-550b-a55b`
+        //     without forced `.with_tools_supported(false)`: its verified catalog
+        //     baseline keeps `supports_tools = true`, so a synthetic 1,000-token
+        //     budget charges native tool schemas and refuses opening before sending,
+        //     whereas its real 114,688 safe input capacity admits the full request.
+        let fake_ultra_tight = FakeExecutor::new(vec![Ok(usage_response("must not run", 10, 10))]);
+        let ultra_tight_err = AgentRunner::new(&fake_ultra_tight, &ws)
+            .with_context_limit(131_072)
+            .with_usable_input_budget(Some(1_000))
+            .run(
+                "nvidia",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+                "cred",
+                "keep this exact goal",
+            )
+            .expect_err("tool-capable Ultra must charge wire tool schemas against tight budget");
+        assert!(matches!(ultra_tight_err, AgentError::ContextExhausted));
+        assert!(fake_ultra_tight.requests.borrow().is_empty());
+
+        let ultra_policy = crate::application::capabilities::prepare_run_execution_policy(
+            None,
+            None,
+            "nvidia",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            crate::application::capabilities::EffortSelection::Explicit(None),
+            None,
+        );
+        assert!(ultra_policy.model_policy.supports_tools);
+        assert_eq!(
+            ultra_policy.model_policy.safe_input_capacity,
+            UsableInputCapacity::Known(114_688)
+        );
+        let fake_ultra_real = FakeExecutor::new(vec![Ok(usage_response("ultra ok", 1_800, 10))]);
+        let ans_ultra = AgentRunner::new(&fake_ultra_real, &ws)
+            .with_prepared_run_policy(&ultra_policy, "nvidia/nemotron-3-ultra-550b-a55b")
+            .run(
+                "nvidia",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+                "cred",
+                "keep this exact goal",
+            )
+            .expect("Ultra with real 114,688 usable capacity must fit");
+        assert_eq!(ans_ultra, "ultra ok");
+
+        // 2. Whole-request governor accounting: when usable_input_budget = 10,000,
+        //    tools_supported = true (~1,800 tokens), and live prompt context (~2,000 tokens),
+        //    provider-reported whole-request usage of 7,000 tokens is 70% (< 80%) and
+        //    MUST NOT trigger premature compaction by subtracting tools & live_context twice.
+        let mut history = history_exchange("f1", &format!("OLD-F1 {}", "a".repeat(2_000)));
+        history.extend(history_exchange(
+            "f2",
+            &format!("NEW-F2 {}", "b".repeat(2_000)),
+        ));
+        let fake_gov = FakeExecutor::new(vec![
+            Ok(usage_tool_response("t0", 7_000, 10)),
+            Ok(usage_response("no premature compact", 7_100, 10)),
+        ]);
+        let live_ctx = "selected ".repeat(900);
+        let ans_gov = AgentRunner::new(&fake_gov, &ws)
+            .with_history(history)
+            .with_prompt_context(Some(live_ctx))
+            .with_context_limit(30_000)
+            .with_usable_input_budget(Some(10_000))
+            .with_tools_supported(true)
+            .run("openai", "gpt-5", "cred", "continue")
+            .expect("governor run completes");
+        assert_eq!(ans_gov, "no premature compact");
+        assert_eq!(
+            fake_gov.requests.borrow().len(),
+            2,
+            "7,000 / 10,000 whole-request usage must not prematurely compact by double-subtracting tools and live context"
+        );
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn opening_admission_is_independent_of_assembly_flag() {
+        use crate::application::agent::access::{AccessContext, AccessProfile};
+        use crate::application::agent::subagents::{SubagentManager, SubagentManagerConfig};
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, prepare_run_execution_policy,
+            EffortSelection, TEST_CACHE_MUTEX,
+        };
+        use crate::application::execution::{AiAttachment, AiAttachmentPayload};
+        use crate::infrastructure::database::in_memory_database;
+        use crate::infrastructure::providers::metadata::{
+            ApiModelMetadata, ContextWindowSemantics, EffortSupport,
+        };
+
+        struct CountingChildExecutor(AtomicUsize);
+        impl ProviderExecutor for CountingChildExecutor {
+            fn execute(
+                &self,
+                _request: &AiRequest,
+                _credential: &str,
+                _token: &CancellationToken,
+            ) -> Result<AiResponse, ExecutorError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(text_response("child should never reach transport"))
+            }
+        }
+
+        let _cache_guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ws = temp_workspace();
+        let db = in_memory_database();
+
+        // Seed Anthropic models with Known(0) (W=1,024, default max_tokens=1,024)
+        // and Known(1,024) (W=2,048, default max_tokens=1,024), plus Unknown.
+        cache_api_metadata(
+            "anthropic",
+            &[
+                ApiModelMetadata {
+                    model_id: "pr03-r5-claude-w1024".to_string(),
+                    context_window: Some(1_024),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    max_output_tokens: None,
+                    supports_thinking: None,
+                    effort_support: EffortSupport::Unknown,
+                    supported_efforts: None,
+                    reported_effort_evidence: None,
+                    supports_attachments: Some(true),
+                    supports_tools: Some(true),
+                },
+                ApiModelMetadata {
+                    model_id: "pr03-r5-claude-w2048".to_string(),
+                    context_window: Some(2_048),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    max_output_tokens: None,
+                    supports_thinking: None,
+                    effort_support: EffortSupport::Unknown,
+                    supported_efforts: None,
+                    reported_effort_evidence: None,
+                    supports_attachments: Some(true),
+                    supports_tools: Some(true),
+                },
+            ],
+        );
+
+        let attachments = vec![
+            AiAttachment {
+                file_name: "note.txt".to_string(),
+                mime_type: Some("text/plain".to_string()),
+                file_size_bytes: Some(120),
+                payload: AiAttachmentPayload::Text("inline note".repeat(10)),
+            },
+            AiAttachment {
+                file_name: "img.png".to_string(),
+                mime_type: Some("image/png".to_string()),
+                file_size_bytes: Some(16),
+                payload: AiAttachmentPayload::Base64("aGVsbG8=".to_string()),
+            },
+        ];
+
+        for assembly_enabled in [true, false] {
+            let flags = RunFlags {
+                assembly: assembly_enabled,
+                ..RunFlags::default()
+            };
+
+            // 1. Known(0): Anthropic W=1,024 -> safe_input_capacity = Known(0).
+            //    Must refuse with ContextExhausted and zero transport calls
+            //    whether `assembly` is true OR false.
+            let zero_policy = prepare_run_execution_policy(
+                Some(&db),
+                Some(&ws),
+                "anthropic",
+                "pr03-r5-claude-w1024",
+                EffortSelection::Explicit(None),
+                None,
+            );
+            assert_eq!(
+                zero_policy.model_policy.safe_input_capacity,
+                UsableInputCapacity::Known(0)
+            );
+            let fake_zero = FakeExecutor::new(vec![Ok(text_response("unreachable"))]);
+            let err_zero = AgentRunner::new(&fake_zero, &ws)
+                .with_prepared_run_policy(&zero_policy, "pr03-r5-claude-w1024")
+                .with_run_flags(flags)
+                .run("anthropic", "pr03-r5-claude-w1024", "cred", "hello")
+                .expect_err("Known(0) must fail closed regardless of assembly flag");
+            assert!(
+                matches!(err_zero, AgentError::ContextExhausted),
+                "assembly={assembly_enabled}: expected ContextExhausted, got {err_zero:?}"
+            );
+            assert!(
+                fake_zero.requests.borrow().is_empty(),
+                "assembly={assembly_enabled}: Known(0) must make zero transport calls"
+            );
+
+            // 2. Known(insufficient): emitted tools + Plan instructions + live
+            //    context + text/binary attachments exceed Known(1_024).
+            let insuff_policy = prepare_run_execution_policy(
+                Some(&db),
+                Some(&ws),
+                "anthropic",
+                "pr03-r5-claude-w2048",
+                EffortSelection::Explicit(None),
+                None,
+            );
+            assert_eq!(
+                insuff_policy.model_policy.safe_input_capacity,
+                UsableInputCapacity::Known(1_024)
+            );
+            let fake_insuff = FakeExecutor::new(vec![Ok(text_response("unreachable"))]);
+            let err_insuff = AgentRunner::new(&fake_insuff, &ws)
+                .with_prepared_run_policy(&insuff_policy, "pr03-r5-claude-w2048")
+                .with_plan(true)
+                .with_prompt_context(Some("selected snippet".repeat(40)))
+                .with_attachments(attachments.clone())
+                .with_run_flags(flags)
+                .run(
+                    "anthropic",
+                    "pr03-r5-claude-w2048",
+                    "cred",
+                    &"x".repeat(4_000),
+                )
+                .expect_err("Known(insufficient) must fail closed regardless of assembly flag");
+            assert!(matches!(err_insuff, AgentError::ContextExhausted));
+            assert!(
+                fake_insuff.requests.borrow().is_empty(),
+                "assembly={assembly_enabled}: Known(insufficient) must make zero transport calls"
+            );
+
+            // 3. Unknown capacity: proceeds to transport and retains reactive
+            //    ContextLengthExceeded overflow recovery.
+            let unknown_policy = prepare_run_execution_policy(
+                Some(&db),
+                Some(&ws),
+                "anthropic",
+                "pr03-r5-claude-unlisted",
+                EffortSelection::Explicit(None),
+                None,
+            );
+            assert_eq!(
+                unknown_policy.model_policy.safe_input_capacity,
+                UsableInputCapacity::Unknown
+            );
+            let fake_unknown = FakeExecutor::new(vec![Ok(text_response("unknown ok"))]);
+            let ans_unknown = AgentRunner::new(&fake_unknown, &ws)
+                .with_prepared_run_policy(&unknown_policy, "pr03-r5-claude-unlisted")
+                .with_run_flags(flags)
+                .run("anthropic", "pr03-r5-claude-unlisted", "cred", "hello")
+                .expect("Unknown capacity must proceed");
+            assert_eq!(ans_unknown, "unknown ok");
+            assert_eq!(fake_unknown.requests.borrow().len(), 1);
+
+            // 4. Known(fitting): Anthropic claude-sonnet-4-6 (200k window) admits
+            //    request; with `assembly=false`, opening messages match legacy
+            //    unbounded construction byte-for-byte.
+            let fit_policy = prepare_run_execution_policy(
+                Some(&db),
+                Some(&ws),
+                "anthropic",
+                "claude-sonnet-4-6",
+                EffortSelection::Explicit(None),
+                None,
+            );
+            let history = vec![
+                user_message("prior question"),
+                assistant_message("prior answer"),
+            ];
+            let fake_fit = FakeExecutor::new(vec![Ok(text_response("fit ok"))]);
+            let ans_fit = AgentRunner::new(&fake_fit, &ws)
+                .with_prepared_run_policy(&fit_policy, "claude-sonnet-4-6")
+                .with_history(history.clone())
+                .with_run_flags(flags)
+                .run("anthropic", "claude-sonnet-4-6", "cred", "current goal")
+                .expect("Known(fitting) must succeed");
+            assert_eq!(ans_fit, "fit ok");
+            if !assembly_enabled {
+                let legacy = prompts::build_initial_messages_with_instructions(
+                    &history,
+                    None,
+                    None,
+                    "current goal",
+                );
+                assert_eq!(
+                    fake_fit.requests.borrow()[0].messages.as_slice(),
+                    legacy.as_slice(),
+                    "fitting assembly=false messages must stay byte-identical to legacy build"
+                );
+            }
+        }
+
+        // 5. Real child subagent launch with `assembly: false` over Known(0)
+        //    must fail closed with zero child transport calls.
+        let child_exec = Arc::new(CountingChildExecutor(AtomicUsize::new(0)));
+        let mgr = SubagentManager::new(SubagentManagerConfig {
+            parent_run_id: 77,
+            snapshot_origin: None,
+            db: Some(db),
+            executor: Arc::clone(&child_exec) as _,
+            workspace_root: ws.clone(),
+            provider: "anthropic".to_string(),
+            model: "pr03-r5-claude-w1024".to_string(),
+            effort: None,
+            credential: "cred".to_string(),
+            parent_control: RunControl::new(),
+            parent_gate: ApprovalGate::new(AutonomyMode::FullAutonomous)
+                .with_access(AccessContext::fixed(AccessProfile::Standard)),
+            parent_preset: RunPreset::Coding,
+            parent_is_plan: false,
+            permission_store: None,
+            project_instructions: None,
+            run_flags: RunFlags {
+                assembly: false,
+                ..RunFlags::default()
+            },
+            event_sender: None,
+            max_concurrency: 2,
+        });
+        let child_out = mgr
+            .dispatch_tool("spawn_subagent", r#"{"task":"inspect repo","wait":true}"#)
+            .expect("dispatch spawn_subagent");
+        assert!(
+            child_out.contains("\"status\":\"failed\""),
+            "Known(0) child with assembly=false must fail, got: {child_out}"
+        );
+        assert_eq!(
+            child_exec.0.load(Ordering::SeqCst),
+            0,
+            "Known(0) child with assembly=false must make zero transport calls"
+        );
+        mgr.shutdown_and_join();
+        clear_api_metadata_cache();
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn compat_wire_tool_projection_matches_parent_and_child_accounting() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, prepare_run_execution_policy,
+            set_manual_override, EffortSelection, ModelCapabilityOverride, TEST_CACHE_MUTEX,
+        };
+        use crate::application::compat::CompatEndpointService;
+        use crate::application::execution::{ExecutionSources, RequestExecutionService};
+        use crate::application::mcp::McpToolRuntime;
+        use crate::infrastructure::database::in_memory_database;
+        use crate::infrastructure::providers::metadata::{ApiModelMetadata, EffortSupport};
+        use crate::infrastructure::providers::openai::CompatConfig;
+        use crate::infrastructure::providers::registry::provider_executors;
+        use nexora_core::provider::{CredentialError, CredentialSource, OPENAI_COMPAT_NAME};
+
+        struct StubCompatCredentials;
+        impl CredentialSource for StubCompatCredentials {
+            fn exists(&self, _provider: &str) -> Result<bool, CredentialError> {
+                Ok(true)
+            }
+            fn read(&self, _provider: &str) -> Result<Option<String>, CredentialError> {
+                Ok(Some("compat-test-key".to_string()))
+            }
+        }
+
+        struct CustomMcpRuntime(Vec<ToolDefinition>);
+        impl McpToolRuntime for CustomMcpRuntime {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                self.0.clone()
+            }
+            fn has_tool(&self, namespaced_name: &str) -> bool {
+                self.0.iter().any(|d| d.name == namespaced_name)
+            }
+            fn call_tool(
+                &self,
+                _qualified_name: &str,
+                _arguments_json: &str,
+                _token: &CancellationToken,
+            ) -> Result<String, String> {
+                Ok("ok".to_string())
+            }
+        }
+
+        let _cache_guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener
+            .set_nonblocking(true)
+            .expect("set loopback nonblocking");
+        let addr = listener.local_addr().expect("local addr");
+        let captured_bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured_bodies);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+
+        let server = thread::spawn(move || {
+            while !stop_clone.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .expect("read timeout");
+                        let mut buf = Vec::new();
+                        let mut hdr_end = None;
+                        let mut tmp = [0_u8; 4096];
+                        while hdr_end.is_none() {
+                            match stream.read(&mut tmp) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    buf.extend_from_slice(&tmp[..n]);
+                                    hdr_end = buf
+                                        .windows(4)
+                                        .position(|w| w == b"\r\n\r\n")
+                                        .map(|p| p + 4);
+                                }
+                            }
+                        }
+                        let Some(body_start) = hdr_end else {
+                            continue;
+                        };
+                        let headers = String::from_utf8_lossy(&buf[..body_start]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        while buf.len() < body_start + content_len {
+                            match stream.read(&mut tmp) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                            }
+                        }
+                        let body_slice = &buf[body_start..buf.len().min(body_start + content_len)];
+                        let json: serde_json::Value =
+                            serde_json::from_slice(body_slice).unwrap_or(serde_json::Value::Null);
+                        let is_stream = json
+                            .get("stream")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        captured_clone.lock().expect("lock").push(json);
+                        if is_stream {
+                            let sse = "data: {\"id\":\"1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"compat ok\"}}]}\n\ndata: [DONE]\n\n";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                sse.len(),
+                                sse
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            let payload = "{\"id\":\"1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"compat sync ok\"},\"finish_reason\":\"stop\"}]}";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                payload.len(),
+                                payload
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let ws = temp_workspace();
+        let endpoint_url = format!("http://{addr}/v1/chat/completions");
+        let base_opening = prompts::build_initial_messages_with_instructions(&[], None, None, "hi");
+        let base_msg_tokens = assembly::messages_size_tokens(&base_opening);
+        let built_in_defs = ToolRegistry::definitions();
+        let built_in_schema_tokens = estimate_tools_tokens(&built_in_defs);
+        assert!(
+            built_in_schema_tokens > 400,
+            "expected substantial built-in tool schema overhead, got {built_in_schema_tokens}"
+        );
+
+        let mut case_idx = 0_usize;
+        for endpoint_tools in [true, false] {
+            for manual_tools in [None, Some(true), Some(false)] {
+                for api_tools in [None, Some(true), Some(false)] {
+                    case_idx += 1;
+                    let model_id = format!("pr03-r5-compat-matrix-{case_idx}");
+                    // Independent specification table (NOT calling the resolver twice):
+                    // explicit per-model ManualOverride wins; otherwise the compat
+                    // connection's `supports_tools` toggle governs the endpoint.
+                    let expected_tools = manual_tools.unwrap_or(endpoint_tools);
+
+                    let db = in_memory_database();
+                    CompatEndpointService::new(&db)
+                        .write_config(&CompatConfig {
+                            base_url: endpoint_url.clone(),
+                            model: model_id.clone(),
+                            organization: None,
+                            headers: Vec::new(),
+                            supports_tools: endpoint_tools,
+                        })
+                        .expect("save compat config");
+
+                    if let Some(api_flag) = api_tools {
+                        cache_api_metadata(
+                            OPENAI_COMPAT_NAME,
+                            &[ApiModelMetadata {
+                                model_id: model_id.clone(),
+                                context_window: None,
+                                context_window_semantics: None,
+                                max_output_tokens: None,
+                                supports_thinking: None,
+                                effort_support: EffortSupport::Unknown,
+                                supported_efforts: None,
+                                reported_effort_evidence: None,
+                                supports_attachments: None,
+                                supports_tools: Some(api_flag),
+                            }],
+                        );
+                    }
+                    if let Some(manual_flag) = manual_tools {
+                        set_manual_override(
+                            &db,
+                            OPENAI_COMPAT_NAME,
+                            &model_id,
+                            Some(ModelCapabilityOverride {
+                                supports_tools: Some(manual_flag),
+                                ..ModelCapabilityOverride::default()
+                            }),
+                        )
+                        .expect("save manual override");
+                    }
+
+                    let sources = ExecutionSources::with_test_sources(
+                        provider_executors(),
+                        Arc::new(StubCompatCredentials),
+                    );
+                    let exec_svc = RequestExecutionService::with_sources(&db, sources);
+                    let executor = exec_svc
+                        .resolve_executor_for(OPENAI_COMPAT_NAME)
+                        .expect("resolve compat executor");
+                    let policy = prepare_run_execution_policy(
+                        Some(&db),
+                        Some(&ws),
+                        OPENAI_COMPAT_NAME,
+                        &model_id,
+                        EffortSelection::Explicit(None),
+                        None,
+                    );
+                    assert_eq!(
+                        policy.model_policy.supports_tools, expected_tools,
+                        "endpoint={endpoint_tools}, manual={manual_tools:?}, api={api_tools:?}"
+                    );
+
+                    // 1. Direct non-streaming (`execute`) entrypoint wire check.
+                    captured_bodies.lock().expect("lock").clear();
+                    let direct_req = AiRequest {
+                        provider: OPENAI_COMPAT_NAME.to_string(),
+                        model: model_id.clone(),
+                        messages: Arc::new(base_opening.clone()),
+                        tools: Arc::new(built_in_defs.clone()),
+                        model_config: policy.build_model_config(&model_id),
+                        request_timeout: Some(Duration::from_secs(5)),
+                    };
+                    executor
+                        .execute(&direct_req, "compat-test-key", &CancellationToken::new())
+                        .expect("direct compat execute");
+                    {
+                        let bodies = captured_bodies.lock().expect("lock");
+                        assert_eq!(bodies.len(), 1);
+                        let wire_has_tools = bodies[0]
+                            .get("tools")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|arr| !arr.is_empty());
+                        assert_eq!(
+                            wire_has_tools, expected_tools,
+                            "nonstream wire tools mismatch for endpoint={endpoint_tools}, manual={manual_tools:?}, api={api_tools:?}"
+                        );
+                    }
+
+                    // 2. Admission boundary between `base_msg_tokens` and
+                    //    `base_msg_tokens + built_in_schema_tokens` via real
+                    //    streaming `AgentRunner` execution:
+                    //    - When `expected_tools == false`, `tight_budget` admits and sends 1 wire request without `tools`.
+                    //    - When `expected_tools == true`, `tight_budget` fails closed (`ContextExhausted`) with 0 wire requests,
+                    //      while `wide_budget` admits and sends 1 wire request with exact native `tools`.
+                    let tight_budget = base_msg_tokens + 40;
+                    let wide_budget = base_msg_tokens + built_in_schema_tokens + 40;
+
+                    captured_bodies.lock().expect("lock").clear();
+                    let tight_res = AgentRunner::new(executor.as_ref(), &ws)
+                        .with_prepared_run_policy(&policy, &model_id)
+                        .with_usable_input_budget(Some(tight_budget))
+                        .run(OPENAI_COMPAT_NAME, &model_id, "compat-test-key", "hi");
+                    if expected_tools {
+                        assert!(
+                            matches!(tight_res, Err(AgentError::ContextExhausted)),
+                            "expected tight budget refusal when tools are emitted for {model_id}, got {tight_res:?}"
+                        );
+                        assert!(
+                            captured_bodies.lock().expect("lock").is_empty(),
+                            "over-budget compat opening must make zero wire calls"
+                        );
+
+                        let wide_ans = AgentRunner::new(executor.as_ref(), &ws)
+                            .with_prepared_run_policy(&policy, &model_id)
+                            .with_usable_input_budget(Some(wide_budget))
+                            .run(OPENAI_COMPAT_NAME, &model_id, "compat-test-key", "hi")
+                            .expect("wide budget must admit tool-enabled compat request");
+                        assert_eq!(wide_ans, "compat ok");
+                        let bodies = captured_bodies.lock().expect("lock");
+                        assert_eq!(bodies.len(), 1);
+                        let wire_tools = bodies[0]["tools"]
+                            .as_array()
+                            .expect("streaming wire must carry tools array");
+                        assert_eq!(wire_tools.len(), built_in_defs.len());
+                    } else {
+                        let tight_ans =
+                            tight_res.expect("tight budget must admit tool-omitted compat request");
+                        assert_eq!(tight_ans, "compat ok");
+                        let bodies = captured_bodies.lock().expect("lock");
+                        assert_eq!(bodies.len(), 1);
+                        assert!(
+                            bodies[0].get("tools").is_none(),
+                            "streaming wire must omit tools when effective policy disables them"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. Valid / mixed / all-invalid MCP schema membership parity:
+        //    malformed tool definitions (blank name or non-object parameters)
+        //    are dropped by `ToolDefinition::is_wire_eligible()` identically in
+        //    both serializer output and runner admission accounting.
+        let valid_mcp = ToolDefinition {
+            name: "mcp__srv__valid".to_string(),
+            description: "x".repeat(1_200),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+        };
+        let invalid_blank = ToolDefinition {
+            name: "   ".to_string(),
+            description: "y".repeat(4_000),
+            parameters: serde_json::json!({"type": "object"}),
+        };
+        let invalid_scalar_params = ToolDefinition {
+            name: "mcp__srv__bad_params".to_string(),
+            description: "z".repeat(4_000),
+            parameters: serde_json::json!("not-an-object"),
+        };
+
+        let db_schema = in_memory_database();
+        let schema_model = "pr03-r5-compat-schema-filter".to_string();
+        CompatEndpointService::new(&db_schema)
+            .write_config(&CompatConfig {
+                base_url: endpoint_url,
+                model: schema_model.clone(),
+                organization: None,
+                headers: Vec::new(),
+                supports_tools: true,
+            })
+            .expect("save schema compat config");
+        let exec_schema = RequestExecutionService::with_sources(
+            &db_schema,
+            ExecutionSources::with_test_sources(
+                provider_executors(),
+                Arc::new(StubCompatCredentials),
+            ),
+        )
+        .resolve_executor_for(OPENAI_COMPAT_NAME)
+        .expect("resolve schema executor");
+        let schema_policy = prepare_run_execution_policy(
+            Some(&db_schema),
+            Some(&ws),
+            OPENAI_COMPAT_NAME,
+            &schema_model,
+            EffortSelection::Explicit(None),
+            None,
+        );
+
+        // Budget large enough for built-ins + `valid_mcp`, but WAY smaller than
+        // the 8,000-char descriptions on the two malformed definitions.
+        let valid_only_overhead =
+            built_in_schema_tokens + estimate_tools_tokens(std::slice::from_ref(&valid_mcp));
+        let mixed_budget = base_msg_tokens + valid_only_overhead + 40;
+
+        // Mixed (1 valid + 2 malformed): admits and emits built-ins + 1 valid MCP tool.
+        captured_bodies.lock().expect("lock").clear();
+        let mixed_rt = Arc::new(CustomMcpRuntime(vec![
+            valid_mcp.clone(),
+            invalid_blank.clone(),
+            invalid_scalar_params.clone(),
+        ]));
+        AgentRunner::new(exec_schema.as_ref(), &ws)
+            .with_prepared_run_policy(&schema_policy, &schema_model)
+            .with_mcp_runtime(mixed_rt)
+            .with_usable_input_budget(Some(mixed_budget))
+            .run(OPENAI_COMPAT_NAME, &schema_model, "compat-test-key", "hi")
+            .expect("malformed MCP tools must not inflate runner schema accounting");
+        {
+            let bodies = captured_bodies.lock().expect("lock");
+            let emitted_names: Vec<&str> = bodies[0]["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str())
+                .collect();
+            assert_eq!(emitted_names.len(), built_in_defs.len() + 1);
+            assert!(emitted_names.contains(&"mcp__srv__valid"));
+            assert!(!emitted_names.contains(&"mcp__srv__bad_params"));
+        }
+
+        // Direct all-invalid check on serializer: all-invalid tool list omits `tools` entirely.
+        captured_bodies.lock().expect("lock").clear();
+        let all_invalid_req = AiRequest {
+            provider: OPENAI_COMPAT_NAME.to_string(),
+            model: schema_model,
+            messages: Arc::new(base_opening),
+            tools: Arc::new(vec![invalid_blank, invalid_scalar_params]),
+            model_config: None,
+            request_timeout: Some(Duration::from_secs(5)),
+        };
+        exec_schema
+            .execute(
+                &all_invalid_req,
+                "compat-test-key",
+                &CancellationToken::new(),
+            )
+            .expect("all-invalid direct execute");
+        assert!(
+            captured_bodies.lock().expect("lock")[0]
+                .get("tools")
+                .is_none(),
+            "all-invalid tool schemas must omit tools array on wire"
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.join();
+        clear_api_metadata_cache();
         let _ = fs::remove_dir_all(&ws);
     }
 }

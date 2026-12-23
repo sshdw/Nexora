@@ -19,6 +19,7 @@ use crate::application::capabilities::{self, CapabilityProvenance};
 use crate::application::conversations::{ConversationError, Result};
 use crate::application::{project_dir, settings};
 use crate::infrastructure::database::Database;
+use crate::infrastructure::providers::metadata::ContextWindowSemantics;
 use crate::infrastructure::providers::{anthropic, gemini, openai};
 use crate::infrastructure::repository::agent_runs::AgentRunRepository;
 use crate::infrastructure::repository::attachments::AttachmentRepository;
@@ -170,8 +171,18 @@ pub(crate) struct ConversationContextStats {
     /// Authoritative context window from `(connection_id, model_id)` capabilities;
     /// `None` when unknown (never fabricated).
     pub context_window: Option<u64>,
-    /// Provenance of `context_window` (`manual_override | api_metadata | built_in_catalog | unknown`).
+    /// Per-field provenance of `context_window` (`manual_override | api_metadata | built_in_catalog | unknown`).
     pub context_window_provenance: CapabilityProvenance,
+    /// Documented accounting semantics of `context_window` (`combined` vs `separate_input`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window_semantics: Option<ContextWindowSemantics>,
+    /// Safe effective input token capacity computed from documented window semantics
+    /// (`None` when `context_window` is unknown; separate input limits do not lose output twice).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_input_capacity: Option<u64>,
+    /// Output tokens reserved out of a combined context window (`0` for separate input or unknown).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserved_output_tokens: Option<u64>,
     /// Per-category token breakdown (`System/Skills`, `Messages`, `Attachments/@Context`, `Tool Output`).
     pub category_breakdown: ContextCategoryBreakdown,
     /// Number of recorded compactions in this conversation.
@@ -325,16 +336,46 @@ pub(crate) fn conversation_context_stats_for_selection(
         .or(model.as_deref())
         .or_else(|| runs.first().map(|r| r.model.as_str()));
 
-    let (context_window, context_window_provenance) = match (effective_conn, effective_model) {
-        (Some(conn), Some(mod_id)) => {
-            let caps = capabilities::resolve_model_capabilities(db, conn, mod_id);
-            (caps.context_window.map(u64::from), caps.provenance)
-        }
-        _ => (None, CapabilityProvenance::Unknown),
+    let prepared = match (effective_conn, effective_model) {
+        (Some(conn), Some(mod_id)) => Some(capabilities::prepare_run_execution_policy(
+            Some(db),
+            None,
+            conn,
+            mod_id,
+            capabilities::EffortSelection::Explicit(None),
+            None,
+        )),
+        _ => None,
     };
+    let (context_window, context_window_provenance, context_window_semantics, input_budget) =
+        match &prepared {
+            Some(policy) => (
+                policy.model_policy.context_window,
+                policy.capabilities.field_provenance.context_window,
+                policy.input_budget.semantics,
+                Some(policy.input_budget),
+            ),
+            None => (None, CapabilityProvenance::Unknown, None, None),
+        };
+    let safe_input_capacity = input_budget.and_then(|b| b.safe_input_capacity);
+    let reserved_output_tokens =
+        input_budget.and_then(|b| b.safe_input_capacity.map(|_| b.reserved_output_tokens));
 
-    let context_limit =
-        context_window.unwrap_or_else(|| context_limit_for(provider.as_deref(), model.as_deref()));
+    let has_explicit_selection = selected_connection_id
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || selected_model_id
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+    let context_limit = if let Some(cw) = context_window {
+        cw
+    } else if has_explicit_selection {
+        // Explicit selection of an unknown model must stay unknown (`0`) rather
+        // than inheriting a historical provider's fallback window.
+        0
+    } else {
+        context_limit_for(provider.as_deref(), model.as_deref())
+    };
 
     let mut tool_call_count: u64 = 0;
     let mut other_step_count: u64 = 0;
@@ -454,13 +495,14 @@ pub(crate) fn conversation_context_stats_for_selection(
     let total_tokens = input_tokens.saturating_add(output_tokens);
     let total_cost_micro_usd =
         pricing::cost_micro_for_model(model.as_deref().unwrap_or(""), input_tokens, output_tokens);
-    let usage_percent = if context_limit == 0 {
+    let effective_denominator = safe_input_capacity.unwrap_or(context_limit);
+    let usage_percent = if effective_denominator == 0 {
         0.0
     } else {
         // `u32 -> f64` is exact, so this avoids any precision-lossy cast;
         // limits and totals saturate at `u32::MAX` far above real windows.
         let total_f = f64::from(u32::try_from(total_tokens).unwrap_or(u32::MAX));
-        let limit_f = f64::from(u32::try_from(context_limit).unwrap_or(u32::MAX));
+        let limit_f = f64::from(u32::try_from(effective_denominator).unwrap_or(u32::MAX));
         (total_f / limit_f) * 100.0
     };
 
@@ -473,6 +515,9 @@ pub(crate) fn conversation_context_stats_for_selection(
         context_limit,
         context_window,
         context_window_provenance,
+        context_window_semantics,
+        safe_input_capacity,
+        reserved_output_tokens,
         category_breakdown,
         compaction_count,
         last_compacted_at,
@@ -1215,5 +1260,269 @@ mod tests {
             unknown.context_window_provenance,
             CapabilityProvenance::Unknown
         );
+        assert_eq!(unknown.safe_input_capacity, None);
+        assert_eq!(unknown.context_window_semantics, None);
+    }
+
+    #[test]
+    fn pr03_context_stats_uses_per_field_provenance_and_window_semantics() {
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+        };
+        use crate::infrastructure::providers::metadata::ApiModelMetadata;
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        let db = in_memory_database();
+        let id = seed_conversation(&db, "PR03 Ring Semantics");
+
+        // Partial API metadata sets `supports_tools: true` ONLY (no `context_window`).
+        // `context_window_provenance` must stay `Unknown` (never falsely `ApiMetadata`).
+        cache_api_metadata(
+            "nvidia",
+            &[ApiModelMetadata {
+                model_id: "nvidia/partial-no-window".to_string(),
+                supports_thinking: Some(true),
+                supports_tools: Some(true),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        let partial = conversation_context_stats_for_selection(
+            &db,
+            id,
+            Some("nvidia"),
+            Some("nvidia/partial-no-window"),
+        )
+        .expect("partial stats");
+        assert_eq!(partial.context_window, None);
+        assert_eq!(
+            partial.context_window_provenance,
+            CapabilityProvenance::Unknown
+        );
+        assert_eq!(partial.safe_input_capacity, None);
+
+        // Combined context (OpenAI gpt-5: 400k window, 128k output -> 272k safe input).
+        let combined =
+            conversation_context_stats_for_selection(&db, id, Some("openai"), Some("gpt-5"))
+                .expect("combined stats");
+        assert_eq!(combined.context_window, Some(400_000));
+        assert_eq!(
+            combined.context_window_semantics,
+            Some(ContextWindowSemantics::Combined)
+        );
+        assert_eq!(combined.reserved_output_tokens, Some(128_000));
+        assert_eq!(combined.safe_input_capacity, Some(272_000));
+
+        // Separate input limit (Gemini 2.5 Pro: 1_048_576 input -> 0 reserved output, no double subtraction).
+        let separate = conversation_context_stats_for_selection(
+            &db,
+            id,
+            Some("gemini"),
+            Some("gemini-2.5-pro"),
+        )
+        .expect("separate stats");
+        assert_eq!(separate.context_window, Some(1_048_576));
+        assert_eq!(
+            separate.context_window_semantics,
+            Some(ContextWindowSemantics::SeparateInput)
+        );
+        assert_eq!(separate.reserved_output_tokens, Some(0));
+        assert_eq!(separate.safe_input_capacity, Some(1_048_576));
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn pr03_r3_context_stats_uses_safe_input_capacity_for_gpt5_and_stays_unknown_for_unlisted_selection(
+    ) {
+        use crate::application::capabilities::clear_api_metadata_cache;
+        use crate::infrastructure::repository::agent_runs::AgentRunRepository;
+        use crate::infrastructure::repository::messages::MessageRepository;
+        use crate::infrastructure::repository::providers::ProviderRepository;
+
+        let _guard = crate::application::capabilities::TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_database();
+        let conv_id = ConversationRepository::new(&db)
+            .create("ring parity", "active")
+            .expect("create conv");
+        let provider_id = ProviderRepository::new(&db)
+            .create("openai", "OpenAI")
+            .expect("create openai");
+        MessageRepository::new(&db)
+            .create(conv_id, "assistant", "hi", Some(provider_id), Some("gpt-5"))
+            .expect("assistant msg");
+        let runs = AgentRunRepository::new(&db);
+        let run_id = runs
+            .create_run(Some(conv_id), "gpt-5", "supervised")
+            .expect("create run");
+        runs.append_step(
+            run_id,
+            1,
+            "model_turn",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(136_000),
+            Some(0),
+        )
+        .expect("append step");
+
+        // GPT-5 has 400k total window and 272k safe_input_capacity -> 136k / 272k == 50.0%
+        // (NOT 136k / 400k == 34.0%).
+        let gpt5 =
+            conversation_context_stats_for_selection(&db, conv_id, Some("openai"), Some("gpt-5"))
+                .expect("gpt5 stats");
+        assert_eq!(gpt5.safe_input_capacity, Some(272_000));
+        assert!(
+            (gpt5.usage_percent - 50.0).abs() < 0.01,
+            "expected usage_percent ~50.0 against 272k safe_input_capacity, got {}",
+            gpt5.usage_percent
+        );
+
+        // Selecting an unknown model must NOT inherit historical OpenAI fallback (128k).
+        let unknown = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("nvidia"),
+            Some("nvidia/unlisted-unknown-model"),
+        )
+        .expect("unknown stats");
+        assert_eq!(unknown.context_window, None);
+        assert_eq!(unknown.safe_input_capacity, None);
+        assert_eq!(unknown.context_limit, 0);
+        assert!(unknown.usage_percent.abs() < f64::EPSILON);
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn pr03_r4_known_zero_safe_input_capacity_stays_honest_instead_of_raw_window() {
+        use crate::application::capabilities::{
+            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+        };
+        use crate::infrastructure::providers::metadata::{
+            ApiModelMetadata, ContextWindowSemantics,
+        };
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+
+        let db = in_memory_database();
+        let conv_id = seed_conversation(&db, "Known zero safe capacity");
+        let runs = AgentRunRepository::new(&db);
+        let run_id = runs
+            .create_run(Some(conv_id), "claude-tiny", "supervised")
+            .expect("create run");
+        runs.append_step(
+            run_id,
+            1,
+            "model_turn",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(512),
+            Some(0),
+        )
+        .expect("append step");
+
+        // Combined window 1024 on Anthropic where DEFAULT_MAX_TOKENS is 1024 ->
+        // safe_input_capacity == Some(0). Stats MUST NOT fall back to raw 1024
+        // (which would falsely report 50.0% usage).
+        cache_api_metadata(
+            "anthropic",
+            &[ApiModelMetadata {
+                model_id: "claude-tiny".to_string(),
+                context_window: Some(1_024),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        let stats = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("anthropic"),
+            Some("claude-tiny"),
+        )
+        .expect("known zero stats");
+        assert_eq!(stats.context_window, Some(1_024));
+        assert_eq!(stats.safe_input_capacity, Some(0));
+        assert!(
+            stats.usage_percent.abs() < f64::EPSILON,
+            "known-zero safe_input_capacity must not divide by raw context_limit, got {}",
+            stats.usage_percent
+        );
+
+        // Continuity across 20_000 -> 20_001 and 80_000 reserve cap transitions propagates to stats DTO.
+        cache_api_metadata(
+            "openai",
+            &[
+                ApiModelMetadata {
+                    model_id: "win-20000".to_string(),
+                    context_window: Some(20_000),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+                ApiModelMetadata {
+                    model_id: "win-20001".to_string(),
+                    context_window: Some(20_001),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+                ApiModelMetadata {
+                    model_id: "win-80000".to_string(),
+                    context_window: Some(80_000),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+            ],
+        );
+        let s20000 = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("openai"),
+            Some("win-20000"),
+        )
+        .expect("20000 stats");
+        let s20001 = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("openai"),
+            Some("win-20001"),
+        )
+        .expect("20001 stats");
+        let s80000 = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("openai"),
+            Some("win-80000"),
+        )
+        .expect("80000 stats");
+        assert_eq!(s20000.safe_input_capacity, Some(15_000));
+        assert_eq!(s20000.reserved_output_tokens, Some(5_000));
+        assert_eq!(s20001.safe_input_capacity, Some(15_001));
+        assert_eq!(s20001.reserved_output_tokens, Some(5_000));
+        assert_eq!(s80000.safe_input_capacity, Some(60_000));
+        assert_eq!(s80000.reserved_output_tokens, Some(20_000));
+
+        clear_api_metadata_cache();
     }
 }

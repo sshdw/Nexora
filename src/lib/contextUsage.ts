@@ -10,24 +10,30 @@
 import type { ConversationContextStats } from "./tauri";
 
 /** Resolve the effective context window in tokens, preferring an explicit
- *  positive `context_window` and falling back to a positive `context_limit`. */
+ *  non-negative `safe_input_capacity` (aligned with compaction, preserving
+ *  known zero), then `context_window`, and falling back to a positive `context_limit`. */
 export function resolveContextWindow(
   stats: ConversationContextStats | null
 ): number | null {
   if (!stats) return null;
+  const safe = stats.safe_input_capacity;
+  if (safe !== undefined && safe !== null && safe >= 0) return safe;
   const win = stats.context_window;
   if (win !== undefined && win !== null && win > 0) return win;
   return stats.context_limit > 0 ? stats.context_limit : null;
 }
 
 /** True when `resolveContextWindow(stats)` fell back to `stats.context_limit`
- *  because `stats.context_window` was absent, `null`, or non-positive. */
+ *  because neither `stats.safe_input_capacity` nor `stats.context_window` was available. */
 export function isFallbackContextWindow(
   stats: ConversationContextStats | null
 ): boolean {
   if (!stats) return false;
+  const safe = stats.safe_input_capacity;
   const win = stats.context_window;
-  const hasExplicit = win !== undefined && win !== null && win > 0;
+  const hasExplicit =
+    (safe !== undefined && safe !== null && safe >= 0) ||
+    (win !== undefined && win !== null && win > 0);
   return !hasExplicit && stats.context_limit > 0;
 }
 
@@ -53,4 +59,53 @@ export function resolveUsagePercent(
     return (stats.total_tokens / resolvedWindow) * 100;
   }
   return stats.usage_percent;
+}
+
+export type ContextPresentation =
+  | { kind: "unavailable" }
+  | { kind: "no_usage"; resolvedWindow: number | null }
+  | { kind: "unknown_capacity"; usedTokens: number }
+  | {
+      kind: "zero_capacity";
+      hasTokenData: boolean;
+      usedTokens: number;
+    }
+  | {
+      kind: "positive_capacity";
+      usedTokens: number;
+      resolvedWindow: number;
+      percent: number;
+    };
+
+/** Resolve the explicit Context Ring presentation state so known-zero
+ *  input capacity renders truthfully as exhausted rather than degrading to
+ *  missing-usage (`n/a`) or raw-window fallback. */
+export function resolveContextPresentation(
+  stats: ConversationContextStats | null
+): ContextPresentation {
+  if (!stats) return { kind: "unavailable" };
+  const resolvedWindow = resolveContextWindow(stats);
+  if (resolvedWindow === 0) {
+    return {
+      kind: "zero_capacity",
+      hasTokenData: stats.has_token_data,
+      usedTokens: stats.total_tokens,
+    };
+  }
+  if (!stats.has_token_data) {
+    return { kind: "no_usage", resolvedWindow };
+  }
+  if (resolvedWindow === null || resolvedWindow < 0) {
+    return { kind: "unknown_capacity", usedTokens: stats.total_tokens };
+  }
+  const percent = resolveUsagePercent(stats, resolvedWindow);
+  if (percent === null) {
+    return { kind: "no_usage", resolvedWindow };
+  }
+  return {
+    kind: "positive_capacity",
+    usedTokens: stats.total_tokens,
+    resolvedWindow,
+    percent,
+  };
 }

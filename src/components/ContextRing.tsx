@@ -15,10 +15,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import {
-  resolveContextWindow,
-  resolveUsagePercent,
-} from "../lib/contextUsage";
+import { resolveContextPresentation } from "../lib/contextUsage";
 import {
   conversationContextStats,
   type ConversationContextStats,
@@ -97,32 +94,54 @@ export default function ContextRing({
     };
   }, [fetchStats, revision]);
 
-  const resolvedWindow = resolveContextWindow(stats);
-  const windowUnknown = stats !== null && resolvedWindow === null;
-  const known = stats !== null && stats.has_token_data && !windowUnknown;
-  const percent = known ? resolveUsagePercent(stats, resolvedWindow) : null;
+  const presentation = resolveContextPresentation(stats);
+  const percent =
+    presentation.kind === "positive_capacity" ? presentation.percent : null;
   const displayPercent =
     percent !== null ? formatUsagePercent(percent) : null;
 
-  const tooltipLabel =
-    known && stats !== null && resolvedWindow !== null && displayPercent !== null
-      ? t("conv.contextTooltip", {
-          used: formatCompactTokens(stats.total_tokens),
-          limit: formatCompactTokens(resolvedWindow),
-          percent: displayPercent,
-        })
-      : windowUnknown && stats !== null && stats.has_token_data
-        ? t("conv.contextTooltipUnknown", {
-            used: formatCompactTokens(stats.total_tokens),
-          })
-        : t("conv.contextTooltipNa");
+  let tooltipLabel: string;
+  let label: string;
+  let dataContext: "value" | "unknown" | "exhausted" | "na";
 
-  const label =
-    known && displayPercent !== null
-      ? t("conv.contextAria", { percent: displayPercent })
-      : windowUnknown
-        ? t("conv.contextAriaUnknown")
-        : t("conv.contextAriaNa");
+  switch (presentation.kind) {
+    case "positive_capacity": {
+      const pct = displayPercent ?? "0";
+      tooltipLabel = t("conv.contextTooltip", {
+        used: formatCompactTokens(presentation.usedTokens),
+        limit: formatCompactTokens(presentation.resolvedWindow),
+        percent: pct,
+      });
+      label = t("conv.contextAria", { percent: pct });
+      dataContext = "value";
+      break;
+    }
+    case "zero_capacity": {
+      tooltipLabel = presentation.hasTokenData
+        ? t("conv.contextTooltipExhausted", {
+            used: formatCompactTokens(presentation.usedTokens),
+          })
+        : t("conv.contextTooltipExhaustedNoUsage");
+      label = t("conv.contextAriaExhausted");
+      dataContext = "exhausted";
+      break;
+    }
+    case "unknown_capacity": {
+      tooltipLabel = t("conv.contextTooltipUnknown", {
+        used: formatCompactTokens(presentation.usedTokens),
+      });
+      label = t("conv.contextAriaUnknown");
+      dataContext = "unknown";
+      break;
+    }
+    case "no_usage":
+    case "unavailable": {
+      tooltipLabel = t("conv.contextTooltipNa");
+      label = t("conv.contextAriaNa");
+      dataContext = "na";
+      break;
+    }
+  }
 
   return (
     <Tooltip label={tooltipLabel} side="top" align="end">
@@ -135,7 +154,7 @@ export default function ContextRing({
         }
         aria-label={label}
         aria-pressed={contextOpen || undefined}
-        data-context={known ? "value" : windowUnknown ? "unknown" : "na"}
+        data-context={dataContext}
         onClick={onToggleContext}
       >
         <ContextRingIcon percent={percent} size={16} />

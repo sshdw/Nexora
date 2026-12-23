@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   isFallbackContextWindow,
+  resolveContextPresentation,
   resolveContextWindow,
   resolveUsagePercent,
 } from "./contextUsage";
@@ -74,5 +75,61 @@ describe("contextUsage", () => {
     });
     expect(resolveUsagePercent(s)).toBeCloseTo((286 / 131_072) * 100, 4);
     expect(resolveUsagePercent(makeStats({ has_token_data: false }))).toBeNull();
+  });
+
+  it("prefers safe_input_capacity over raw context_window so Context Ring matches compaction", () => {
+    const gpt5 = makeStats({
+      context_window: 400_000,
+      context_limit: 400_000,
+      safe_input_capacity: 272_000,
+      total_tokens: 136_000,
+      usage_percent: 0,
+      has_token_data: true,
+    });
+    expect(resolveContextWindow(gpt5)).toBe(272_000);
+    expect(isFallbackContextWindow(gpt5)).toBe(false);
+    expect(resolveUsagePercent(gpt5)).toBeCloseTo(50.0, 2);
+  });
+
+  it("preserves known-zero safe_input_capacity instead of falling back to raw context_window", () => {
+    const zeroCap = makeStats({
+      context_window: 4_096,
+      context_limit: 4_096,
+      safe_input_capacity: 0,
+      total_tokens: 500,
+      usage_percent: 0,
+      has_token_data: true,
+    });
+    expect(resolveContextWindow(zeroCap)).toBe(0);
+    expect(isFallbackContextWindow(zeroCap)).toBe(false);
+    expect(resolveUsagePercent(zeroCap)).toBeNull();
+    expect(resolveContextPresentation(zeroCap)).toEqual({
+      kind: "zero_capacity",
+      hasTokenData: true,
+      usedTokens: 500,
+    });
+  });
+
+  it("preserves continuous safe_input_capacity across 20,000 -> 15,000 and 20,001 -> 15,001", () => {
+    const w20000 = makeStats({
+      context_window: 20_000,
+      context_limit: 20_000,
+      safe_input_capacity: 15_000,
+      total_tokens: 7_500,
+      usage_percent: 0,
+      has_token_data: true,
+    });
+    const w20001 = makeStats({
+      context_window: 20_001,
+      context_limit: 20_001,
+      safe_input_capacity: 15_001,
+      total_tokens: 7_500,
+      usage_percent: 0,
+      has_token_data: true,
+    });
+    expect(resolveContextWindow(w20000)).toBe(15_000);
+    expect(resolveContextWindow(w20001)).toBe(15_001);
+    expect(resolveUsagePercent(w20000)).toBeCloseTo(50.0, 2);
+    expect(resolveUsagePercent(w20001)).toBeCloseTo((7_500 / 15_001) * 100, 3);
   });
 });

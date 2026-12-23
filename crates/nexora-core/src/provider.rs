@@ -125,6 +125,15 @@ pub struct ToolDefinition {
     pub parameters: serde_json::Value,
 }
 
+impl ToolDefinition {
+    /// True when this tool definition has a non-blank name and a JSON Schema
+    /// object `parameters` value suitable for wire serialization.
+    #[must_use]
+    pub fn is_wire_eligible(&self) -> bool {
+        !self.name.trim().is_empty() && self.parameters.is_object()
+    }
+}
+
 /// A structured tool call returned by the assistant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCall {
@@ -330,9 +339,11 @@ pub enum ReasoningEffort {
     Medium,
     /// Thorough reasoning effort (`high`).
     High,
-    /// Maximum reasoning effort (`xhigh`).
+    /// Extended high reasoning effort (`xhigh`, e.g. `OpenAI` / `xAI`).
     #[serde(rename = "xhigh")]
     XHigh,
+    /// Maximum reasoning effort (`max`, e.g. Anthropic / Moonshot Kimi).
+    Max,
 }
 
 impl ReasoningEffort {
@@ -344,10 +355,14 @@ impl ReasoningEffort {
             Self::Medium => "medium",
             Self::High => "high",
             Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 
     /// Parse a case-insensitive trimmed effort string.
+    ///
+    /// Never aliases `max` to `xhigh` or vice versa: each provider wire
+    /// protocol enforces its own accepted effort vocabulary.
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -355,8 +370,18 @@ impl ReasoningEffort {
             "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
             "xhigh" => Some(Self::XHigh),
+            "max" => Some(Self::Max),
             _ => None,
         }
+    }
+
+    /// True when `raw` explicitly selects the provider default (empty string
+    /// or `"default"`, case-insensitive), meaning no effort override should be
+    /// serialized on the wire.
+    #[must_use]
+    pub fn is_provider_default(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default")
     }
 }
 
@@ -403,7 +428,8 @@ pub struct ModelConfig {
     pub temperature: Option<f32>,
     /// Explicit output-token cap override, if any.
     pub max_tokens: Option<u32>,
-    /// Explicit reasoning/thinking effort override (`low` | `medium` | `high` | `xhigh`), if any.
+    /// Explicit reasoning/thinking effort override (`low` | `medium` | `high` | `xhigh` | `max`),
+    /// if any. `None` (or explicit `"default"`) omits any effort override on the wire.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub effort: Option<String>,
 }
@@ -741,6 +767,165 @@ pub struct CompatEndpoint {
     pub supports_tools: bool,
 }
 
+/// Endpoint settings for a dedicated local model runtime, reduced to the
+/// non-secret values an executor needs to send one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalEndpoint {
+    /// Normalized base URL of the local runtime.
+    pub base_url: String,
+    /// True only when the target is an explicit loopback host.
+    pub is_loopback: bool,
+    /// Verified DNS pin `(domain, addrs)` for non-loopback `https://` targets.
+    pub pinned_host: Option<(String, Vec<std::net::SocketAddr>)>,
+    /// Optional total/TTFT request timeout override.
+    pub timeout: Option<std::time::Duration>,
+}
+
+/// Knownness-preserving usable input token capacity for one model request.
+///
+/// Distinguishes an unknown context window (`Unknown`) from an exhausted
+/// zero-token input capacity (`Known(0)`), preventing zero from acting as
+/// both an unbounded sentinel and an exhausted capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "state", content = "tokens", rename_all = "snake_case")]
+pub enum UsableInputCapacity {
+    /// Context window is unknown; proactive threshold compaction stays
+    /// dormant while reactive overflow recovery remains active.
+    #[default]
+    Unknown,
+    /// Documented safe input capacity in tokens (`0` = known exhausted).
+    Known(u64),
+}
+
+impl UsableInputCapacity {
+    /// Convert to `Option<u64>` (`None` for `Unknown`, `Some(n)` for `Known(n)`).
+    #[must_use]
+    pub const fn as_option(self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Known(tokens) => Some(tokens),
+        }
+    }
+}
+
+/// Immutable prepared execution policy for one `(connection_id, model_id)`
+/// resolved once by the application layer before transport serialization or
+/// run budgeting.
+///
+/// Carries neutral execution decisions only — no concrete provider catalogs,
+/// HTTP logic, database handles, or UI provenance types.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PreparedModelPolicy {
+    /// Whether outbound wire requests may serialize eligible function tools
+    /// (and whether runner/fallback accounting charges eligible tool schemas).
+    pub supports_tools: bool,
+    /// Canonical, adapter-encodable reasoning effort levels permitted for
+    /// this exact `(connection_id, model_id)` after all precedence and
+    /// independent denial constraints have been resolved.
+    pub sendable_efforts: Vec<ReasoningEffort>,
+    /// Resolved model output-token ceiling (`> 0`), when known.
+    pub max_output_tokens: Option<u32>,
+    /// Protocol-required default outbound `max_tokens` when the request
+    /// carries no explicit cap (`None` when the protocol omits `max_tokens`
+    /// by default).
+    pub default_wire_max_tokens: Option<u32>,
+    /// Resolved raw context window (`> 0`), when known.
+    pub context_window: Option<u64>,
+    /// Safe usable input capacity (`Unknown` vs `Known(0)` vs `Known(n)`).
+    pub safe_input_capacity: UsableInputCapacity,
+}
+
+impl PreparedModelPolicy {
+    /// Project the exact subset of `tools` eligible to be emitted on the wire
+    /// and counted in opening admission and fallback billing.
+    #[must_use]
+    pub fn eligible_tools<'a>(&self, tools: &'a [ToolDefinition]) -> Vec<&'a ToolDefinition> {
+        if !self.supports_tools {
+            return Vec::new();
+        }
+        tools
+            .iter()
+            .filter(|tool| tool.is_wire_eligible())
+            .collect()
+    }
+
+    /// Resolve an optional requested effort string against this prepared
+    /// policy. Explicit provider defaults (`""` / `"default"`), unparseable
+    /// strings, and levels outside [`Self::sendable_efforts`] yield `None`.
+    #[must_use]
+    pub fn resolve_wire_effort(&self, raw_effort: Option<&str>) -> Option<ReasoningEffort> {
+        let raw = raw_effort?;
+        if ReasoningEffort::is_provider_default(raw) {
+            return None;
+        }
+        let parsed = ReasoningEffort::parse(raw)?;
+        self.sendable_efforts.contains(&parsed).then_some(parsed)
+    }
+
+    /// Validate an optional requested effort string for strict endpoints that
+    /// reject unsupported explicit effort values instead of silently omitting
+    /// them. Explicit provider defaults (`None` / `""` / `"default"`) yield
+    /// `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExecutorError::InvalidRequest`] when `raw_effort` names a
+    /// non-default effort outside [`Self::sendable_efforts`].
+    pub fn validate_explicit_wire_effort(
+        &self,
+        raw_effort: Option<&str>,
+    ) -> std::result::Result<Option<ReasoningEffort>, ExecutorError> {
+        let Some(raw) = raw_effort else {
+            return Ok(None);
+        };
+        if ReasoningEffort::is_provider_default(raw) {
+            return Ok(None);
+        }
+        self.resolve_wire_effort(Some(raw))
+            .map(Some)
+            .ok_or(ExecutorError::InvalidRequest)
+    }
+
+    /// Compute the effective outbound `max_tokens` to serialize on the wire,
+    /// applying [`Self::default_wire_max_tokens`] when `requested_max_tokens`
+    /// is absent/zero and clamping against [`Self::max_output_tokens`] when known.
+    #[must_use]
+    pub fn effective_wire_max_tokens(&self, requested_max_tokens: Option<u32>) -> Option<u32> {
+        let base = requested_max_tokens
+            .filter(|&value| value > 0)
+            .or(self.default_wire_max_tokens)?;
+        Some(
+            self.max_output_tokens
+                .filter(|&cap| cap > 0)
+                .map_or(base, |cap| base.min(cap)),
+        )
+    }
+}
+
+/// Connection-scoped snapshot of prepared execution policies, passed through
+/// [`ProviderExecutorResolver`] so concrete serializers consume pre-resolved
+/// application decisions without re-reading settings or global caches.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PreparedConnectionPolicy {
+    /// Internal provider / connection identifier.
+    pub connection_id: String,
+    /// Pre-resolved policies keyed by exact `model_id` for all known,
+    /// discovered, or overridden models on this connection.
+    pub models: std::collections::BTreeMap<String, PreparedModelPolicy>,
+    /// Fallback policy applied to an unlisted, uncached, un-overridden
+    /// model ID on this connection.
+    pub unlisted_default: PreparedModelPolicy,
+}
+
+impl PreparedConnectionPolicy {
+    /// Return the prepared policy for `model_id` (falling back to
+    /// [`Self::unlisted_default`] when `model_id` has no model-specific entry).
+    #[must_use]
+    pub fn for_model(&self, model_id: &str) -> &PreparedModelPolicy {
+        self.models.get(model_id).unwrap_or(&self.unlisted_default)
+    }
+}
+
 /// Provider-independent execution boundary (ARCHITECTURE.md §7).
 ///
 /// A provider-specific implementation of this trait performs the actual
@@ -843,6 +1028,20 @@ pub trait ProviderExecutorResolver: Send + Sync {
     /// fallback, exactly like a lookup against an empty registry.
     fn resolve(&self, name: &str) -> Option<SharedExecutor>;
 
+    /// Resolve the executor registered for `name` configured with `policy`.
+    ///
+    /// Default delegates to [`Self::resolve`] so stub registries remain
+    /// authoritative: unregistered names still yield [`None`], and registered
+    /// stubs are returned without concrete-provider bypass.
+    fn resolve_with_policy(
+        &self,
+        name: &str,
+        policy: &PreparedConnectionPolicy,
+    ) -> Option<SharedExecutor> {
+        let _ = policy;
+        self.resolve(name)
+    }
+
     /// Build the executor for the user-configured OpenAI-compatible endpoint
     /// ([`OPENAI_COMPAT_NAME`]) from `config`.
     ///
@@ -851,6 +1050,33 @@ pub trait ProviderExecutorResolver: Send + Sync {
     /// is constructed per request from configuration — the endpoint carries
     /// no static registry entry.
     fn compat_executor(&self, config: &CompatEndpoint) -> SharedExecutor;
+
+    /// Build the executor for [`OPENAI_COMPAT_NAME`] configured with `policy`.
+    ///
+    /// Default delegates to [`Self::compat_executor`].
+    fn compat_executor_with_policy(
+        &self,
+        config: &CompatEndpoint,
+        policy: &PreparedConnectionPolicy,
+    ) -> SharedExecutor {
+        let _ = policy;
+        self.compat_executor(config)
+    }
+
+    /// Build or resolve a dedicated local runtime executor for `name` using
+    /// validated `endpoint` settings and `policy`.
+    ///
+    /// Default delegates to [`Self::resolve_with_policy`] so stub registries
+    /// without concrete provider wiring never fabricate a live HTTP executor.
+    fn local_executor_with_policy(
+        &self,
+        name: &str,
+        endpoint: &LocalEndpoint,
+        policy: &PreparedConnectionPolicy,
+    ) -> Option<SharedExecutor> {
+        let _ = endpoint;
+        self.resolve_with_policy(name, policy)
+    }
 }
 
 /// A name → executor map — the generic half of every
@@ -1448,11 +1674,102 @@ mod tests {
 
     #[test]
     fn reasoning_effort_round_trips_and_model_config_carries_effort() {
-        for raw in ["low", "medium", "high", "xhigh", " HIGH "] {
-            assert!(ReasoningEffort::parse(raw).is_some());
+        for raw in ["low", "medium", "high", "xhigh", "max", " HIGH ", " MAX "] {
+            let parsed = ReasoningEffort::parse(raw).expect("valid effort");
+            assert_eq!(ReasoningEffort::parse(parsed.as_str()), Some(parsed));
         }
+        assert_ne!(
+            ReasoningEffort::parse("max"),
+            ReasoningEffort::parse("xhigh"),
+            "max and xhigh must remain distinct"
+        );
+        assert!(ReasoningEffort::is_provider_default(""));
+        assert!(ReasoningEffort::is_provider_default("  "));
+        assert!(ReasoningEffort::is_provider_default("default"));
+        assert!(ReasoningEffort::is_provider_default(" DEFAULT "));
+        assert!(!ReasoningEffort::is_provider_default("high"));
+        assert_eq!(ReasoningEffort::parse("default"), None);
         assert_eq!(ReasoningEffort::parse("invalid"), None);
-        let cfg = ModelConfig::new("gpt-5.6-terra").with_effort(Some("high".to_string()));
-        assert_eq!(cfg.effort.as_deref(), Some("high"));
+        let cfg = ModelConfig::new("gpt-5.6-terra").with_effort(Some("max".to_string()));
+        assert_eq!(cfg.effort.as_deref(), Some("max"));
+    }
+
+    #[test]
+    fn prepared_model_policy_projects_eligible_tools_efforts_and_clamped_output() {
+        let tools = vec![
+            ToolDefinition {
+                name: "read_file".to_string(),
+                description: "Read".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            },
+            ToolDefinition {
+                name: String::new(),
+                description: "Empty name".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            },
+            ToolDefinition {
+                name: "bad_schema".to_string(),
+                description: "Array schema".to_string(),
+                parameters: serde_json::json!(["not-an-object"]),
+            },
+        ];
+
+        let policy = PreparedModelPolicy {
+            supports_tools: true,
+            sendable_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+            max_output_tokens: Some(16_384),
+            default_wire_max_tokens: None,
+            context_window: Some(131_072),
+            safe_input_capacity: UsableInputCapacity::Known(114_688),
+        };
+        let eligible = policy.eligible_tools(&tools);
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].name, "read_file");
+
+        let no_tools = PreparedModelPolicy {
+            supports_tools: false,
+            ..policy.clone()
+        };
+        assert!(no_tools.eligible_tools(&tools).is_empty());
+
+        assert_eq!(
+            policy.resolve_wire_effort(Some(" HIGH ")),
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(policy.resolve_wire_effort(Some("default")), None);
+        assert_eq!(policy.resolve_wire_effort(Some("max")), None);
+        assert_eq!(
+            policy
+                .validate_explicit_wire_effort(Some("default"))
+                .expect("default ok"),
+            None
+        );
+        assert!(matches!(
+            policy.validate_explicit_wire_effort(Some("max")),
+            Err(ExecutorError::InvalidRequest)
+        ));
+
+        // Omitted by default when default_wire_max_tokens is None; explicit request clamps to ceiling.
+        assert_eq!(policy.effective_wire_max_tokens(None), None);
+        assert_eq!(policy.effective_wire_max_tokens(Some(0)), None);
+        assert_eq!(policy.effective_wire_max_tokens(Some(4_096)), Some(4_096));
+        assert_eq!(policy.effective_wire_max_tokens(Some(32_768)), Some(16_384));
+
+        // Default wire max_tokens clamps against smaller manual/model ceiling.
+        let anthropic_like = PreparedModelPolicy {
+            max_output_tokens: Some(512),
+            default_wire_max_tokens: Some(1_024),
+            safe_input_capacity: UsableInputCapacity::Known(0),
+            ..PreparedModelPolicy::default()
+        };
+        assert_eq!(anthropic_like.effective_wire_max_tokens(None), Some(512));
+        assert_eq!(anthropic_like.safe_input_capacity.as_option(), Some(0));
+
+        // Empty ExecutorRegistry stays authoritative under *_with_policy.
+        let empty = ExecutorRegistry::new();
+        let conn_policy = PreparedConnectionPolicy::default();
+        assert!(empty
+            .resolve_with_policy("deepseek", &conn_policy)
+            .is_none());
     }
 }
