@@ -87,6 +87,7 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
     nextSelectedProviderWrite: null as Promise<void> | null,
     nextSelectedModelWrite: null as Promise<void> | null,
     localConnectionFails: false,
+    snapshots: [] as ConnectionDiscoveryOutcome["snapshot"][],
     discoveries: [] as Promise<ConnectionDiscoveryOutcome>[],
     refreshedByConnection: new Map<
       string,
@@ -242,6 +243,7 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
           );
         }
         case "list_connection_discovery_states":
+          if (state.snapshots.length) return state.snapshots;
           return state.supported.map(({ name }) =>
             discoveryOutcome(name, [], state.credentialed.has(name) ? "saved" : "no_credentials").snapshot);
         case "discover_provider_models": {
@@ -412,6 +414,7 @@ beforeEach(() => {
   };
   state.refreshedByConnection = new Map();
   state.discoveries = [];
+  state.snapshots = [];
   state.nextOAuthStart = null;
   state.nextOAuthStatus = null;
   state.nextOAuthStatusRead = null;
@@ -2144,6 +2147,50 @@ describe("useProviders — dedicated local runtimes (Stage 12)", () => {
 });
 
 describe("connection-scoped discovery", () => {
+  it.each(["discarded", "readiness"])("revokes populated account rows during %s reconciliation", async (mode) => {
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const first = discoveryOutcome("openai", [apiRow("openai", "old-account")], "verified", 1);
+    state.discoveries.push(Promise.resolve(first));
+    await act(async () => result.current.refreshModelMetadata("openai"));
+    expect(result.current.providers[0].supported.models).toEqual(["old-account"]);
+    state.snapshots = [discoveryOutcome("openai", [], "saved", 2).snapshot];
+    if (mode === "discarded") {
+      state.discoveries.push(Promise.resolve({ ...first, discarded_stale: true }));
+      await act(async () => result.current.refreshModelMetadata("openai"));
+    } else {
+      await act(async () => { await result.current.disconnect("anthropic"); });
+    }
+    expect(result.current.providers[0].discovery?.status).toBe("saved");
+    expect(result.current.capabilities.some((row) => row.model_id === "old-account")).toBe(false);
+    expect(result.current.selectedModel).toBe("gpt-5.2");
+  });
+
+  it.each([
+    ["rejected_credentials", "offline"],
+    ["forbidden_scope", "rate_limited"],
+  ] as const)("retains %s after %s until success or replacement", async (denial, retry) => {
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const failed = discoveryOutcome("openai", [], retry);
+    failed.snapshot.authorization_failure = denial;
+    state.discoveries.push(Promise.resolve(discoveryOutcome("openai", [], denial)),
+      Promise.resolve(failed), Promise.resolve(discoveryOutcome("openai", [])),
+      Promise.resolve(failed), Promise.resolve(discoveryOutcome("openai", [], "offline", 1)));
+    const refresh = () => act(async () => result.current.refreshModelMetadata("openai"));
+    await refresh();
+    expect(result.current.providers[0].available).toBe(false);
+    await refresh();
+    expect(result.current.providers[0].available).toBe(false);
+    expect(result.current.selectedModel).toBe("gpt-5.2");
+    await refresh();
+    expect(result.current.providers[0].available).toBe(true);
+    await refresh();
+    expect(result.current.providers[0].available).toBe(false);
+    await act(async () => { await result.current.connect("openai", "OpenAI", "fixture-new"); });
+    expect(result.current.providers[0].available).toBe(true);
+  });
+
   it("does no network discovery on clean install or with retained keyring data", async () => {
     state.credentialed.clear();
     state.configured = [];

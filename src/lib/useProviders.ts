@@ -234,6 +234,43 @@ export interface ProviderStatus {
   checking?: boolean;
 }
 
+function authorizationFailure(snapshot?: ConnectionDiscoverySnapshot) {
+  return snapshot?.authorization_failure ??
+    (snapshot?.status === "rejected_credentials" || snapshot?.status === "forbidden_scope"
+      ? snapshot.status : null);
+}
+
+export function connectionBlocked(snapshot?: ConnectionDiscoverySnapshot): boolean {
+  return Boolean(snapshot?.origin_requires_reconnect || authorizationFailure(snapshot) ||
+    (snapshot?.status === "no_credentials" && !isLocalProvider(snapshot.connection_id)));
+}
+
+function sameIdentity(a: ConnectionDiscoverySnapshot, b: ConnectionDiscoverySnapshot): boolean {
+  return a.identity.credential_generation === b.identity.credential_generation &&
+    a.identity.normalized_destination === b.identity.normalized_destination &&
+    a.identity.account_scope === b.identity.account_scope &&
+    a.identity.protocol === b.identity.protocol;
+}
+
+/** Local loopback can start without touching the keyring. Only inspect
+ * retained credentials when the user opens the runtime editor. */
+export function useLocalCredentialPresence(providers: readonly ProviderStatus[], working: boolean) {
+  const [present, setPresent] = useState<ReadonlySet<string>>(new Set());
+  const names = providers.filter((p) => isLocalProvider(p.supported.name))
+    .map((p) => p.supported.name).join(",");
+  useEffect(() => {
+    if (!names || working) return;
+    let current = true;
+    void Promise.all(names.split(",").map(async (name) =>
+      await hasProviderCredential(name).catch(() => false) ? name : null
+    )).then((keys) => {
+      if (current) setPresent(new Set(keys.filter((key) => key !== null)));
+    });
+    return () => { current = false; };
+  }, [names, working]);
+  return present;
+}
+
 export function providerStatusLabel(entry: ProviderStatus, t: import("./useLocale").Strings["t"]): string {
   const snapshot = entry.discovery;
   if (entry.checking) return t("settings.statusChecking");
@@ -241,7 +278,7 @@ export function providerStatusLabel(entry: ProviderStatus, t: import("./useLocal
     return t(entry.credentialed ? "settings.chatgptOAuthConnected" : "settings.chatgptOAuthNotConnected");
   }
   if (snapshot?.origin_requires_reconnect && entry.credentialed) return t("settings.statusReconnectRequired");
-  const status = snapshot?.status ?? (entry.credentialed ? "saved" : "no_credentials");
+  const status = authorizationFailure(snapshot) ?? snapshot?.status ?? (entry.credentialed ? "saved" : "no_credentials");
   const labels = {
     no_credentials: "settings.statusNoCredentials",
     saved: "settings.statusSaved",
@@ -430,6 +467,8 @@ export function useProviders(): ProvidersStore {
     ConnectionModelCapabilities[]
   >([]);
   const [discovery, setDiscovery] = useState<Record<string, ConnectionDiscoverySnapshot>>({});
+  const latestDiscovery = useRef(discovery);
+  useLayoutEffect(() => { latestDiscovery.current = discovery; }, [discovery]);
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
   // Each connection owns its requests. A later key write, logout, or metadata
   // publication supersedes reads already in progress for that connection only.
@@ -814,14 +853,25 @@ export function useProviders(): ProvidersStore {
       const changed = new Set([...revisions.current].filter(([id, value]) =>
         initialRevisions.get(id) !== value || pendingDiscovery.current.has(id)).map(([id]) => id));
       if (Array.isArray(snapshots)) {
-        setDiscovery((old) => {
-          const next = { ...old };
-          for (const snapshot of snapshots) {
-            const id = snapshot.connection_id;
-            if (!changed.has(id) && snapshot.identity.connection_id === id && id !== CHATGPT_PLAN_PROVIDER) next[id] = snapshot;
+        const accepted = snapshots.filter(({ connection_id: id, identity }) =>
+          !changed.has(id) && identity.connection_id === id && id !== CHATGPT_PLAN_PROVIDER);
+        const revoked = new Set<string>();
+        for (const snapshot of accepted) {
+          const id = snapshot.connection_id;
+          const previous = latestDiscovery.current[id];
+          if ((previous && !sameIdentity(previous, snapshot)) || connectionBlocked(snapshot)) {
+            advance(id);
+            revoked.add(id);
           }
-          return next;
-        });
+        }
+        if (revoked.size) {
+          setCapabilities((rows) => rows.filter((row) => !revoked.has(row.connection_id) ||
+            (row.fetched_at == null && row.provenance !== "api_metadata")));
+        }
+        setDiscovery((old) => ({
+          ...old,
+          ...Object.fromEntries(accepted.map((snapshot) => [snapshot.connection_id, snapshot])),
+        }));
       }
       if (!readinessOnly) {
         if (ownsSavedSelection) {
@@ -892,7 +942,7 @@ export function useProviders(): ProvidersStore {
         setLoading(false);
       }
     }
-  }, [publishChatGptOAuthStatus, reconcilePlanModel]);
+  }, [advance, publishChatGptOAuthStatus, reconcilePlanModel]);
 
   const reload = useCallback(() => reloadProviderState("manual"), [reloadProviderState]);
 
@@ -1149,7 +1199,14 @@ export function useProviders(): ProvidersStore {
       setError(null);
       try {
         const result = await discoverProviderModels(id);
-        if (revision !== revisions.current.get(id) || result.discarded_stale) return;
+        if (revision !== revisions.current.get(id)) return;
+        if (result.discarded_stale) {
+          // Revoke before awaiting IPC. A discarded response may be the only
+          // notification that an account changed outside this application.
+          invalidateDiscovery(id);
+          await reloadProviderState("readiness");
+          return;
+        }
         const { snapshot, capabilities: rows } = result;
         if (snapshot.connection_id !== id || snapshot.identity.connection_id !== id ||
           rows.some((row) => row.connection_id !== id)) return;
@@ -1160,7 +1217,7 @@ export function useProviders(): ProvidersStore {
       } catch {
         if (revision !== revisions.current.get(id)) return;
         setDiscovery((old) => old[id] ? {
-          ...old, [id]: { ...old[id], status: "offline", is_stale: old[id].fetched_at != null },
+          ...old, [id]: { ...old[id], authorization_failure: authorizationFailure(old[id]), status: "offline", is_stale: old[id].fetched_at != null },
         } : old);
         setCapabilities((old) => old.map((row) => row.connection_id === id && row.fetched_at != null
           ? { ...row, is_stale: true } : row));
@@ -1173,7 +1230,7 @@ export function useProviders(): ProvidersStore {
           if (isLocalProvider(id)) await refreshLocalSetup();
         }
       }
-    }, [advance, refreshLocalSetup]
+    }, [advance, invalidateDiscovery, refreshLocalSetup, reloadProviderState]
   );
 
   const saveLocalEndpoint = useCallback(
@@ -1362,6 +1419,12 @@ export function useProviders(): ProvidersStore {
       setWorking(true);
       setError(null);
       try {
+        if (isLocalProvider(name)) {
+          // Removing a retained key leaves the local endpoint and selection intact.
+          await removeProviderCredential(name);
+          invalidateDiscovery(name);
+          return;
+        }
         // Clear the persisted selection first so it never points at a removed
         // provider (a selection is only valid while the provider is usable).
         await clearDisconnectedSelection(name, providerSelectionSequence.current);
@@ -1499,8 +1562,7 @@ export function useProviders(): ProvidersStore {
           checking: checking.has(definition.name),
           configured: isConfigured,
           credentialed,
-          available: discovery[definition.name]?.origin_requires_reconnect ||
-            ["rejected_credentials", "forbidden_scope"].includes(discovery[definition.name]?.status ?? "")
+          available: connectionBlocked(discovery[definition.name])
             ? false : local
             ? hasLocalModels || (isConfigured && hasLocalEndpoint)
             : isConfigured &&

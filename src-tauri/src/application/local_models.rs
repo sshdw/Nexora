@@ -175,6 +175,7 @@ pub(crate) fn discover_local_models(
     raw_base_url: &str,
     credential: Option<&str>,
     token: &CancellationToken,
+    deadline: std::time::Instant,
     show_cache: &mut HashMap<String, ApiModelMetadata>,
 ) -> Result<Vec<ApiModelMetadata>, LocalDiscoveryError> {
     let validated =
@@ -183,11 +184,17 @@ pub(crate) fn discover_local_models(
         return Err(LocalDiscoveryError::AuthFailed);
     }
     let discovered = match connection_id {
-        OLLAMA_NAME => ollama::discover_ollama_models(&validated, credential, token, show_cache)?,
-        LMSTUDIO_NAME => lmstudio::discover_lmstudio_models(&validated, credential, token)?,
-        LLAMACPP_NAME => llamacpp::discover_llamacpp_models(&validated, credential, token)?,
+        OLLAMA_NAME => {
+            ollama::discover_ollama_models(&validated, credential, token, deadline, show_cache)?
+        }
+        LMSTUDIO_NAME => {
+            lmstudio::discover_lmstudio_models(&validated, credential, token, deadline)?
+        }
+        LLAMACPP_NAME => {
+            llamacpp::discover_llamacpp_models(&validated, credential, token, deadline)?
+        }
         LOCAL_OPENAI_COMPAT_NAME => {
-            generic::discover_generic_local_models(&validated, credential, token)?
+            generic::discover_generic_local_models(&validated, credential, token, deadline)?
         }
         _ => {
             return Err(LocalDiscoveryError::InvalidEndpoint(
@@ -195,6 +202,7 @@ pub(crate) fn discover_local_models(
             ))
         }
     };
+    crate::infrastructure::providers::local::remaining(deadline)?;
     Ok(discovered.into_iter().map(|row| row.metadata).collect())
 }
 
@@ -217,7 +225,15 @@ fn discover_and_cache_local_models(
     credential: Option<&str>,
 ) -> Result<Vec<ApiModelMetadata>, LocalDiscoveryError> {
     let mut cache = SHOW_CACHE.get_or_init(Mutex::default).lock().unwrap();
-    let items = discover_local_models(id, url, credential, &CancellationToken::new(), &mut cache)?;
+    let items = discover_local_models(
+        id,
+        url,
+        credential,
+        &CancellationToken::new(),
+        std::time::Instant::now()
+            + crate::infrastructure::providers::local::LOCAL_DISCOVERY_TIMEOUT,
+        &mut cache,
+    )?;
     cache_api_metadata(id, &items);
     Ok(items)
 }
@@ -382,8 +398,7 @@ mod tests {
                 };
                 let body = format!(
                     r#"{{"models":[
-                        {{"name":"gemma4:latest","model":"gemma4:latest","digest":"{digest}"}},
-                        {{"name":"../evil/model","model":"../evil/model","digest":"sha256:bad"}}
+                        {{"name":"gemma4:latest","model":"gemma4:latest","digest":"{digest}"}}
                     ]}}"#
                 );
                 (200, "application/json", body)
@@ -404,7 +419,7 @@ mod tests {
             }
         });
 
-        // Round 1: populates cache, filters malicious model ID.
+        // Round 1: populates cache. Malformed inventories are tested through unified discovery.
         let r1 = discover_and_cache_local_models(OLLAMA_NAME, &base_url, None).expect("round 1");
         assert_eq!(r1.len(), 1);
         assert_eq!(r1[0].model_id, "gemma4:latest");

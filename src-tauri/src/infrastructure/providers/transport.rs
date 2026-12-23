@@ -937,6 +937,13 @@ async fn get_once_probe(
         extra_headers_owned,
         Some(timeout),
     );
+    read_probe_response(builder).await
+}
+
+/// Apply the same streaming byte limits to inventory GETs and enrichment POSTs.
+async fn read_probe_response(
+    builder: reqwest::RequestBuilder,
+) -> Result<PostOutcome, TransportProbeError> {
     let mut response = match builder.send().await {
         Ok(response) => response,
         Err(err) => return Err(classify_reqwest_probe_error(&err)),
@@ -988,27 +995,7 @@ async fn post_once_probe(
         extra_headers_owned,
         Some(timeout),
     );
-    let response = match builder.send().await {
-        Ok(response) => response,
-        Err(err) => return Err(classify_reqwest_probe_error(&err)),
-    };
-    let status = response.status().as_u16();
-    if response.status().is_success() {
-        return match response.bytes().await {
-            Ok(bytes) => Ok(PostOutcome::Success(bytes.to_vec())),
-            Err(err) => Err(classify_reqwest_probe_error(&err)),
-        };
-    }
-    let header_retry_after = parse_retry_after_header(response.headers());
-    let body = match response.bytes().await {
-        Ok(bytes) => bounded_body(bytes.as_ref()),
-        Err(_) => Vec::new(),
-    };
-    Ok(PostOutcome::Failure(ErrorSnapshot {
-        status,
-        retry_after_secs: header_retry_after.or_else(|| extract_retry_after(&body)),
-        is_context_length_exceeded: body_signals_context_length(status, &body),
-    }))
+    read_probe_response(builder).await
 }
 
 fn classify_reqwest_probe_error(err: &reqwest::Error) -> TransportProbeError {

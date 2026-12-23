@@ -279,6 +279,7 @@ export interface ConnectionDiscoverySnapshot {
   auth_kind: ConnectionAuthKind;
   identity: ConnectionIdentity;
   status: ConnectionDiscoveryStatus;
+  authorization_failure?: "rejected_credentials" | "forbidden_scope" | null;
   completeness: DiscoveryCompletenessState;
   authoritative_models?: string[] | null;
   discovered_count: number;

@@ -22,7 +22,7 @@
 
 import { useEffect, useState } from "react";
 
-import { isCustomModelId, providerStatusLabel, type ProvidersStore } from "../lib/useProviders";
+import { CHATGPT_PLAN_PROVIDER, isCustomModelId, isLocalProvider, providerStatusLabel, type ProvidersStore } from "../lib/useProviders";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import { useStrings } from "../lib/useLocale";
 import Button from "./Button";
@@ -56,7 +56,9 @@ export default function OnboardingFlow({
   const [providerName, setProviderName] = useState(
     providers.selectedProvider ?? providers.providers[0]?.supported.name ?? ""
   );
-  const [apiKey, setApiKey] = useState("");
+  const [draft, setDraft] = useState<{ provider: string; key: string } | null>(null);
+  const takesKey = !isLocalProvider(providerName) && providerName !== CHATGPT_PLAN_PROVIDER;
+  const apiKey = takesKey && draft?.provider === providerName ? draft.key : "";
   const [connecting, setConnecting] = useState(false);
   const [connectDone, setConnectDone] = useState(false);
   // Until the user picks a provider manually, follow the persisted
@@ -74,8 +76,11 @@ export default function OnboardingFlow({
       providers.selectedProvider ??
       providers.providers[0]?.supported.name ??
       "";
-    setProviderName((current) => (current === next ? current : next));
-  }, [providers.selectedProvider, providers.providers, manualPick]);
+    if (providerName === next) return;
+    setDraft(null);
+    setConnectDone(false);
+    setProviderName(next);
+  }, [providers.selectedProvider, providers.providers, manualPick, providerName]);
 
   const activeProvider = providers.providers.find(
     (p) => p.supported.name === providerName
@@ -94,7 +99,7 @@ export default function OnboardingFlow({
         credential
       );
       if (!ok) return; // Error surfaces via providers.error; keep input.
-      setApiKey("");
+      setDraft(null);
       setConnectDone(true);
       // Make the connected provider the active selection (same defaulting
       // as SettingsView provider change: keep a valid custom model,
@@ -209,50 +214,60 @@ export default function OnboardingFlow({
                       })
                     )}
                     onChange={(nextValue) => {
+                      setDraft(null);
                       setManualPick(true);
                       setProviderName(nextValue);
                       setConnectDone(false);
                     }}
                   />
-                  <label
-                    className="nex-settings-label"
-                    htmlFor="nex-onboarding-key"
-                  >
-                    {t("onboarding.apiKeyLabel")}
-                  </label>
-                  <input
-                    id="nex-onboarding-key"
-                    className="nex-input"
-                    type="password"
-                    autoComplete="new-password"
-                    placeholder={t("onboarding.apiKeyPh")}
-                    aria-label={t("onboarding.apiKeyAria", {
-                      name:
-                        activeProvider?.supported.display_name ??
-                        t("settings.searchProvider"),
-                    })}
-                    value={apiKey}
-                    disabled={connecting}
-                    onChange={(event) => setApiKey(event.target.value)}
-                  />
-                  <div className="nex-onboarding-inline">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      type="submit"
-                      loading={connecting}
-                      disabled={!apiKey.trim() || connecting}
-                    >
-                      {activeProvider?.credentialed
-                        ? t("onboarding.updateKey")
-                        : t("onboarding.connect")}
+                  {!takesKey ? (
+                    <Button variant="secondary" size="sm" type="button" onClick={onOpenSettings}>
+                      {t("onboarding.openSettings")}
                     </Button>
-                    {(connectDone || activeProvider?.available) && (
-                      <span className="nex-onboarding-status" role="status">
-                        {activeProvider ? providerStatusLabel(activeProvider, t) : t("settings.statusSaved")}
-                      </span>
-                    )}
-                  </div>
+                  ) : (
+                    <>
+                      <label
+                        className="nex-settings-label"
+                        htmlFor="nex-onboarding-key"
+                      >
+                        {t("onboarding.apiKeyLabel")}
+                      </label>
+                      <input
+                        key={providerName}
+                        id="nex-onboarding-key"
+                        className="nex-input"
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder={t("onboarding.apiKeyPh")}
+                        aria-label={t("onboarding.apiKeyAria", {
+                          name:
+                            activeProvider?.supported.display_name ??
+                            t("settings.searchProvider"),
+                        })}
+                        value={apiKey}
+                        disabled={connecting}
+                        onChange={(event) => setDraft({ provider: providerName, key: event.target.value })}
+                      />
+                      <div className="nex-onboarding-inline">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          type="submit"
+                          loading={connecting}
+                          disabled={!activeProvider || !apiKey.trim() || connecting}
+                        >
+                          {activeProvider?.credentialed
+                            ? t("onboarding.updateKey")
+                            : t("onboarding.connect")}
+                        </Button>
+                        {(connectDone || activeProvider?.available) && (
+                          <span className="nex-onboarding-status" role="status">
+                            {activeProvider ? providerStatusLabel(activeProvider, t) : t("settings.statusSaved")}
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  )}
                   {providers.error && (
                     <p className="nex-settings-error nex-fade-in" role="alert">
                       {providers.error.message}

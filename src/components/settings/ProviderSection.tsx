@@ -20,6 +20,7 @@ import {
   LOCAL_PROVIDER_DEFAULT_URLS,
   isLocalProvider,
   providerStatusLabel,
+  useLocalCredentialPresence,
   validateCompatBaseUrl,
   type CompatConfigLoadProblem,
   type LocalProviderId,
@@ -115,6 +116,7 @@ export default function ProviderSection({
   const isCompat = selectedDefinition?.name === "openai_compat";
   const isPlan = selectedDefinition?.name === CHATGPT_PLAN_PROVIDER;
   const isLocalSelected = isLocalProvider(selectedDefinition?.name);
+  const retainedLocalKeys = useLocalCredentialPresence(store.providers, store.working);
   const localProviders = store.providers.filter(
     (entry): entry is typeof entry & { supported: SupportedProvider & { name: LocalProviderId } } =>
       isLocalProvider(entry.supported.name)
@@ -655,6 +657,16 @@ export default function ProviderSection({
                   />
 
                   <div className="nex-local-runtime-actions">
+                    {retainedLocalKeys.has(id) && (
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={store.working || isTesting || isRefreshing}
+                        onClick={() => void store.disconnect(id)}
+                      >
+                        {t("settings.statusSaved")} · {t("settings.disconnect")}
+                      </Button>
+                    )}
                     {isDirty && store.saveLocalEndpoint && (
                       <Button
                         variant="secondary"

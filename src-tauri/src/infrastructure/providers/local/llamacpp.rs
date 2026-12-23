@@ -10,7 +10,7 @@ use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOu
 
 use super::{
     is_valid_local_model_id, root_base_url, DiscoveredLocalModel, LocalDiscoveryError,
-    ValidatedLocalEndpoint, LOCAL_DISCOVERY_CONNECT_TIMEOUT, LOCAL_DISCOVERY_TIMEOUT,
+    ValidatedLocalEndpoint, LOCAL_DISCOVERY_CONNECT_TIMEOUT,
 };
 
 #[derive(Debug, Deserialize)]
@@ -42,6 +42,7 @@ pub(crate) fn discover_llamacpp_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
     token: &CancellationToken,
+    deadline: std::time::Instant,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let root = root_base_url(&endpoint.base_url);
     let models_url = format!("{root}/v1/models");
@@ -61,7 +62,7 @@ pub(crate) fn discover_llamacpp_models(
             &[],
             &[],
             LOCAL_DISCOVERY_CONNECT_TIMEOUT,
-            LOCAL_DISCOVERY_TIMEOUT,
+            super::remaining(deadline)?,
         )
         .map_err(LocalDiscoveryError::Transport)?;
 
@@ -77,6 +78,9 @@ pub(crate) fn discover_llamacpp_models(
 
     let items = parse_openai_models_metadata(&models_bytes)
         .map_err(|_| LocalDiscoveryError::UnexpectedResponse)?;
+    if items.iter().any(|m| !is_valid_local_model_id(&m.model_id)) {
+        return Err(LocalDiscoveryError::UnexpectedResponse);
+    }
 
     let props_n_ctx = client
         .get_json_probe_with_timeouts(
@@ -86,7 +90,7 @@ pub(crate) fn discover_llamacpp_models(
             &[],
             &[],
             LOCAL_DISCOVERY_CONNECT_TIMEOUT,
-            LOCAL_DISCOVERY_TIMEOUT,
+            super::remaining(deadline)?,
         )
         .ok()
         .and_then(|res| match res {
@@ -96,7 +100,6 @@ pub(crate) fn discover_llamacpp_models(
 
     Ok(items
         .into_iter()
-        .filter(|m| is_valid_local_model_id(&m.model_id))
         .map(|mut metadata| {
             if let Some(n_ctx) = props_n_ctx {
                 metadata.context_window = Some(n_ctx);

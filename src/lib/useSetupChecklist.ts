@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { gitInfo } from "./tauri";
 import {
+  connectionBlocked,
   isLocalProvider,
   OPENAI_COMPAT_PROVIDER,
   type ProviderStatus,
@@ -164,7 +165,7 @@ export function useSetupChecklist({
   const workspaceDone = workspaceSettled && workspaceConfigured;
   const providerDone = !providersLoading && providers.some((provider) => {
     const name = provider.supported.name;
-    if (!provider.configured) return false;
+    if (!provider.configured || connectionBlocked(provider.discovery)) return false;
     if (name === OPENAI_COMPAT_PROVIDER) return compatReady === true;
     if (isLocalProvider(name)) {
       return readyLocalProviders?.includes(name) === true;

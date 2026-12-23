@@ -12,7 +12,7 @@ use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOu
 
 use super::{
     is_valid_local_model_id, root_base_url, DiscoveredLocalModel, LocalDiscoveryError,
-    ValidatedLocalEndpoint, LOCAL_DISCOVERY_CONNECT_TIMEOUT, LOCAL_DISCOVERY_TIMEOUT,
+    ValidatedLocalEndpoint, LOCAL_DISCOVERY_CONNECT_TIMEOUT,
 };
 
 #[derive(Debug, Deserialize)]
@@ -22,7 +22,7 @@ struct LmStudioModelsRoot {
 
 #[derive(Debug, Deserialize)]
 struct LmStudioModelEntry {
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type")]
     model_type: String,
     #[serde(default)]
     key: String,
@@ -71,12 +71,15 @@ pub(crate) fn parse_lmstudio_v1_models(
 
     let mut out = Vec::new();
     for entry in root.models {
+        if entry.model_type.trim().is_empty() {
+            return Err(LocalDiscoveryError::UnexpectedResponse);
+        }
         if !entry.model_type.eq_ignore_ascii_case("llm") {
             continue;
         }
         let model_id = entry.key.trim().to_string();
         if !is_valid_local_model_id(&model_id) {
-            continue;
+            return Err(LocalDiscoveryError::UnexpectedResponse);
         }
         let loaded_ctx = entry
             .loaded_instances
@@ -128,6 +131,7 @@ pub(crate) fn discover_lmstudio_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
     token: &CancellationToken,
+    deadline: std::time::Instant,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let root = root_base_url(&endpoint.base_url);
     let native_url = format!("{root}/api/v1/models");
@@ -147,15 +151,13 @@ pub(crate) fn discover_lmstudio_models(
             &[],
             &[],
             LOCAL_DISCOVERY_CONNECT_TIMEOUT,
-            LOCAL_DISCOVERY_TIMEOUT,
+            super::remaining(deadline)?,
         )
         .map_err(LocalDiscoveryError::Transport)?;
 
     match outcome {
         PostOutcome::Success(bytes) => {
-            if let Ok(models) = parse_lmstudio_v1_models(&bytes) {
-                return Ok(models);
-            }
+            return parse_lmstudio_v1_models(&bytes);
         }
         PostOutcome::Failure(snapshot) if matches!(snapshot.status, 401 | 403) => {
             return Err(LocalDiscoveryError::HttpStatus(snapshot.status));
@@ -176,7 +178,7 @@ pub(crate) fn discover_lmstudio_models(
             &[],
             &[],
             LOCAL_DISCOVERY_CONNECT_TIMEOUT,
-            LOCAL_DISCOVERY_TIMEOUT,
+            super::remaining(deadline)?,
         )
         .map_err(LocalDiscoveryError::Transport)?;
 
@@ -184,9 +186,11 @@ pub(crate) fn discover_lmstudio_models(
         PostOutcome::Success(bytes) => {
             let items = parse_openai_models_metadata(&bytes)
                 .map_err(|_| LocalDiscoveryError::UnexpectedResponse)?;
+            if items.iter().any(|m| !is_valid_local_model_id(&m.model_id)) {
+                return Err(LocalDiscoveryError::UnexpectedResponse);
+            }
             Ok(items
                 .into_iter()
-                .filter(|m| is_valid_local_model_id(&m.model_id))
                 .map(|metadata| DiscoveredLocalModel {
                     model_id: metadata.model_id.clone(),
                     display_name: None,

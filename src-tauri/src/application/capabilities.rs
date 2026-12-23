@@ -25,9 +25,8 @@ use crate::infrastructure::providers::supported_providers;
 use super::agent::compaction;
 use super::compat::CompatEndpointService;
 use super::discovery::{
-    get_cached_api_metadata, list_valid_cached_model_keys, list_valid_cached_models_for_connection,
-    refresh_connection_via_discovery, test_connection_unified, ConnectionDiscoveryStatus,
-    DiscoveryCompletenessState,
+    all_verified_rows, refresh_connection_via_discovery, test_connection_unified, verified_rows,
+    ConnectionDiscoveryStatus, DiscoveryCompletenessState, MetadataRows,
 };
 use super::execution::RequestExecutionService;
 use super::project_dir;
@@ -539,8 +538,12 @@ pub(crate) fn prepare_run_execution_policy(
 ) -> PreparedRunPolicy {
     let overrides = db.map_or_else(BTreeMap::new, read_effective_overrides);
     let compat_tools = read_compat_endpoint_tools(db, connection_id);
-    let capabilities =
-        resolve_model_capabilities_with_overrides(db, connection_id, model_id, &overrides);
+    let capabilities = resolve_model_capabilities_with_overrides(
+        &verified_rows(db, connection_id),
+        connection_id,
+        model_id,
+        &overrides,
+    );
     let (model_policy, input_budget, effective_max_tokens) =
         build_prepared_model_policy(&capabilities, compat_tools, explicit_max_tokens);
 
@@ -574,8 +577,12 @@ pub(crate) fn prepare_db_less_model_policy(
     model_id: &str,
     compat_endpoint_tools: Option<bool>,
 ) -> PreparedModelPolicy {
-    let caps =
-        resolve_model_capabilities_with_overrides(None, connection_id, model_id, &BTreeMap::new());
+    let caps = resolve_model_capabilities_with_overrides(
+        &verified_rows(None, connection_id),
+        connection_id,
+        model_id,
+        &BTreeMap::new(),
+    );
     build_prepared_model_policy(&caps, compat_endpoint_tools, None).0
 }
 
@@ -610,7 +617,8 @@ pub(crate) fn prepare_connection_policy(
             }
         }
     }
-    for model in list_valid_cached_models_for_connection(Some(db), connection_id) {
+    let rows = verified_rows(Some(db), connection_id);
+    for model in rows.ids() {
         candidate_models.insert(model);
     }
     let prefix = format!("{connection_id}::");
@@ -624,12 +632,8 @@ pub(crate) fn prepare_connection_policy(
 
     let mut models = BTreeMap::new();
     for model_id in candidate_models {
-        let caps = resolve_model_capabilities_with_overrides(
-            Some(db),
-            connection_id,
-            &model_id,
-            &overrides,
-        );
+        let caps =
+            resolve_model_capabilities_with_overrides(&rows, connection_id, &model_id, &overrides);
         let (policy, _, _) = build_prepared_model_policy(&caps, effective_compat_tools, None);
         models.insert(model_id, policy);
     }
@@ -1041,7 +1045,7 @@ fn reconcile_cross_layer_limits(resolved: &mut ConnectionModelCapabilities) {
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn resolve_model_capabilities_with_overrides(
-    db: Option<&Database>,
+    rows: &MetadataRows,
     connection_id: &str,
     model_id: &str,
     overrides: &BTreeMap<String, ModelCapabilityOverride>,
@@ -1058,8 +1062,7 @@ pub(crate) fn resolve_model_capabilities_with_overrides(
     //    `Some(v)` overrides lower layers (including explicit `false` and explicit
     //    empty effort lists `Some(vec![])`), while `None` preserves the lower-layer
     //    value and provenance. Thin `{ id }` responses leave every field untouched.
-    if let Some((meta, fetched_at, is_stale)) = get_cached_api_metadata(db, connection_id, model_id)
-    {
+    if let Some((meta, fetched_at, is_stale)) = rows.get(model_id) {
         resolved.fetched_at = fetched_at;
         resolved.is_stale = is_stale;
         if let Some(cw) = meta.context_window.filter(|&v| v > 0) {
@@ -1191,7 +1194,12 @@ pub(crate) fn resolve_model_capabilities(
     model_id: &str,
 ) -> ConnectionModelCapabilities {
     let overrides = read_effective_overrides(db);
-    resolve_model_capabilities_with_overrides(Some(db), connection_id, model_id, &overrides)
+    resolve_model_capabilities_with_overrides(
+        &verified_rows(Some(db), connection_id),
+        connection_id,
+        model_id,
+        &overrides,
+    )
 }
 
 /// Resolve effective capabilities for `(connection_id, model_id)` with an
@@ -1203,7 +1211,12 @@ pub(crate) fn resolve_model_capabilities_opt_db(
     model_id: &str,
 ) -> ConnectionModelCapabilities {
     let overrides = db.map_or_else(BTreeMap::new, read_effective_overrides);
-    resolve_model_capabilities_with_overrides(db, connection_id, model_id, &overrides)
+    resolve_model_capabilities_with_overrides(
+        &verified_rows(db, connection_id),
+        connection_id,
+        model_id,
+        &overrides,
+    )
 }
 
 /// List effective capabilities across all supported connections & known/discovered models.
@@ -1221,8 +1234,9 @@ pub(crate) fn list_all_model_capabilities(db: &Database) -> Vec<ConnectionModelC
             seen.insert(("openai_compat".to_string(), compat.model));
         }
     }
-    for (conn, model) in list_valid_cached_model_keys(Some(db)) {
-        seen.insert((conn, model));
+    let cached = all_verified_rows(db);
+    for (conn, rows) in &cached {
+        seen.extend(rows.ids().map(|model| (conn.clone(), model)));
     }
     for key in overrides.keys() {
         if let Some((conn, model)) = key.split_once("::") {
@@ -1232,9 +1246,15 @@ pub(crate) fn list_all_model_capabilities(db: &Database) -> Vec<ConnectionModelC
         }
     }
 
+    let empty = MetadataRows::default();
     seen.into_iter()
         .map(|(conn, model)| {
-            resolve_model_capabilities_with_overrides(Some(db), &conn, &model, &overrides)
+            resolve_model_capabilities_with_overrides(
+                cached.get(&conn).unwrap_or(&empty),
+                &conn,
+                &model,
+                &overrides,
+            )
         })
         .collect()
 }
@@ -1263,6 +1283,10 @@ pub(crate) fn classify_probe_error(
     err: MetadataProbeError,
 ) -> (ConnectionTestCategory, &'static str) {
     match err {
+        MetadataProbeError::CredentialUnavailable => (
+            ConnectionTestCategory::HttpError,
+            "Credential storage is unavailable. Retry when the keyring is accessible.",
+        ),
         MetadataProbeError::AuthFailed => (
             ConnectionTestCategory::AuthFailed,
             "Authentication failed (HTTP 401 or missing API key). Verify your credential in Settings.",
@@ -1281,7 +1305,7 @@ pub(crate) fn classify_probe_error(
         ),
         MetadataProbeError::Timeout => (
             ConnectionTestCategory::Timeout,
-            "Connection timed out after 10 seconds. Check network connectivity, proxy settings, or endpoint availability.",
+            "Connection timed out. Check network connectivity, proxy settings, or endpoint availability.",
         ),
         MetadataProbeError::DnsOrProxy => (
             ConnectionTestCategory::DnsOrProxy,

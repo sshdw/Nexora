@@ -14,8 +14,7 @@ use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOu
 
 use super::{
     is_valid_local_model_id, root_base_url, DiscoveredLocalModel, LocalDiscoveryError,
-    ValidatedLocalEndpoint, LOCAL_DISCOVERY_CONNECT_TIMEOUT, LOCAL_DISCOVERY_TIMEOUT,
-    LOCAL_SHOW_TIMEOUT,
+    ValidatedLocalEndpoint, LOCAL_DISCOVERY_CONNECT_TIMEOUT, LOCAL_SHOW_TIMEOUT,
 };
 
 #[derive(Debug, Deserialize)]
@@ -176,9 +175,9 @@ pub(crate) fn discover_ollama_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
     token: &CancellationToken,
+    deadline: std::time::Instant,
     show_cache: &mut HashMap<String, ApiModelMetadata>,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
-    let started = std::time::Instant::now();
     let root = root_base_url(&endpoint.base_url);
     let tags_url = format!("{root}/api/tags");
     let show_url = format!("{root}/api/show");
@@ -197,7 +196,7 @@ pub(crate) fn discover_ollama_models(
             &[],
             &[],
             LOCAL_DISCOVERY_CONNECT_TIMEOUT,
-            LOCAL_DISCOVERY_TIMEOUT,
+            super::remaining(deadline)?,
         )
         .map_err(LocalDiscoveryError::Transport)?;
 
@@ -220,20 +219,31 @@ pub(crate) fn discover_ollama_models(
                 super::super::transport::TransportProbeError::Cancelled,
             ));
         }
-        if started.elapsed() >= LOCAL_DISCOVERY_TIMEOUT {
-            return Err(LocalDiscoveryError::Transport(
-                super::super::transport::TransportProbeError::Timeout,
-            ));
-        }
+        super::remaining(deadline)?;
         let model_id = if entry.name.trim().is_empty() {
             entry.model.trim().to_string()
         } else {
             entry.name.trim().to_string()
         };
         if !is_valid_local_model_id(&model_id) {
-            continue;
+            return Err(LocalDiscoveryError::UnexpectedResponse);
         }
         let digest = entry.digest.trim().to_string();
+        if crate::infrastructure::providers::metadata::reflects_sensitive_value(
+            &ApiModelMetadata {
+                model_id: model_id.clone(),
+                ..ApiModelMetadata::default()
+            },
+            credential,
+            &[],
+        ) || credential.is_some_and(|key| {
+            !key.is_empty()
+                && digest
+                    .to_ascii_lowercase()
+                    .contains(&key.to_ascii_lowercase())
+        }) {
+            return Err(LocalDiscoveryError::UnexpectedResponse);
+        }
         let digest_opt = (!digest.is_empty()).then_some(digest.clone());
 
         let metadata = if let Some(cached) = digest_opt
@@ -257,8 +267,7 @@ pub(crate) fn discover_ollama_models(
                     &[],
                     &body,
                     LOCAL_DISCOVERY_CONNECT_TIMEOUT,
-                    LOCAL_SHOW_TIMEOUT
-                        .min(LOCAL_DISCOVERY_TIMEOUT.saturating_sub(started.elapsed())),
+                    LOCAL_SHOW_TIMEOUT.min(super::remaining(deadline)?),
                 )
                 .ok()
                 .and_then(|res| match res {

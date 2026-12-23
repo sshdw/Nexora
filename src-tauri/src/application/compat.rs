@@ -125,7 +125,14 @@ impl<'a> CompatEndpointService<'a> {
             .map_err(|err| CompatError::InvalidStoredData {
                 reason: err.to_string(),
             })?;
-        super::discovery::on_endpoint_changed(self.db, COMPAT_NAME);
+        let same_identity = self.read_config().is_ok_and(|old| {
+            old.normalized_endpoint() == config.normalized_endpoint()
+                && old.organization == config.organization
+                && old.headers == config.headers
+        });
+        if !same_identity {
+            super::discovery::on_endpoint_changed(self.db, COMPAT_NAME);
+        }
         self.settings.write(KEY_BASE_URL, Some(&config.base_url))?;
         self.settings.write(KEY_MODEL, Some(&config.model))?;
         self.settings
@@ -163,7 +170,9 @@ impl<'a> CompatEndpointService<'a> {
             has_organization: fields.has_organization,
             header_count: fields.header_count,
             has_credential,
-            ready: config.validate().is_ok() && has_credential,
+            ready: config.validate().is_ok()
+                && has_credential
+                && !super::discovery::authorization_denied(self.db, COMPAT_NAME),
         })
     }
 }

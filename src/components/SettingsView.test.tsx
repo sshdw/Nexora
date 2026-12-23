@@ -1670,6 +1670,23 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
     expect(screen.getByText("Credential saved")).toBeInTheDocument();
   });
 
+  it("disconnects only the retained local key and then saves the edited destination", async () => {
+    state.supported.push({ name: "ollama", display_name: "Ollama", models: [] });
+    state.credentialed.add("ollama");
+    renderSettings();
+    await waitFor(() => expect(railButton("Provider & model")).toBeInTheDocument());
+    fireEvent.click(railButton("Provider & model"));
+    const input = await screen.findByLabelText("Ollama endpoint URL");
+    const url = "http://127.0.0.1:11435";
+    fireEvent.change(input, { target: { value: url } });
+    fireEvent.click(await screen.findByRole("button", { name: /Key saved.*Disconnect/ }));
+    await waitFor(() => expect(state.credentialed.has("ollama")).toBe(false));
+    expect(input).toHaveValue(url);
+    fireEvent.click(screen.getByRole("button", { name: "Save URL" }));
+    await waitFor(() => expect(state.settings.get("local.ollama.base_url")).toBe(url));
+    expect(mockInvoke).not.toHaveBeenCalledWith("remove_provider", expect.anything());
+  });
+
   it("renders Local runtimes card for the 4 local identities with Test connection & Refresh models and no API-key input", async () => {
     state.supported.push(
       { name: "ollama", display_name: "Ollama", models: [] },

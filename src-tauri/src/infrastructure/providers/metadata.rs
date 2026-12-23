@@ -104,6 +104,32 @@ impl ApiModelMetadata {
     }
 }
 
+/// Check all free-form values before publication. Effort evidence is already
+/// ASCII-normalized, so compare normalized values for both IDs and evidence.
+pub(crate) fn reflects_sensitive_value(
+    row: &ApiModelMetadata,
+    credential: Option<&str>,
+    headers: &[(String, String)],
+) -> bool {
+    credential
+        .into_iter()
+        .chain(headers.iter().map(|(_, value)| value.as_str()))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .any(|value| {
+            let normalized = value.to_ascii_lowercase();
+            std::iter::once(&row.model_id)
+                .chain(row.supported_efforts.iter().flatten())
+                .chain(row.reported_effort_evidence.iter().flatten())
+                .any(|field| field.to_ascii_lowercase().contains(&normalized))
+        })
+}
+
+#[must_use]
+pub(crate) fn is_public_listing(id: &str, url: &str) -> bool {
+    is_public_discovery_endpoint(id) || is_public_discovery_url(url)
+}
+
 /// Secret-free outcome error for connection diagnostic probes and discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MetadataProbeError {
@@ -124,6 +150,7 @@ pub(crate) enum MetadataProbeError {
     HttpStatus(u16),
     UnexpectedResponse,
     InvalidConfig,
+    CredentialUnavailable,
     Cancelled,
 }
 
@@ -445,8 +472,7 @@ pub(crate) fn discover_connection_metadata_cancellable(
         return Err(MetadataProbeError::InvalidConfig);
     }
 
-    let is_public_catalog =
-        is_public_discovery_endpoint(connection_id) || is_public_discovery_url(&base_endpoint);
+    let is_public_catalog = is_public_listing(connection_id, &base_endpoint);
 
     // Public listings require no bearer token. An arbitrary compatible server
     // may ignore the Authorization header, so its list alone cannot verify a key.
@@ -503,7 +529,7 @@ pub(crate) fn discover_connection_metadata_cancellable(
         for item in page.items {
             if !nexora_core::config::is_valid_custom_model_id(&item.model_id)
                 || item.model_id == "__custom__"
-                || credential.is_some_and(|key| !key.is_empty() && item.model_id.contains(key))
+                || reflects_sensitive_value(&item, credential, compat_headers)
                 || seen_ids.len() >= 4096
             {
                 return Ok(DiscoveryFetchOutcome {

@@ -81,6 +81,7 @@ import {
   type ConnectionModelCapabilities,
 } from "./lib/tauri";
 import {
+  connectionBlocked,
   formatLocalGroupName,
   isLocalProvider,
   mergeConnectionModels,
@@ -100,6 +101,7 @@ export function buildConnectionGroups(
 ): ModelConnectionGroup[] {
   return providers
     .filter((entry) => {
+      if (connectionBlocked(entry.discovery)) return false;
       if (entry.available || entry.supported.name === selectedProvider) {
         return true;
       }
@@ -381,11 +383,16 @@ function AppShell() {
   // (#220). Both come out of the ONE provider store above — the
   // composer lists what it is given and dispatches a choice back,
   // so there is no second copy of the selection anywhere.
+  const selectedBlocked = connectionBlocked(providers.providers.find(
+    (entry) => entry.supported.name === providers.selectedProvider
+  )?.discovery);
+  // Keep the persisted selection for recovery, but withhold it from run/send actions.
+  const usableProvider = selectedBlocked ? null : providers.selectedProvider;
   const providerModels = useMemo<string[]>(() => {
     const match = providers.providers.find(
       (entry) => entry.supported.name === providers.selectedProvider
     );
-    return match
+    return match && !connectionBlocked(match.discovery)
       ? mergeConnectionModels(
           match.supported.models,
           match.supported.name,
@@ -723,7 +730,7 @@ function AppShell() {
     const content = draftThreadText.trim();
     if (
       !content ||
-      !providers.selectedProvider ||
+      !usableProvider ||
       !providers.selectedModel ||
       draftThreadCreating ||
       draftAttachments.busy
@@ -1269,7 +1276,7 @@ function AppShell() {
   // sites below — a pane contributes only its conversation, draft pair, and
   // placement flags.
   const paneSlot: PaneSlot = {
-    selectedProvider: providers.selectedProvider,
+    selectedProvider: usableProvider,
     selectedModel: providers.selectedModel,
     models: providerModels,
     onSelectModel: selectModel,
@@ -1391,7 +1398,7 @@ function AppShell() {
                 attachmentsBusy={draftAttachments.busy}
                 canSend={Boolean(
                   draftThreadText.trim() &&
-                    providers.selectedProvider &&
+                    usableProvider &&
                     providers.selectedModel &&
                     !draftThreadCreating &&
                     !draftAttachments.busy
@@ -1418,7 +1425,7 @@ function AppShell() {
                 onSelectEffort={selectEffort}
                 modelError={modelError}
                 ready={Boolean(
-                  providers.selectedProvider && providers.selectedModel
+                  usableProvider && providers.selectedModel
                 )}
                 onOpenSettings={openDefaultSettings}
                 conversationId={null}
@@ -1652,7 +1659,7 @@ function AppShell() {
                   ) : router.tasksOpen ? (
                     <TaskPanel
                       onClose={router.closeTasks}
-                      defaultProvider={providers.selectedProvider}
+                      defaultProvider={usableProvider}
                       defaultModel={providers.selectedModel}
                     />
                   ) : router.auditOpen ? (
@@ -1690,7 +1697,7 @@ function AppShell() {
                 workspaceRoot={workspace.root}
                 targetFile={inspectorTargetFile}
                 onOpenFile={handleOpenFile}
-                selectedProvider={providers.selectedProvider}
+                selectedProvider={usableProvider}
                 selectedModel={providers.selectedModel}
                 contextRevision={activeContextRevision}
                 onContextCompacted={() => setContextRefreshTick((v) => v + 1)}

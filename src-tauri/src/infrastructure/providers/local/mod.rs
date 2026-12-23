@@ -49,6 +49,13 @@ pub(crate) const LOCAL_DISCOVERY_CONNECT_TIMEOUT: Duration = Duration::from_secs
 /// Request timeout for local model discovery endpoints (15s).
 pub(crate) const LOCAL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 
+pub(crate) fn remaining(deadline: std::time::Instant) -> Result<Duration, LocalDiscoveryError> {
+    deadline
+        .checked_duration_since(std::time::Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or(LocalDiscoveryError::Transport(TransportProbeError::Timeout))
+}
+
 /// Request timeout for Ollama `/api/show` enrichment (10s).
 pub(crate) const LOCAL_SHOW_TIMEOUT: Duration = Duration::from_secs(10);
 
