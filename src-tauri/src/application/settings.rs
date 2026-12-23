@@ -100,11 +100,20 @@ impl<'a> SettingsService<'a> {
         let _setup_mutation =
             crate::infrastructure::providers::local::setup_evidence::begin_endpoint_setting_mutation(key);
         bump_policy_clock(self.db);
-        if self.repo.exists(key)? {
+        let outcome = if self.repo.exists(key)? {
             self.repo.update(key, value)
         } else {
             self.repo.create(key, value)
+        };
+        if outcome.is_ok() {
+            if let Some(local_id) = key
+                .strip_prefix("local.")
+                .and_then(|s| s.strip_suffix(".base_url"))
+            {
+                super::discovery::on_endpoint_changed(self.db, local_id);
+            }
         }
+        outcome
     }
 
     /// Delete a setting by `key`.
@@ -118,7 +127,16 @@ impl<'a> SettingsService<'a> {
         let _setup_mutation =
             crate::infrastructure::providers::local::setup_evidence::begin_endpoint_setting_mutation(key);
         bump_policy_clock(self.db);
-        self.repo.delete(key)
+        let outcome = self.repo.delete(key);
+        if outcome.is_ok() {
+            if let Some(local_id) = key
+                .strip_prefix("local.")
+                .and_then(|s| s.strip_suffix(".base_url"))
+            {
+                super::discovery::on_endpoint_changed(self.db, local_id);
+            }
+        }
+        outcome
     }
 
     /// Read every setting as `(key, value)` pairs.

@@ -15,6 +15,7 @@ import {
   type CommandError,
   type CompatConfig,
   type CompatStatus,
+  type ConnectionDiscoverySnapshot,
   type ConnectionModelCapabilities,
   type ConnectionTestResult,
   type ModelCapabilityOverride,
@@ -36,7 +37,8 @@ import {
   listModelCapabilities,
   listProviders,
   listReadyLocalProviders,
-  refreshProviderModelMetadata,
+  discoverProviderModels,
+  listConnectionDiscoveryStates,
   removeProvider,
   removeProviderCredential,
   setCompatConfig as persistCompatConfig,
@@ -176,7 +178,8 @@ export function mergeConnectionModels(
   staticModels: readonly string[],
   connectionId: string,
   capabilities: readonly ConnectionModelCapabilities[],
-  extraModel?: string | null
+  extraModel?: string | null,
+  discovery?: ConnectionDiscoverySnapshot
 ): string[] {
   const merged: string[] = [];
   const seen = new Set<string>();
@@ -188,13 +191,17 @@ export function mergeConnectionModels(
       merged.push(trimmed);
     }
   };
-  for (const model of staticModels) pushUnique(model);
+  // A previous complete list remains the baseline after interrupted pagination.
+  // An explicit [] is meaningful and must never fall back to the shipped list.
+  const listed = connectionId === CHATGPT_PLAN_PROVIDER ? null : discovery?.authoritative_models;
+  for (const model of listed ?? staticModels) pushUnique(model);
   if (connectionId === CHATGPT_PLAN_PROVIDER) {
     return merged;
   }
   pushUnique(extraModel);
   for (const cap of capabilities) {
-    if (cap.connection_id === connectionId) pushUnique(cap.model_id);
+    if (cap.connection_id !== connectionId) continue;
+    if (listed == null || cap.has_manual_override) pushUnique(cap.model_id);
   }
   return merged;
 }
@@ -223,6 +230,32 @@ export interface ProviderStatus {
   credentialed: boolean;
   /** Provider-store availability, including keyless and OAuth runtimes. */
   available: boolean;
+  discovery?: ConnectionDiscoverySnapshot;
+  checking?: boolean;
+}
+
+export function providerStatusLabel(entry: ProviderStatus, t: import("./useLocale").Strings["t"]): string {
+  const snapshot = entry.discovery;
+  if (entry.checking) return t("settings.statusChecking");
+  if (entry.supported.name === CHATGPT_PLAN_PROVIDER) {
+    return t(entry.credentialed ? "settings.chatgptOAuthConnected" : "settings.chatgptOAuthNotConnected");
+  }
+  if (snapshot?.origin_requires_reconnect && entry.credentialed) return t("settings.statusReconnectRequired");
+  const status = snapshot?.status ?? (entry.credentialed ? "saved" : "no_credentials");
+  const labels = {
+    no_credentials: "settings.statusNoCredentials",
+    saved: "settings.statusSaved",
+    checking: "settings.statusChecking",
+    catalog_reachable: "settings.statusCatalogReachable",
+    verified: "settings.statusVerified",
+    rejected_credentials: "settings.statusRejected",
+    forbidden_scope: "settings.statusForbidden",
+    rate_limited: "settings.statusRateLimited",
+    offline: "settings.statusOffline",
+    unsupported_discovery: "settings.statusUnsupportedDiscovery",
+  } as const;
+  if (isLocalProvider(entry.supported.name) && status === "no_credentials") return t("settings.notConnected");
+  return t(labels[status]) + (snapshot?.is_stale ? t("settings.statusStaleSuffix") : "");
 }
 
 /** Identity of one open Compat editor. Object identity separates incarnations. */
@@ -396,6 +429,45 @@ export function useProviders(): ProvidersStore {
   const [capabilities, setCapabilities] = useState<
     ConnectionModelCapabilities[]
   >([]);
+  const [discovery, setDiscovery] = useState<Record<string, ConnectionDiscoverySnapshot>>({});
+  const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
+  // Each connection owns its requests. A later key write, logout, or metadata
+  // publication supersedes reads already in progress for that connection only.
+  const revisions = useRef(new Map<string, number>());
+  const pendingDiscovery = useRef(new Set<string>());
+  const advance = useCallback((id: string) => {
+    const revision = (revisions.current.get(id) ?? 0) + 1;
+    revisions.current.set(id, revision);
+    return revision;
+  }, []);
+  const invalidateDiscovery = useCallback((id: string) => {
+    advance(id);
+    pendingDiscovery.current.delete(id);
+    setChecking(new Set(pendingDiscovery.current));
+    setDiscovery((old) => {
+      const next = { ...old };
+      delete next[id];
+      return next;
+    });
+    setCapabilities((old) => old.filter((cap) => cap.connection_id !== id ||
+      (cap.fetched_at == null && cap.provenance !== "api_metadata")));
+  }, [advance]);
+
+  // Expire even when the user keeps Settings open across the backend's 1h TTL.
+  useEffect(() => {
+    const fresh = Object.values(discovery).filter((s) => s.fetched_at != null && !s.is_stale);
+    if (!fresh.length) return;
+    const expires = Math.min(...fresh.map((s) => (s.fetched_at! + 3600) * 1000));
+    const timer = window.setTimeout(() => {
+      const expired = (s: { fetched_at?: number | null }) =>
+        s.fetched_at != null && (s.fetched_at + 3600) * 1000 <= Date.now();
+      setDiscovery((old) => Object.fromEntries(Object.entries(old).map(([id, s]) =>
+        [id, expired(s) ? { ...s, is_stale: true } : s])));
+      setCapabilities((old) => old.map((c) => expired(c) ? { ...c, is_stale: true } : c));
+    }, Math.max(0, expires - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [discovery]);
+
   const [compatConfig, setCompatConfig] = useState<CompatConfig | null>(null);
   const [compatConfigForm, setCompatConfigForm] = useState<CompatFormScope | null>(null);
   const [compatConfigLoadError, setCompatConfigLoadError] = useState<{
@@ -554,6 +626,7 @@ export function useProviders(): ProvidersStore {
 
   const reloadProviderState = useCallback(async (mode: "startup" | "manual" | "readiness"): Promise<void> => {
     if (setupWrites.current !== 0) return;
+    const initialRevisions = new Map(revisions.current);
     const readinessOnly = mode === "readiness";
     const startup = mode === "startup" || (mode === "manual" && startupHydrationPending.current);
     const request = ++reloadSequence.current;
@@ -586,6 +659,9 @@ export function useProviders(): ProvidersStore {
       // only untouched choices and does not need to wait for explicit picks.
       if (mode === "manual" && !startup) await selectedModelWrite.current;
       if (!isCurrent()) return;
+      // A keyring account change revokes its cache during status projection.
+      // Read capabilities only after that invalidation, still without network I/O.
+      const snapshotRead = listConnectionDiscoveryStates().catch(() => null);
       const [
         defs,
         configured,
@@ -593,6 +669,7 @@ export function useProviders(): ProvidersStore {
         modelSetting,
         effortSetting,
         capList,
+        snapshots,
         oauthRead,
       ] = await Promise.all([
         supportedProviders(),
@@ -600,9 +677,10 @@ export function useProviders(): ProvidersStore {
         readinessOnly ? null : getSetting(SELECTED_PROVIDER_KEY),
         readinessOnly ? null : getSetting(SELECTED_MODEL_KEY),
         readinessOnly ? null : getSetting(SELECTED_EFFORT_KEY).catch(() => null),
-        readinessOnly ? [] : listModelCapabilities().catch(
+        readinessOnly ? [] : snapshotRead.then(() => listModelCapabilities()).catch(
           () => [] as ConnectionModelCapabilities[]
         ),
+        snapshotRead,
         chatgptOAuthStatus().then(
           (status) => ({ status, failed: false }),
           () => ({ status: null, failed: true }),
@@ -733,6 +811,18 @@ export function useProviders(): ProvidersStore {
         setReadyLocalProviders(localReady ?? []);
       }
       setCredentialedNames(credentialed);
+      const changed = new Set([...revisions.current].filter(([id, value]) =>
+        initialRevisions.get(id) !== value || pendingDiscovery.current.has(id)).map(([id]) => id));
+      if (Array.isArray(snapshots)) {
+        setDiscovery((old) => {
+          const next = { ...old };
+          for (const snapshot of snapshots) {
+            const id = snapshot.connection_id;
+            if (!changed.has(id) && snapshot.identity.connection_id === id && id !== CHATGPT_PLAN_PROVIDER) next[id] = snapshot;
+          }
+          return next;
+        });
+      }
       if (!readinessOnly) {
         if (ownsSavedSelection) {
           // Startup may hide a saved choice while the catalog is unavailable;
@@ -761,12 +851,15 @@ export function useProviders(): ProvidersStore {
           setCapabilities((current) => {
             // An explicit pick or metadata action may already have populated
             // some entries while startup was pending. Keep those newer values.
-            const byKey = new Map(nextCaps.map((c) => [capabilityKey(c.connection_id, c.model_id), c]));
+            const byKey = new Map(nextCaps.filter((c) => !changed.has(c.connection_id)).map((c) => [capabilityKey(c.connection_id, c.model_id), c]));
             for (const c of current) byKey.set(capabilityKey(c.connection_id, c.model_id), c);
             return [...byKey.values()];
           });
         } else {
-          setCapabilities(nextCaps);
+          setCapabilities((current) => [
+            ...nextCaps.filter((c) => !changed.has(c.connection_id)),
+            ...current.filter((c) => changed.has(c.connection_id)),
+          ]);
         }
         // Only a coherent publication satisfies startup hydration. Retry
         // after a failed or superseded read without clearing an action error.
@@ -916,10 +1009,11 @@ export function useProviders(): ProvidersStore {
       ) {
         return;
       }
+      const revision = revisions.current.get(connectionId);
       const single = await getModelCapabilities(connectionId, model).catch(
         () => null
       );
-      if (single) {
+      if (single?.connection_id === connectionId && single.model_id === model && revision === revisions.current.get(connectionId)) {
         setCapabilities((prev) => {
           const filtered = prev.filter(
             (c) =>
@@ -1009,6 +1103,7 @@ export function useProviders(): ProvidersStore {
     ): Promise<ConnectionModelCapabilities | null> => {
       setError(null);
       try {
+        const revision = revisions.current.get(connectionId);
         const updated =
           overrideSpec === null
             ? await clearModelCapabilityOverride(connectionId, modelId, scope)
@@ -1018,6 +1113,7 @@ export function useProviders(): ProvidersStore {
                 overrideSpec,
                 scope
               );
+        if (revision !== revisions.current.get(connectionId) || updated.connection_id !== connectionId || updated.model_id !== modelId) return null;
         setCapabilities((prev) => {
           const key = capabilityKey(updated.connection_id, updated.model_id);
           const filtered = prev.filter(
@@ -1045,29 +1141,39 @@ export function useProviders(): ProvidersStore {
   );
 
   const refreshModelMetadata = useCallback(
-    async (connectionId: string): Promise<void> => {
+    async (id: string): Promise<void> => {
+      if (pendingDiscovery.current.has(id) || id === CHATGPT_PLAN_PROVIDER) return;
+      const revision = advance(id);
+      pendingDiscovery.current.add(id);
+      setChecking(new Set(pendingDiscovery.current));
       setError(null);
       try {
-        const updated = await refreshProviderModelMetadata(connectionId);
-        setCapabilities((prev) => {
-          const base = isLocalProvider(connectionId)
-            ? prev.filter((c) => c.connection_id !== connectionId)
-            : prev;
-          const byKey = new Map(
-            base.map((c) => [capabilityKey(c.connection_id, c.model_id), c])
-          );
-          for (const item of updated) {
-            byKey.set(capabilityKey(item.connection_id, item.model_id), item);
-          }
-          return Array.from(byKey.values());
-        });
-      } catch (e) {
-        setError(toCommandError(e));
+        const result = await discoverProviderModels(id);
+        if (revision !== revisions.current.get(id) || result.discarded_stale) return;
+        const { snapshot, capabilities: rows } = result;
+        if (snapshot.connection_id !== id || snapshot.identity.connection_id !== id ||
+          rows.some((row) => row.connection_id !== id)) return;
+        // The native outcome is the whole reconciled connection, including
+        // overrides and same-identity stale rows. Publish in one React batch.
+        setDiscovery((old) => ({ ...old, [id]: snapshot }));
+        setCapabilities((old) => [...old.filter((row) => row.connection_id !== id), ...rows]);
+      } catch {
+        if (revision !== revisions.current.get(id)) return;
+        setDiscovery((old) => old[id] ? {
+          ...old, [id]: { ...old[id], status: "offline", is_stale: old[id].fetched_at != null },
+        } : old);
+        setCapabilities((old) => old.map((row) => row.connection_id === id && row.fetched_at != null
+          ? { ...row, is_stale: true } : row));
+        setError({ kind: "unknown", message: tr(getLocale(), "common.backendUnreachable") });
       } finally {
-        if (isLocalProvider(connectionId)) await refreshLocalSetup();
+        if (revision === revisions.current.get(id)) {
+          advance(id);
+          pendingDiscovery.current.delete(id);
+          setChecking(new Set(pendingDiscovery.current));
+          if (isLocalProvider(id)) await refreshLocalSetup();
+        }
       }
-    },
-    [refreshLocalSetup]
+    }, [advance, refreshLocalSetup]
   );
 
   const saveLocalEndpoint = useCallback(
@@ -1080,6 +1186,7 @@ export function useProviders(): ProvidersStore {
           localBaseUrlSettingKey(provider),
           trimmed === "" ? null : trimmed
         );
+        invalidateDiscovery(provider);
         // Discard the old receipt immediately once the settings write succeeds.
         localSetupSequence.current += 1;
         setReadyLocalProviders((prev) => prev.filter((name) => name !== provider));
@@ -1100,7 +1207,7 @@ export function useProviders(): ProvidersStore {
         await finishSetupWrite();
       }
     },
-    [supported, configuredProviders, beginSetupWrite, finishSetupWrite]
+    [supported, configuredProviders, beginSetupWrite, finishSetupWrite, invalidateDiscovery]
   );
 
   const testLocalConnection = useCallback(
@@ -1112,7 +1219,9 @@ export function useProviders(): ProvidersStore {
       setError(null);
       const trimmedOverride = urlOverride?.trim() || null;
       try {
+        const revision = revisions.current.get(provider);
         const result = await testProviderConnection(provider, trimmedOverride);
+        if (revision !== revisions.current.get(provider)) return result;
         if (result.ok) {
           const def = supported.find((p) => p.name === provider);
           const isConfigured = configuredProviders.some(
@@ -1121,8 +1230,11 @@ export function useProviders(): ProvidersStore {
           if (def && !isConfigured) {
             await createProvider(def.name, def.display_name).catch(() => null);
           }
-          const refreshedCaps = await listModelCapabilities().catch(() => null);
-          if (refreshedCaps) setCapabilities(refreshedCaps);
+        }
+        const refreshedCaps = await listModelCapabilities().catch(() => null);
+        if (refreshedCaps && revision === revisions.current.get(provider)) {
+          setCapabilities((old) => [...old.filter((c) => c.connection_id !== provider),
+            ...refreshedCaps.filter((c) => c.connection_id === provider)]);
         }
         return result;
       } finally {
@@ -1149,6 +1261,8 @@ export function useProviders(): ProvidersStore {
       setError(null);
       try {
         await persistCompatConfig(config);
+        invalidateDiscovery(OPENAI_COMPAT_PROVIDER);
+        const revision = revisions.current.get(OPENAI_COMPAT_PROVIDER);
         const savedCfg = await getCompatConfig().catch(() => config);
         // A model pick does not replace the open Settings form. Publish
         // saved configuration to that same form, independent of Composer.
@@ -1172,7 +1286,7 @@ export function useProviders(): ProvidersStore {
             OPENAI_COMPAT_PROVIDER,
             nextModel
           ).catch(() => null);
-          if (single) {
+          if (single?.connection_id === OPENAI_COMPAT_PROVIDER && single.model_id === nextModel && revision === revisions.current.get(OPENAI_COMPAT_PROVIDER)) {
             setCapabilities((prev) => {
               const byKey = new Map(
                 prev.map((c) => [capabilityKey(c.connection_id, c.model_id), c])
@@ -1195,7 +1309,7 @@ export function useProviders(): ProvidersStore {
         setCompatSaving(false);
       }
     },
-    [selectedProvider, beginSetupWrite, finishSetupWrite, persistSelectedModel]
+    [selectedProvider, beginSetupWrite, finishSetupWrite, persistSelectedModel, invalidateDiscovery]
   );
   const connect = useCallback(
     async (
@@ -1218,6 +1332,8 @@ export function useProviders(): ProvidersStore {
         } else {
           await addProviderCredential(name, credential);
         }
+        invalidateDiscovery(name);
+        void refreshModelMetadata(name);
         return true;
       } catch (e) {
         setError(toCommandError(e));
@@ -1227,7 +1343,7 @@ export function useProviders(): ProvidersStore {
         setWorking(false);
       }
     },
-    [configuredProviders, credentialedNames, beginSetupWrite, finishSetupWrite]
+    [configuredProviders, credentialedNames, beginSetupWrite, finishSetupWrite, invalidateDiscovery, refreshModelMetadata]
   );
 
   const clearDisconnectedSelection = useCallback(async (name: string, request: number) => {
@@ -1250,6 +1366,7 @@ export function useProviders(): ProvidersStore {
         // provider (a selection is only valid while the provider is usable).
         await clearDisconnectedSelection(name, providerSelectionSequence.current);
         await removeProviderCredential(name);
+        invalidateDiscovery(name);
         const def = configuredProviders.find(
           (provider) => provider.name === name
         );
@@ -1263,7 +1380,7 @@ export function useProviders(): ProvidersStore {
         setWorking(false);
       }
     },
-    [configuredProviders, beginSetupWrite, finishSetupWrite, clearDisconnectedSelection]
+    [configuredProviders, beginSetupWrite, finishSetupWrite, clearDisconnectedSelection, invalidateDiscovery]
   );
 
   const beginOAuthAction = useCallback((kind: OAuthReconciliation["kind"]): OAuthModelCheck => {
@@ -1363,6 +1480,7 @@ export function useProviders(): ProvidersStore {
               )
             : undefined;
         const local = isLocalProvider(definition.name);
+        const listed = discovery[definition.name]?.authoritative_models;
         const hasLocalModels =
           local &&
           capabilities.some((c) => c.connection_id === definition.name);
@@ -1373,11 +1491,17 @@ export function useProviders(): ProvidersStore {
           supported:
             definition.name === CHATGPT_PLAN_PROVIDER
               ? { ...definition, models }
-              : definition,
+              : listed != null
+                ? { ...definition, models: listed }
+                : definition,
           modelLabels,
+          discovery: discovery[definition.name],
+          checking: checking.has(definition.name),
           configured: isConfigured,
           credentialed,
-          available: local
+          available: discovery[definition.name]?.origin_requires_reconnect ||
+            ["rejected_credentials", "forbidden_scope"].includes(discovery[definition.name]?.status ?? "")
+            ? false : local
             ? hasLocalModels || (isConfigured && hasLocalEndpoint)
             : isConfigured &&
               credentialed &&
@@ -1386,6 +1510,8 @@ export function useProviders(): ProvidersStore {
       }),
     [
       supported,
+      discovery,
+      checking,
       configuredProviders,
       credentialedNames,
       chatgptOAuth,

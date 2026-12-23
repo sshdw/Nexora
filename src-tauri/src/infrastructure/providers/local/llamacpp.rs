@@ -41,6 +41,7 @@ pub(crate) fn parse_llamacpp_props(bytes: &[u8]) -> Option<u32> {
 pub(crate) fn discover_llamacpp_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
+    token: &CancellationToken,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let root = root_base_url(&endpoint.base_url);
     let models_url = format!("{root}/v1/models");
@@ -49,12 +50,12 @@ pub(crate) fn discover_llamacpp_models(
         LOCAL_DISCOVERY_CONNECT_TIMEOUT,
         endpoint.pinned_host.clone(),
     );
-    let token = CancellationToken::new();
+
     let cred = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);
 
     let outcome = client
         .get_json_probe_with_timeouts(
-            &token,
+            token,
             &models_url,
             cred,
             &[],
@@ -68,7 +69,7 @@ pub(crate) fn discover_llamacpp_models(
         PostOutcome::Success(bytes) => bytes,
         PostOutcome::Failure(snapshot) => {
             return Err(match snapshot.status {
-                401 | 403 => LocalDiscoveryError::AuthFailed,
+                401 => LocalDiscoveryError::AuthFailed,
                 status => LocalDiscoveryError::HttpStatus(status),
             });
         }
@@ -79,7 +80,7 @@ pub(crate) fn discover_llamacpp_models(
 
     let props_n_ctx = client
         .get_json_probe_with_timeouts(
-            &token,
+            token,
             &props_url,
             cred,
             &[],

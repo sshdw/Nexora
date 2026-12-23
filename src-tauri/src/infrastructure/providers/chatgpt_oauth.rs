@@ -576,6 +576,13 @@ pub(crate) struct PlanModel {
     display_name: String,
 }
 
+impl PlanModel {
+    #[must_use]
+    pub(crate) fn slug(&self) -> &str {
+        &self.slug
+    }
+}
+
 fn has_plan_scope(scope: Option<&str>) -> bool {
     scope.is_none_or(|scope| scope.split_ascii_whitespace().any(|s| s == PLAN_SCOPE))
 }

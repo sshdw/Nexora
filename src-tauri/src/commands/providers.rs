@@ -19,6 +19,10 @@ use crate::application::capabilities::{
     set_manual_override, set_scoped_manual_override, test_connection, ConnectionModelCapabilities,
     ConnectionTestResult, ModelCapabilityOverride,
 };
+use crate::application::discovery::{
+    discover_connection, list_discovery_snapshots, on_connection_invalidated,
+    ConnectionDiscoveryOutcome, ConnectionDiscoverySnapshot,
+};
 use crate::application::providers::ProviderHealth;
 use crate::application::providers::ProviderService;
 use crate::application::settings::SettingScope;
@@ -116,9 +120,13 @@ pub(crate) fn create_provider(
 /// Remove a provider definition.
 #[tauri::command]
 pub(crate) fn remove_provider(id: i64, db: State<'_, Database>) -> Result<(), CommandError> {
-    ProviderService::new(db.inner())
-        .remove(id)
-        .map_err(Into::into)
+    let service = ProviderService::new(db.inner());
+    let existing = service.read_by_id(id)?;
+    service.remove(id)?;
+    if let Some(provider) = existing {
+        on_connection_invalidated(&provider.name);
+    }
+    Ok(())
 }
 
 /// Resolve capabilities for `(connection_id, model_id)` using strict precedence:
@@ -224,6 +232,54 @@ pub(crate) async fn refresh_provider_model_metadata(
         Err(_) => Err(CommandError::new(
             ErrorKind::Request,
             "provider metadata refresh failed",
+        )),
+    }
+}
+
+/// Return local-only (zero HTTP) connection discovery, freshness, and
+/// credential status snapshots for all build-supported connections.
+#[tauri::command]
+pub(crate) async fn list_connection_discovery_states(
+    app: AppHandle,
+) -> Result<Vec<ConnectionDiscoverySnapshot>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = app.state::<Database>();
+        list_discovery_snapshots(db.inner())
+    })
+    .await
+    .map_err(|_| {
+        CommandError::new(
+            ErrorKind::Request,
+            "connection discovery status is unavailable",
+        )
+    })
+}
+
+/// Run one bounded, cancellable, coalesced zero-token discovery for
+/// `connection_id`, binding cached metadata strictly to the active connection
+/// identity and returning a secret-free [`ConnectionDiscoveryOutcome`].
+#[tauri::command]
+pub(crate) async fn discover_provider_models(
+    app: AppHandle,
+    connection_id: String,
+) -> Result<ConnectionDiscoveryOutcome, CommandError> {
+    if connection_id.trim().is_empty() {
+        return Err(CommandError::new(
+            ErrorKind::InvalidInput,
+            "connection_id is required",
+        ));
+    }
+    let handle = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let db = handle.state::<Database>();
+        discover_connection(db.inner(), connection_id.trim())
+    })
+    .await;
+    match outcome {
+        Ok(res) => Ok(res),
+        Err(_) => Err(CommandError::new(
+            ErrorKind::Request,
+            "provider model discovery failed",
         )),
     }
 }

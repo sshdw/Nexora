@@ -127,6 +127,7 @@ pub(crate) fn parse_lmstudio_v1_models(
 pub(crate) fn discover_lmstudio_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
+    token: &CancellationToken,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let root = root_base_url(&endpoint.base_url);
     let native_url = format!("{root}/api/v1/models");
@@ -135,12 +136,12 @@ pub(crate) fn discover_lmstudio_models(
         LOCAL_DISCOVERY_CONNECT_TIMEOUT,
         endpoint.pinned_host.clone(),
     );
-    let token = CancellationToken::new();
+
     let cred = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);
 
     let outcome = client
         .get_json_probe_with_timeouts(
-            &token,
+            token,
             &native_url,
             cred,
             &[],
@@ -157,7 +158,7 @@ pub(crate) fn discover_lmstudio_models(
             }
         }
         PostOutcome::Failure(snapshot) if matches!(snapshot.status, 401 | 403) => {
-            return Err(LocalDiscoveryError::AuthFailed);
+            return Err(LocalDiscoveryError::HttpStatus(snapshot.status));
         }
         PostOutcome::Failure(snapshot) if matches!(snapshot.status, 404 | 405) => {
             // Fall through to OpenAI-compatible /v1/models.
@@ -169,7 +170,7 @@ pub(crate) fn discover_lmstudio_models(
 
     let fallback_outcome = client
         .get_json_probe_with_timeouts(
-            &token,
+            token,
             &fallback_url,
             cred,
             &[],
@@ -195,7 +196,7 @@ pub(crate) fn discover_lmstudio_models(
                 .collect())
         }
         PostOutcome::Failure(snapshot) => Err(match snapshot.status {
-            401 | 403 => LocalDiscoveryError::AuthFailed,
+            401 => LocalDiscoveryError::AuthFailed,
             status => LocalDiscoveryError::HttpStatus(status),
         }),
     }

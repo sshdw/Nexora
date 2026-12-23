@@ -118,7 +118,9 @@ export function buildConnectionGroups(
       models: mergeConnectionModels(
         entry.supported.models,
         entry.supported.name,
-        capabilities
+        capabilities,
+        undefined,
+        entry.discovery
       ),
       ...(entry.modelLabels ? { modelLabels: entry.modelLabels } : {}),
     }))
@@ -387,7 +389,9 @@ function AppShell() {
       ? mergeConnectionModels(
           match.supported.models,
           match.supported.name,
-          providers.capabilities
+          providers.capabilities,
+          undefined,
+          match.discovery
         )
       : [];
   }, [providers.providers, providers.capabilities, providers.selectedProvider]);

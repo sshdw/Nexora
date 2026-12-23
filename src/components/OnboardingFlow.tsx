@@ -22,7 +22,7 @@
 
 import { useEffect, useState } from "react";
 
-import { isCustomModelId, type ProvidersStore } from "../lib/useProviders";
+import { isCustomModelId, providerStatusLabel, type ProvidersStore } from "../lib/useProviders";
 import type { WorkspaceStore } from "../lib/useWorkspace";
 import { useStrings } from "../lib/useLocale";
 import Button from "./Button";
@@ -203,9 +203,9 @@ export default function OnboardingFlow({
                     value={providerName}
                     disabled={connecting}
                     options={providers.providers.map(
-                      ({ supported, available }) => ({
-                        value: supported.name,
-                        label: `${supported.display_name}${available ? t("onboarding.connectedSuffix") : ""}`,
+                      (entry) => ({
+                        value: entry.supported.name,
+                        label: entry.supported.display_name + (entry.credentialed ? " · " + providerStatusLabel(entry, t) : ""),
                       })
                     )}
                     onChange={(nextValue) => {
@@ -249,13 +249,7 @@ export default function OnboardingFlow({
                     </Button>
                     {(connectDone || activeProvider?.available) && (
                       <span className="nex-onboarding-status" role="status">
-                        {t("onboarding.connectedStatus", {
-                          rest: connectedName
-                            ? t("onboarding.connectedRest", {
-                                name: connectedName,
-                              })
-                            : "",
-                        })}
+                        {activeProvider ? providerStatusLabel(activeProvider, t) : t("settings.statusSaved")}
                       </span>
                     )}
                   </div>

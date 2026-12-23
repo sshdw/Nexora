@@ -61,6 +61,7 @@ const SNAPSHOT: readonly string[] = [
   "depInventory",
   "diagnosticsBundle",
   "discoverProjectInstructions",
+  "discoverProviderModels",
   "docsManifest",
   "enqueueWorkItem",
   "exportConversationViaDialog",
@@ -120,6 +121,7 @@ const SNAPSHOT: readonly string[] = [
   "listAgentRuns",
   "listAgentSteps",
   "listAttachments",
+  "listConnectionDiscoveryStates",
   "listConversations",
   "listPromptSkills",
   "previewPromptContext",
@@ -389,6 +391,16 @@ it("routes testProviderConnection with camelCase connectionId and compatUrl", as
   expect(invoke).toHaveBeenLastCalledWith("test_provider_connection", {
     connectionId: "openai_compat",
     compatUrl: "https://proxy.example.com/v1",
+  });
+});
+
+it("routes connection discovery IPC wrappers with camelCase arguments", async () => {
+  await barrel.listConnectionDiscoveryStates();
+  expect(invoke).toHaveBeenLastCalledWith("list_connection_discovery_states");
+
+  await barrel.discoverProviderModels("nvidia");
+  expect(invoke).toHaveBeenLastCalledWith("discover_provider_models", {
+    connectionId: "nvidia",
   });
 });
 

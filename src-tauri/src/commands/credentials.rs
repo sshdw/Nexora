@@ -19,9 +19,10 @@
 // value here is a framework requirement, not a review defect.
 #![allow(clippy::needless_pass_by_value)]
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::application::discovery;
 use crate::application::providers::{ProviderError, ProviderService};
 use crate::infrastructure::database::{Database, DatabaseError};
 use crate::infrastructure::providers::chatgpt_oauth::{
@@ -61,8 +62,13 @@ fn ensure_chatgpt_plan_provider(service: &ProviderService<'_>) -> Result<(), Com
 pub(crate) fn add_provider_credential(
     provider: String,
     credential: String,
+    db: State<'_, Database>,
 ) -> Result<(), CommandError> {
-    CredentialStore::add(&provider, &credential).map_err(Into::into)
+    let _mutation = discovery::guard_credential_save(db.inner(), &provider)
+        .map_err(|message| CommandError::new(ErrorKind::InvalidInput, message))?;
+    CredentialStore::add(&provider, &credential)?;
+    discovery::on_connection_invalidated(&provider);
+    Ok(())
 }
 
 /// Update the stored credential for `provider` in the OS secure keyring
@@ -71,14 +77,22 @@ pub(crate) fn add_provider_credential(
 pub(crate) fn update_provider_credential(
     provider: String,
     credential: String,
+    db: State<'_, Database>,
 ) -> Result<(), CommandError> {
-    CredentialStore::update(&provider, &credential).map_err(Into::into)
+    let _mutation = discovery::guard_credential_save(db.inner(), &provider)
+        .map_err(|message| CommandError::new(ErrorKind::InvalidInput, message))?;
+    CredentialStore::update(&provider, &credential)?;
+    discovery::on_connection_invalidated(&provider);
+    Ok(())
 }
 
 /// Remove the stored credential for `provider` (no-op when none exists).
 #[tauri::command]
 pub(crate) fn remove_provider_credential(provider: String) -> Result<(), CommandError> {
-    CredentialStore::remove(&provider).map_err(Into::into)
+    let _mutation = discovery::mutation_guard();
+    CredentialStore::remove(&provider)?;
+    discovery::on_connection_invalidated(&provider);
+    Ok(())
 }
 
 /// Report whether `provider` has a stored credential — presence only, never
@@ -131,7 +145,12 @@ pub(crate) async fn chatgpt_oauth_start(
     .await;
 
     match outcome {
-        Ok(result) => result,
+        Ok(result) => {
+            if result.is_ok() {
+                discovery::on_connection_invalidated(CHATGPT_PLAN_PROVIDER);
+            }
+            result
+        }
         Err(err) => {
             log::error!("chatgpt_oauth_start blocking task failed: {err}");
             Err(CommandError::new(
@@ -150,7 +169,12 @@ pub(crate) async fn chatgpt_oauth_refresh() -> Result<ChatGptOAuthStatus, Comman
             .await;
 
     match outcome {
-        Ok(result) => result,
+        Ok(result) => {
+            if result.is_ok() {
+                discovery::on_connection_invalidated(CHATGPT_PLAN_PROVIDER);
+            }
+            result
+        }
         Err(err) => {
             log::error!("chatgpt_oauth_refresh blocking task failed: {err}");
             Err(CommandError::new(
@@ -165,7 +189,13 @@ pub(crate) async fn chatgpt_oauth_refresh() -> Result<ChatGptOAuthStatus, Comman
 /// Leaves any separate `OpenAI` API key untouched.
 #[tauri::command]
 pub(crate) async fn chatgpt_oauth_disconnect() -> Result<(), CommandError> {
-    tauri::async_runtime::spawn_blocking(|| ChatGptOAuthStore::clear().map_err(CommandError::from))
-        .await
-        .map_err(|_| CommandError::new(ErrorKind::Request, "ChatGPT disconnect failed"))?
+    let res = tauri::async_runtime::spawn_blocking(|| {
+        ChatGptOAuthStore::clear().map_err(CommandError::from)
+    })
+    .await
+    .map_err(|_| CommandError::new(ErrorKind::Request, "ChatGPT disconnect failed"))?;
+    if res.is_ok() {
+        discovery::on_connection_invalidated(CHATGPT_PLAN_PROVIDER);
+    }
+    res
 }

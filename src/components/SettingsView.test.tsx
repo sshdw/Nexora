@@ -49,6 +49,7 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
     supported: [] as { name: string; display_name: string; models: string[] }[],
     configured: [] as { id: number; name: string; display_name: string }[],
     credentialed: new Set<string>(),
+    discovery: [] as object[],
     webCreds: new Set<string>(),
     settings: new Map<string, string | null>(),
     projectSettings: new Map<string, string | null>(),
@@ -378,10 +379,11 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
           else target.set(key, value);
           return buildResolved();
         }
-        case "refresh_provider_model_metadata": {
+        case "list_connection_discovery_states":
+          return state.discovery;
+        case "discover_provider_models": {
           const { connectionId } = args as { connectionId: string };
-          if (connectionId === "ollama") {
-            return [
+          const capabilities = connectionId === "ollama" ? [
               {
                 connection_id: "ollama",
                 model_id: "gemma4:latest",
@@ -394,9 +396,12 @@ const { mockInvoke, failNext, confirmFail, state } = vi.hoisted(() => {
                 provenance: "api_metadata",
                 has_manual_override: false,
               },
-            ];
-          }
-          return [];
+            ] : [];
+          return { snapshot: {
+            connection_id: connectionId, status: "catalog_reachable",
+            identity: { connection_id: connectionId }, completeness: "complete",
+            authoritative_models: capabilities.map((row) => row.model_id),
+          }, capabilities, discarded_stale: false };
         }
         case "test_provider_connection": {
           const { connectionId } = args as {
@@ -477,6 +482,7 @@ beforeEach(() => {
   ];
   state.configured = [];
   state.credentialed = new Set<string>();
+  state.discovery = [];
   state.webCreds = new Set<string>();
   state.settings = new Map<string, string | null>();
   state.projectSettings = new Map<string, string | null>();
@@ -597,6 +603,39 @@ describe("SettingsView — mount load", () => {
 });
 
 describe("SettingsView — credential add/remove", () => {
+  it.each([
+    ["saved", false, "Key saved", false],
+    ["verified", false, "Verified", true],
+    ["verified", true, "Verified · Stale", false],
+    ["forbidden_scope", false, "Forbidden", false],
+    ["offline", true, "Offline · Stale", false],
+    ["rejected_credentials", false, "Invalid key", false],
+  ] as const)("shows %s with stale=%s independently of key presence", async (status, stale, text, success) => {
+    state.credentialed.add("openai");
+    state.configured.push({ id: 1, name: "openai", display_name: "OpenAI" });
+    state.discovery = [{ connection_id: "openai", identity: { connection_id: "openai" }, status, is_stale: stale }];
+    renderSettings();
+    fireEvent.click(railButton("Credentials"));
+    const row = (await screen.findByLabelText("OpenAI API key")).closest("li")!;
+    expect(await within(row).findByText(text)).toBeInTheDocument();
+    expect(!!row.querySelector(".nex-provider-dot.is-ok")).toBe(success);
+    expect(within(row).getByRole("button", { name: "Update" })).toBeInTheDocument();
+  });
+
+  it("offers explicit recovery without silently replacing a saved unavailable model", async () => {
+    state.settings.set("provider.selected", "openai");
+    state.settings.set("provider.model", "gpt-5.2");
+    state.discovery = [{ connection_id: "openai", identity: { connection_id: "openai" },
+      status: "verified", completeness: "complete", authoritative_models: ["replacement"] }];
+    renderSettings();
+    fireEvent.click(railButton("Provider & model"));
+    const recover = await screen.findByRole("button", { name: "Switch to replacement" });
+    expect(state.settings.get("provider.model")).toBe("gpt-5.2");
+    expect(screen.getByRole("button", { name: "Retry discovery" })).toBeEnabled();
+    fireEvent.click(recover);
+    await waitFor(() => expect(state.settings.get("provider.model")).toBe("replacement"));
+  });
+
   it("registers the provider, stores the key, and discards the typed secret", async () => {
     renderSettings();
     await waitFor(() => expect(railButton("Credentials")).toBeInTheDocument());
@@ -622,10 +661,10 @@ describe("SettingsView — credential add/remove", () => {
     });
     // Success clears the draft: the secret never lingers in component state.
     await waitFor(() => expect(keyInput).toHaveValue(""));
-    // The store reloaded, so the provider now reads as usable.
-    await waitFor(() =>
-      expect(screen.getAllByText("Connected").length).toBeGreaterThan(0)
-    );
+    const row = keyInput.closest("li")!;
+    expect(await within(row).findByText("Catalog reachable")).toBeInTheDocument();
+    expect(row.querySelector(".nex-provider-dot.is-ok")).toBeNull();
+    expect(mockInvoke).toHaveBeenCalledWith("discover_provider_models", { connectionId: "openai" });
   });
 
   it("keeps the typed key for correction when the connect fails", async () => {
@@ -1699,13 +1738,13 @@ describe("SettingsView — Stage 4 provenance, scope & capability overrides", ()
       )
     ).toBeInTheDocument();
 
-    // Refresh models triggers refresh_provider_model_metadata for Ollama.
+    // Refresh models triggers discover_provider_models for Ollama.
     fireEvent.click(
       within(ollamaRow).getByRole("button", { name: "Refresh models" })
     );
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith(
-        "refresh_provider_model_metadata",
+        "discover_provider_models",
         { connectionId: "ollama" }
       )
     );

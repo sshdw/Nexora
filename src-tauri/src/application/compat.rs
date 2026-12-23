@@ -60,6 +60,7 @@ pub(crate) struct CompatStatus {
 /// Application-layer service coordinating the user-configured endpoint.
 pub(crate) struct CompatEndpointService<'a> {
     settings: SettingsService<'a>,
+    db: &'a Database,
 }
 
 impl<'a> CompatEndpointService<'a> {
@@ -67,6 +68,7 @@ impl<'a> CompatEndpointService<'a> {
     pub(crate) fn new(db: &'a Database) -> Self {
         Self {
             settings: SettingsService::new(db),
+            db,
         }
     }
 
@@ -123,6 +125,7 @@ impl<'a> CompatEndpointService<'a> {
             .map_err(|err| CompatError::InvalidStoredData {
                 reason: err.to_string(),
             })?;
+        super::discovery::on_endpoint_changed(self.db, COMPAT_NAME);
         self.settings.write(KEY_BASE_URL, Some(&config.base_url))?;
         self.settings.write(KEY_MODEL, Some(&config.model))?;
         self.settings
@@ -140,6 +143,7 @@ impl<'a> CompatEndpointService<'a> {
                 "false"
             }),
         )?;
+
         Ok(())
     }
 

@@ -1192,6 +1192,84 @@ async function invoke(
         ready: baseUrlValid && model.length > 0 && hasCredential,
       };
     }
+    case "list_connection_discovery_states": {
+      return supported.map((p) => {
+        const isLocal = mockLocalDefaults.has(p.name);
+        const isOAuth = p.name === "chatgpt_subscription";
+        const oauthOn = settings.get("__mock_chatgpt_oauth_connected") === "true";
+        const hasCred = isOAuth
+          ? oauthOn
+          : isLocal
+            ? Boolean(mockLocalBaseUrl(p.name))
+            : credentialed.has(p.name);
+        return {
+          connection_id: p.name,
+          auth_kind: isOAuth
+            ? "oauth"
+            : isLocal
+              ? "local_server"
+              : "remote_api_key",
+          identity: {
+            connection_id: p.name,
+            normalized_destination: "",
+            credential_generation: 0,
+            protocol: isOAuth ? "chatgpt_oauth" : isLocal ? p.name : "openai",
+            account_scope: isOAuth ? "oauth" : isLocal ? "local" : "default",
+          },
+          status: isOAuth
+            ? oauthOn
+              ? "verified"
+              : "no_credentials"
+            : hasCred
+              ? "saved"
+              : "no_credentials",
+          completeness: "none",
+          authoritative_models: null,
+          discovered_count: 0,
+          fetched_at: null,
+          is_stale: false,
+          retry_after_secs: null,
+          origin_requires_reconnect: false,
+          hint: null,
+        };
+      });
+    }
+    case "discover_provider_models": {
+      const connId = String(args.connectionId ?? args.connection_id ?? "");
+      const def = supported.find((p) => p.name === connId);
+      const isPublic = ["nvidia", "openrouter", "opencode_zen"].includes(connId);
+      const isLocal = mockLocalDefaults.has(connId);
+      const hasCred = isLocal ? Boolean(mockLocalBaseUrl(connId)) : credentialed.has(connId);
+      const models = def?.models ?? [];
+      return {
+        snapshot: {
+          connection_id: connId,
+          auth_kind: isLocal ? "local_server" : "remote_api_key",
+          identity: {
+            connection_id: connId,
+            normalized_destination: "",
+            credential_generation: 1,
+            protocol: isLocal ? connId : "openai",
+            account_scope: isLocal ? "local" : "default",
+          },
+          status: !hasCred
+            ? "no_credentials"
+            : isPublic || isLocal
+              ? "catalog_reachable"
+              : "verified",
+          completeness: hasCred ? "complete" : "none",
+          authoritative_models: hasCred ? models : null,
+          discovered_count: hasCred ? models.length : 0,
+          fetched_at: hasCred ? now() : null,
+          is_stale: false,
+          retry_after_secs: null,
+          origin_requires_reconnect: false,
+          hint: null,
+        },
+        capabilities: [],
+        discarded_stale: false,
+      };
+    }
     case "test_provider_connection": {
       const connId = String(args.connectionId ?? args.connection_id ?? "");
       const urlOverride =

@@ -19,7 +19,7 @@ use crate::infrastructure::database::Database;
 use crate::infrastructure::providers::credentials::CredentialStore;
 use crate::infrastructure::providers::openai::{CompatConfig, COMPAT_NAME};
 
-use super::error::CommandError;
+use super::error::{CommandError, ErrorKind};
 
 /// Read the stored OpenAI-compatible endpoint configuration.
 ///
@@ -44,6 +44,13 @@ pub(crate) fn set_compat_config(
     config: CompatConfig,
     db: State<'_, Database>,
 ) -> Result<(), CommandError> {
+    let _guard = crate::application::discovery::guard_endpoint_edit(
+        db.inner(),
+        "openai_compat.base_url",
+        Some(&config.base_url),
+        &CredentialStore,
+    )
+    .map_err(|message| CommandError::new(ErrorKind::InvalidInput, message))?;
     CompatEndpointService::new(db.inner())
         .write_config(&config)
         .map_err(Into::into)

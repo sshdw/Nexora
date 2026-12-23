@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LocaleProvider } from "../../lib/useLocale";
@@ -123,7 +123,10 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
       </LocaleProvider>
     );
 
-    const statusNode = screen.getByRole("status");
+    const oauth = screen.getByRole("region", {
+      name: "ChatGPT Plus / Pro OAuth (Experimental)",
+    });
+    const statusNode = within(oauth).getByRole("status");
     expect(statusNode.textContent).toBe("Waiting for browser\u2026");
   });
 

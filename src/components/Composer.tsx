@@ -1959,7 +1959,7 @@ export default function Composer({
               {conversationId !== null && (
                 <ContextRing
                   conversationId={conversationId}
-                  revision={contextRevision}
+                  revision={`${contextRevision}:${selectedCapabilities?.context_window}:${selectedCapabilities?.max_output_tokens}:${selectedCapabilities?.context_window_semantics}`}
                   selectedConnectionId={selectedConnectionId}
                   selectedModel={selectedModel}
                   onToggleContext={onToggleContext}

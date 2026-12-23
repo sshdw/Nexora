@@ -94,6 +94,8 @@ pub fn run() {
             commands::providers::set_model_capability_override,
             commands::providers::clear_model_capability_override,
             commands::providers::refresh_provider_model_metadata,
+            commands::providers::list_connection_discovery_states,
+            commands::providers::discover_provider_models,
             commands::providers::test_provider_connection,
             commands::credentials::add_provider_credential,
             commands::credentials::update_provider_credential,

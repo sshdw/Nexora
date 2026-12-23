@@ -14,7 +14,7 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatGptOAuthStatus, CompatStatus } from "./tauri";
+import type { ChatGptOAuthStatus, CompatStatus, ConnectionDiscoveryOutcome, ConnectionDiscoveryStatus, ConnectionModelCapabilities } from "./tauri";
 
 import {
   formatLocalGroupName,
@@ -87,6 +87,7 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
     nextSelectedProviderWrite: null as Promise<void> | null,
     nextSelectedModelWrite: null as Promise<void> | null,
     localConnectionFails: false,
+    discoveries: [] as Promise<ConnectionDiscoveryOutcome>[],
     refreshedByConnection: new Map<
       string,
       {
@@ -240,11 +241,13 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
             }
           );
         }
-        case "refresh_provider_model_metadata": {
+        case "list_connection_discovery_states":
+          return state.supported.map(({ name }) =>
+            discoveryOutcome(name, [], state.credentialed.has(name) ? "saved" : "no_credentials").snapshot);
+        case "discover_provider_models": {
           const { connectionId } = args as { connectionId: string };
-          return JSON.parse(
-            JSON.stringify(state.refreshedByConnection.get(connectionId) ?? [])
-          );
+          return state.discoveries.shift() ?? discoveryOutcome(connectionId,
+            (state.refreshedByConnection.get(connectionId) ?? []) as ConnectionModelCapabilities[]);
         }
         case "test_provider_connection": {
           if (state.localConnectionFails) {
@@ -351,6 +354,31 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
 
+function discoveryOutcome(id: string, rows: ConnectionModelCapabilities[],
+  status: ConnectionDiscoveryStatus = "verified", generation = 0): ConnectionDiscoveryOutcome {
+  const success = status === "verified" || status === "catalog_reachable";
+  return {
+    snapshot: {
+      connection_id: id, auth_kind: "remote_api_key",
+      identity: { connection_id: id, protocol: "openai", account_scope: "default",
+        credential_generation: generation, normalized_destination: "https://models.example/v1/models" },
+      status, completeness: success ? "complete" : "none",
+      authoritative_models: success ? rows.map((row) => row.model_id) : null,
+      discovered_count: rows.length, is_stale: false, origin_requires_reconnect: false,
+    },
+    capabilities: rows, discarded_stale: false,
+  };
+}
+
+function apiRow(id: string, model: string, window = 4096): ConnectionModelCapabilities {
+  return {
+    connection_id: id, model_id: model, context_window: window, max_output_tokens: null,
+    supports_tools: true, supports_thinking: false, supports_attachments: false,
+    supported_efforts: [], has_manual_override: false, provenance: "api_metadata",
+    fetched_at: Math.floor(Date.now() / 1000),
+  };
+}
+
 beforeEach(() => {
   mockInvoke.mockClear();
   failNext.command = "";
@@ -383,6 +411,7 @@ beforeEach(() => {
     models: [],
   };
   state.refreshedByConnection = new Map();
+  state.discoveries = [];
   state.nextOAuthStart = null;
   state.nextOAuthStatus = null;
   state.nextOAuthStatusRead = null;
@@ -858,7 +887,7 @@ describe("useProviders — select", () => {
       await result.current.refreshModelMetadata("openai_compat");
     });
 
-    expect(mockInvoke).toHaveBeenCalledWith("refresh_provider_model_metadata", {
+    expect(mockInvoke).toHaveBeenCalledWith("discover_provider_models", {
       connectionId: "openai_compat",
     });
     expect(
@@ -2111,5 +2140,74 @@ describe("useProviders — dedicated local runtimes (Stage 12)", () => {
       expect((await result.current.testLocalConnection?.("ollama"))?.ok).toBe(false);
     });
     expect(result.current.readyLocalProviders).toEqual([]);
+  });
+});
+
+describe("connection-scoped discovery", () => {
+  it("does no network discovery on clean install or with retained keyring data", async () => {
+    state.credentialed.clear();
+    state.configured = [];
+    const clean = renderHook(() => useProviders());
+    await waitFor(() => expect(clean.result.current.loading).toBe(false));
+    expect(clean.result.current.providers[0].discovery?.status).toBe("no_credentials");
+    clean.unmount();
+    state.credentialed.add("openai");
+    const upgrade = renderHook(() => useProviders());
+    await waitFor(() => expect(upgrade.result.current.loading).toBe(false));
+    expect(upgrade.result.current.providers[0]).toMatchObject({
+      credentialed: true, available: false, discovery: { status: "saved" },
+    });
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "discover_provider_models")).toHaveLength(0);
+  });
+
+  it("does not block Connect, ignores late key and disconnect responses, and never sends keys to discovery", async () => {
+    let complete!: (value: ConnectionDiscoveryOutcome) => void;
+    state.discoveries.push(new Promise((resolve) => { complete = resolve; }));
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => { expect(await result.current.connect("openai", "OpenAI", "fixture-A")).toBe(true); });
+    expect(result.current.providers[0].checking).toBe(true);
+    const row = apiRow("openai", "gpt-5.2", 16000);
+    state.discoveries.push(Promise.resolve(discoveryOutcome("openai", [row], "verified", 2)));
+    await act(async () => { await result.current.connect("openai", "OpenAI", "fixture-B"); });
+    await act(async () => complete(discoveryOutcome("openai", [apiRow("openai", "retired")], "verified", 1)));
+    expect(result.current.selectedCapabilities?.context_window).toBe(16000);
+    expect(result.current.providers[0].supported.models).toEqual(["gpt-5.2"]);
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "discover_provider_models"))
+      .toEqual(Array(2).fill(["discover_provider_models", { connectionId: "openai" }]));
+    state.discoveries.push(new Promise((resolve) => { complete = resolve; }));
+    await act(async () => { await result.current.connect("openai", "OpenAI", "fixture-C"); });
+    await act(async () => { await result.current.disconnect("openai"); });
+    await act(async () => complete(discoveryOutcome("openai", [row], "verified", 3)));
+    expect(result.current.providers[0].discovery?.status).toBe("no_credentials");
+    expect(result.current.capabilities.some((c) => c.model_id === row.model_id)).toBe(false);
+  });
+
+  it("keeps stale rows, rejects foreign rows, honors complete empty listings and preserves the saved selection", async () => {
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const row = apiRow("openai", "gpt-5.2");
+    const stale = discoveryOutcome("openai", [{ ...row, is_stale: true }], "offline");
+    stale.snapshot.is_stale = true;
+    stale.snapshot.authoritative_models = [row.model_id];
+    state.discoveries.push(Promise.resolve(stale),
+      Promise.resolve(discoveryOutcome("openai", [apiRow("anthropic", "gpt-5.2", 1)])),
+      Promise.resolve(discoveryOutcome("openai", [])));
+    await act(async () => result.current.refreshModelMetadata("openai"));
+    expect(result.current.selectedCapabilities?.is_stale).toBe(true);
+    await act(async () => result.current.refreshModelMetadata("openai"));
+    expect(result.current.selectedCapabilities?.context_window).toBe(4096);
+    await act(async () => result.current.refreshModelMetadata("openai"));
+    expect(result.current.providers[0].supported.models).toEqual([]);
+    expect(result.current.selectedModel).toBe("gpt-5.2");
+    expect(state.settings.get("provider.model")).toBe("gpt-5.2");
+  });
+
+  it("never revives removed static IDs on partial-after-complete responses, retaining manual models", () => {
+    const snapshot = discoveryOutcome("openai", [apiRow("openai", "current")]).snapshot;
+    snapshot.completeness = "partial";
+    const rows = [apiRow("openai", "retired"), { ...apiRow("openai", "manual"), has_manual_override: true },
+      apiRow("anthropic", "foreign")];
+    expect(mergeConnectionModels(["retired"], "openai", rows, "custom", snapshot)).toEqual(["current", "custom", "manual"]);
   });
 });

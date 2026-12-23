@@ -622,6 +622,16 @@
   color: var(--state-warn);
 }
 
+.nex-provider-row > .nex-provider-meta {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xxs);
+}
+
+.nex-provider-row .nex-provider-meta-sub {
+  white-space: normal;
+}
+
 .nex-provider-key-input {
   width: 100%;
   height: var(--control-h-std);

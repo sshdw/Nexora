@@ -31,18 +31,19 @@ pub(crate) fn generic_models_url(base_url: &str) -> String {
 pub(crate) fn discover_generic_local_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
+    token: &CancellationToken,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let models_url = generic_models_url(&endpoint.base_url);
     let client = HttpClient::with_local_policy(
         LOCAL_DISCOVERY_CONNECT_TIMEOUT,
         endpoint.pinned_host.clone(),
     );
-    let token = CancellationToken::new();
+
     let cred = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);
 
     let outcome = client
         .get_json_probe_with_timeouts(
-            &token,
+            token,
             &models_url,
             cred,
             &[],
@@ -68,7 +69,7 @@ pub(crate) fn discover_generic_local_models(
                 .collect())
         }
         PostOutcome::Failure(snapshot) => Err(match snapshot.status {
-            401 | 403 => LocalDiscoveryError::AuthFailed,
+            401 => LocalDiscoveryError::AuthFailed,
             status => LocalDiscoveryError::HttpStatus(status),
         }),
     }
