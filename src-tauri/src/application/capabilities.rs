@@ -496,17 +496,6 @@ fn build_prepared_model_policy(
     (policy, input_budget, effective_max_tokens)
 }
 
-fn read_effective_overrides_for_workspace(
-    db: &Database,
-    workspace_root: Option<&Path>,
-) -> BTreeMap<String, ModelCapabilityOverride> {
-    resolve_effective_setting(db, workspace_root, MODEL_CAPABILITY_OVERRIDES_KEY, None)
-        .and_then(|raw| {
-            serde_json::from_str::<BTreeMap<String, ModelCapabilityOverride>>(&raw).ok()
-        })
-        .unwrap_or_default()
-}
-
 fn read_compat_endpoint_tools(db: Option<&Database>, connection_id: &str) -> Option<bool> {
     if connection_id != OPENAI_COMPAT_NAME {
         return None;
@@ -530,9 +519,7 @@ pub(crate) fn prepare_run_execution_policy(
     effort_selection: EffortSelection<'_>,
     explicit_max_tokens: Option<u32>,
 ) -> PreparedRunPolicy {
-    let overrides = db.map_or_else(BTreeMap::new, |d| {
-        read_effective_overrides_for_workspace(d, workspace_root)
-    });
+    let overrides = db.map_or_else(BTreeMap::new, read_effective_overrides);
     let compat_tools = read_compat_endpoint_tools(db, connection_id);
     let capabilities = resolve_capabilities_with_overrides(connection_id, model_id, &overrides);
     let (model_policy, input_budget, effective_max_tokens) =
@@ -4089,6 +4076,181 @@ pub(crate) mod tests {
             None
         );
 
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn pr03_r5_project_scoped_capability_overrides_stay_identical_between_run_and_connection_policies(
+    ) {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        let scratch_base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("nexora-test-tmp");
+        std::fs::create_dir_all(&scratch_base).expect("mkdir scratch");
+        let ws1 = scratch_base.join(format!("pr03-r5-fix1-ws1-{}", std::process::id()));
+        let ws2 = scratch_base.join(format!("pr03-r5-fix1-ws2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws1);
+        let _ = std::fs::remove_dir_all(&ws2);
+        std::fs::create_dir_all(&ws1).expect("create ws1");
+        std::fs::create_dir_all(&ws2).expect("create ws2");
+        let canon_ws1 =
+            crate::application::workspace::validate_workspace_root(&ws1.to_string_lossy())
+                .expect("validate ws1");
+        let canon_ws2 =
+            crate::application::workspace::validate_workspace_root(&ws2.to_string_lossy())
+                .expect("validate ws2");
+
+        // Seed `ws2/.nexora/config.json` via real scoped writers with conflicting
+        // capability overrides + project `selected_effort = "high"`, then switch
+        // active `workspace.root` in `db` to `ws1` so `ws2` simulates an alternate
+        // conversation-bound workspace folder.
+        crate::application::settings::SettingsService::new(&db)
+            .write(
+                nexora_core::config::WORKSPACE_ROOT_KEY,
+                Some(&canon_ws2.to_string_lossy()),
+            )
+            .expect("persist ws2 temporarily");
+        set_scoped_manual_override(
+            &db,
+            crate::application::settings::SettingScope::Project,
+            "openai",
+            "gpt-5.2",
+            Some(ModelCapabilityOverride {
+                context_window: Some(64_000),
+                max_output_tokens: Some(2_048),
+                supported_efforts: Some(Vec::new()),
+                supports_thinking: Some(false),
+                supports_attachments: Some(true),
+                supports_tools: Some(true),
+            }),
+        )
+        .expect("seed conflicting ws2 project override");
+        save_scoped_setting(
+            &db,
+            Some(&canon_ws2),
+            crate::application::settings::SettingScope::Project,
+            SELECTED_EFFORT_KEY,
+            Some("high"),
+            None,
+        )
+        .expect("seed ws2 project selected_effort");
+
+        crate::application::settings::SettingsService::new(&db)
+            .write(
+                nexora_core::config::WORKSPACE_ROOT_KEY,
+                Some(&canon_ws1.to_string_lossy()),
+            )
+            .expect("persist workspace root");
+
+        // Personal override on catalog model `gpt-5.2`.
+        set_scoped_manual_override(
+            &db,
+            crate::application::settings::SettingScope::Personal,
+            "openai",
+            "gpt-5.2",
+            Some(ModelCapabilityOverride {
+                context_window: Some(64_000),
+                max_output_tokens: Some(4_096),
+                supported_efforts: Some(vec!["low".to_string()]),
+                supports_thinking: Some(false),
+                supports_attachments: Some(true),
+                supports_tools: Some(true),
+            }),
+        )
+        .expect("set personal override");
+
+        // Project-scoped override in `ws1/.nexora/config.json` overrides tools,
+        // thinking/efforts, and max_output_tokens on `gpt-5.2`, AND introduces a
+        // project-only custom model slug.
+        set_scoped_manual_override(
+            &db,
+            crate::application::settings::SettingScope::Project,
+            "openai",
+            "gpt-5.2",
+            Some(ModelCapabilityOverride {
+                context_window: Some(32_000),
+                max_output_tokens: Some(512),
+                supported_efforts: Some(vec!["high".to_string()]),
+                supports_thinking: Some(true),
+                supports_attachments: Some(true),
+                supports_tools: Some(false),
+            }),
+        )
+        .expect("set project override on gpt-5.2");
+        set_scoped_manual_override(
+            &db,
+            crate::application::settings::SettingScope::Project,
+            "openai",
+            "project-only-custom-slug",
+            Some(ModelCapabilityOverride {
+                context_window: Some(16_384),
+                max_output_tokens: Some(768),
+                supported_efforts: Some(vec!["medium".to_string()]),
+                supports_thinking: Some(true),
+                supports_attachments: Some(false),
+                supports_tools: Some(true),
+            }),
+        )
+        .expect("set project-only custom model override");
+
+        let conn_policy = prepare_connection_policy(&db, "openai", None);
+
+        // 1. Active workspace `ws1`: both run policy and connection policy resolve
+        //    identical project-over-personal tools, efforts, and max_output_tokens.
+        let run_gpt52 = prepare_run_execution_policy(
+            Some(&db),
+            Some(&canon_ws1),
+            "openai",
+            "gpt-5.2",
+            EffortSelection::RunOrWorkspace(None),
+            None,
+        );
+        let wire_gpt52 = conn_policy.for_model("gpt-5.2");
+        assert_eq!(&run_gpt52.model_policy, wire_gpt52);
+        assert!(!wire_gpt52.supports_tools);
+        assert_eq!(wire_gpt52.max_output_tokens, Some(512));
+        assert_eq!(wire_gpt52.sendable_efforts, vec![ReasoningEffort::High]);
+
+        // 2. Project-only custom slug is present in `conn_policy.models` (not
+        //    degraded to `unlisted_default`) and matches `prepare_run_execution_policy`.
+        let run_custom = prepare_run_execution_policy(
+            Some(&db),
+            Some(&canon_ws1),
+            "openai",
+            "project-only-custom-slug",
+            EffortSelection::Explicit(Some("medium")),
+            None,
+        );
+        let wire_custom = conn_policy.for_model("project-only-custom-slug");
+        assert_eq!(&run_custom.model_policy, wire_custom);
+        assert!(wire_custom.supports_tools);
+        assert_eq!(wire_custom.max_output_tokens, Some(768));
+        assert_eq!(wire_custom.sendable_efforts, vec![ReasoningEffort::Medium]);
+        assert_eq!(run_custom.selected_effort.as_deref(), Some("medium"));
+
+        // 3. Passing `Some(&canon_ws2)` keeps `model_policy` 100% aligned with
+        //    `prepare_connection_policy` (no runner vs serializer split), while
+        //    still honoring `ws2`'s `SELECTED_EFFORT_KEY` ("high") against the
+        //    single authoritative `model_policy`.
+        let run_ws2 = prepare_run_execution_policy(
+            Some(&db),
+            Some(&canon_ws2),
+            "openai",
+            "gpt-5.2",
+            EffortSelection::RunOrWorkspace(None),
+            None,
+        );
+        assert_eq!(&run_ws2.model_policy, wire_gpt52);
+        assert_eq!(run_ws2.selected_effort.as_deref(), Some("high"));
+
+        let _ = std::fs::remove_dir_all(&ws1);
+        let _ = std::fs::remove_dir_all(&ws2);
         clear_api_metadata_cache();
     }
 }
