@@ -34,8 +34,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::application::capabilities::resolve_model_capabilities_opt_db;
-use crate::application::execution::{AiMessage, ModelConfig, ProviderExecutor, ReasoningEffort};
+use crate::application::execution::{AiMessage, ProviderExecutor, ReasoningEffort};
 use crate::application::flags::RunFlags;
 use crate::infrastructure::database::Database;
 use crate::infrastructure::repository::agent_runs::RunIncarnation;
@@ -1156,24 +1155,18 @@ impl SubagentManager {
             return;
         }
 
-        // Resolve child model window and usable input budget synchronously
-        // BEFORE spawning the worker thread so the worker never contends on the
-        // SQLite lock during shutdown.
-        let child_caps = resolve_model_capabilities_opt_db(
+        // Prepare child execution policy synchronously BEFORE spawning the worker
+        // thread so the worker never contends on the SQLite lock during shutdown,
+        // and shares the exact same prepared policy (compat tool toggle, output
+        // ceiling, and usable capacity) as the parent run.
+        let child_policy = crate::application::capabilities::prepare_run_execution_policy(
             self.config.db.as_ref(),
+            Some(&self.config.workspace_root),
             &self.config.provider,
             &model,
+            crate::application::capabilities::EffortSelection::Explicit(effort.as_deref()),
+            None,
         );
-        let child_context_limit = child_caps.context_window.map_or(0, u64::from);
-        let child_requested_output =
-            crate::application::capabilities::effective_requested_output_tokens(
-                &self.config.provider,
-                None,
-            );
-        let child_usable_input_budget = child_caps
-            .effective_input_budget(child_requested_output, 0)
-            .available_prompt_tokens;
-        let child_tools_supported = child_caps.supports_tools;
 
         let mgr = Arc::clone(self);
         let id_owned = subagent_id.to_string();
@@ -1188,7 +1181,6 @@ impl SubagentManager {
                     &prompt,
                     prior_history,
                     &model,
-                    effort.as_deref(),
                     effective_cap,
                     &child_control,
                     child_gate,
@@ -1196,9 +1188,7 @@ impl SubagentManager {
                     worktree,
                     max_turns,
                     timeout_secs,
-                    child_context_limit,
-                    child_usable_input_budget,
-                    child_tools_supported,
+                    &child_policy,
                 );
             });
 
@@ -1237,7 +1227,6 @@ impl SubagentManager {
         prompt: &str,
         prior_history: Vec<AiMessage>,
         model: &str,
-        effort: Option<&str>,
         effective_cap: TaskCapability,
         child_control: &RunControl,
         child_gate: ApprovalGate,
@@ -1245,9 +1234,7 @@ impl SubagentManager {
         worktree: Option<WorktreeIsolation>,
         max_turns: usize,
         timeout_secs: u64,
-        child_context_limit: u64,
-        child_usable_input_budget: Option<u64>,
-        child_tools_supported: bool,
+        child_policy: &crate::application::capabilities::PreparedRunPolicy,
     ) {
         let child_workspace: PathBuf = worktree.as_ref().map_or_else(
             || self.config.workspace_root.clone(),
@@ -1413,9 +1400,7 @@ impl SubagentManager {
             .with_approval_gate(child_gate)
             .with_preset(child_preset)
             .with_history(prior_history)
-            .with_context_limit(child_context_limit)
-            .with_usable_input_budget(child_usable_input_budget)
-            .with_tools_supported(child_tools_supported)
+            .with_prepared_run_policy(child_policy, model)
             .with_run_flags(self.config.run_flags)
             .with_event_sender(child_tx);
 
@@ -1424,10 +1409,6 @@ impl SubagentManager {
         }
         if let Some(instructions) = &self.config.project_instructions {
             runner = runner.with_project_instructions(instructions.clone());
-        }
-        if let Some(eff) = effort {
-            runner = runner
-                .with_model_config(ModelConfig::new(model).with_effort(Some(eff.to_string())));
         }
 
         let outcome = runner.run(
@@ -1616,45 +1597,43 @@ pub(crate) fn resolve_model_and_effort(
         }
     };
 
-    let caps = resolve_model_capabilities_opt_db(db, provider, &model);
+    let prepared = crate::application::capabilities::prepare_run_execution_policy(
+        db,
+        None,
+        provider,
+        &model,
+        crate::application::capabilities::EffortSelection::Explicit(None),
+        None,
+    );
+    let supported_efforts = &prepared.capabilities.supported_efforts;
     let effort = match requested_effort.map(str::trim) {
         Some(raw) if ReasoningEffort::is_provider_default(raw) => None,
         Some(raw) => {
             let parsed = ReasoningEffort::parse(raw).ok_or_else(|| {
                 format!("invalid effort '{raw}'; expected one of: low, medium, high, xhigh, max")
             })?;
-            if caps.supported_efforts.is_empty() {
+            if supported_efforts.is_empty() {
                 return Err(format!(
                     "model '{model}' does not support reasoning effort overrides"
                 ));
             }
-            if !crate::application::capabilities::adapter_supports_effort(provider, parsed)
-                || !caps
-                    .supported_efforts
-                    .iter()
-                    .any(|supported| supported == parsed.as_str())
+            if prepared
+                .model_policy
+                .resolve_wire_effort(Some(parsed.as_str()))
+                .is_none()
             {
                 return Err(format!(
                     "effort '{}' is not supported by model '{}' (supported: {})",
                     parsed.as_str(),
                     model,
-                    caps.supported_efforts.join(", ")
+                    supported_efforts.join(", ")
                 ));
             }
             Some(parsed.as_str().to_string())
         }
-        None => parent_effort.and_then(|pe| {
-            if ReasoningEffort::is_provider_default(pe) {
-                return None;
-            }
-            let parsed = ReasoningEffort::parse(pe)?;
-            (crate::application::capabilities::adapter_supports_effort(provider, parsed)
-                && caps
-                    .supported_efforts
-                    .iter()
-                    .any(|supported| supported == parsed.as_str()))
-            .then(|| parsed.as_str().to_string())
-        }),
+        None => parent_effort
+            .and_then(|pe| prepared.model_policy.resolve_wire_effort(Some(pe)))
+            .map(|eff| eff.as_str().to_string()),
     };
 
     Ok((model, effort))

@@ -30,6 +30,20 @@ pub(crate) enum ContextWindowSemantics {
     SeparateInput,
 }
 
+/// Independent tri-state graded-effort capability status from provider metadata.
+///
+/// Kept separate from boolean `supports_thinking` and level-list availability
+/// so an explicit provider effort denial (e.g. Anthropic `effort.supported: false`
+/// alongside `thinking.supported: true`) is never erased into a plain empty list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EffortSupport {
+    #[default]
+    Unknown,
+    Supported,
+    Denied,
+}
+
 /// Capability fields discovered from a provider's zero-token `/models` endpoint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ApiModelMetadata {
@@ -42,6 +56,9 @@ pub(crate) struct ApiModelMetadata {
     pub context_window_semantics: Option<ContextWindowSemantics>,
     /// Reported maximum output/completion tokens (> 0), when exposed by the API.
     pub max_output_tokens: Option<u32>,
+    /// Independent graded-effort capability verdict, when exposed separately from `supports_thinking`.
+    #[serde(default)]
+    pub effort_support: EffortSupport,
     /// Sendable reasoning effort strings from API metadata, if any.
     ///
     /// - `None` = absent/unknown (never fabricated from a bare thinking boolean).
@@ -50,8 +67,9 @@ pub(crate) struct ApiModelMetadata {
     /// - `Some(non_empty)` = provider-reported effort strings (adapter-encodable
     ///   filtering happens during capability resolution).
     pub supported_efforts: Option<Vec<String>>,
-    /// Raw provider-reported effort evidence strings (preserved even when a
-    /// thinking/effort denial clears sendable `supported_efforts` to `Some(vec![])`).
+    /// Raw provider-reported effort evidence strings (preserved across all recognized
+    /// top-level and nested sources even when a thinking/effort denial clears sendable
+    /// `supported_efforts` to `Some(vec![])`).
     #[serde(default)]
     pub reported_effort_evidence: Option<Vec<String>>,
     /// Whether the API metadata explicitly advertises thinking/reasoning support.
@@ -70,6 +88,7 @@ impl ApiModelMetadata {
     pub(crate) fn has_any_field(&self) -> bool {
         self.context_window.is_some()
             || self.max_output_tokens.is_some()
+            || self.effort_support != EffortSupport::Unknown
             || self.supported_efforts.is_some()
             || self.reported_effort_evidence.is_some()
             || self.supports_thinking.is_some()
@@ -423,19 +442,29 @@ impl OpenAiModelCapabilities {
     }
 }
 
+/// Collect and deduplicate raw effort evidence across all present provider sources
+/// in order, returning `None` only when no source supplied an effort list/breakdown.
+pub(crate) fn collect_effort_lists(lists: &[Option<&[String]>]) -> Option<Vec<String>> {
+    let mut saw_any = false;
+    let mut combined = Vec::new();
+    for list in lists.iter().flatten() {
+        saw_any = true;
+        for item in *list {
+            let normalized = item.trim().to_ascii_lowercase();
+            if !normalized.is_empty() && !combined.contains(&normalized) {
+                combined.push(normalized);
+            }
+        }
+    }
+    saw_any.then_some(combined)
+}
+
 /// Normalize raw provider effort strings while preserving unknown strings as evidence.
 ///
 /// Trims whitespace, lowercases ASCII, drops empty strings, and deduplicates
 /// in original order without filtering through a closed enum.
 pub(crate) fn sanitize_effort_evidence(raw: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in raw {
-        let normalized = item.trim().to_ascii_lowercase();
-        if !normalized.is_empty() && !out.contains(&normalized) {
-            out.push(normalized);
-        }
-    }
-    out
+    collect_effort_lists(&[Some(raw)]).unwrap_or_default()
 }
 
 /// Select the tightest positive token limit across multiple reported fields so a
@@ -536,6 +565,7 @@ fn extract_openai_limits(
     resolve_window_limits(separate_input, combined_context, raw_max_output)
 }
 
+#[allow(clippy::too_many_lines)]
 fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
     let (context_window, context_window_semantics, max_output_tokens) =
         extract_openai_limits(&entry);
@@ -610,25 +640,36 @@ fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
     // Explicit effort lists only (preserving unknown provider strings as evidence).
     // Never fabricate `["low", "medium", "high"]` from a bare thinking/reasoning boolean
     // or a generic `supported_parameters: ["reasoning_effort"]` entry.
-    let explicit_efforts = entry
+    // Evidence collects all recognized top-level and nested lists losslessly;
+    // authoritative `supported_efforts` selects the highest-priority field path
+    // so an evidence union never becomes a union of permissions.
+    let reported_effort_evidence = collect_effort_lists(&[
+        entry.supported_efforts.as_deref(),
+        entry.reasoning_efforts.as_deref(),
+        entry.effort_levels.as_deref(),
+        caps.and_then(|c| c.supported_efforts.as_deref()),
+        caps.and_then(|c| c.reasoning_efforts.as_deref()),
+        caps.and_then(|c| c.effort_levels.as_deref()),
+    ]);
+    let authoritative_efforts = entry
         .supported_efforts
-        .or(entry.reasoning_efforts)
-        .or(entry.effort_levels)
+        .as_deref()
+        .or(entry.reasoning_efforts.as_deref())
+        .or(entry.effort_levels.as_deref())
         .or_else(|| {
             caps.and_then(|c| {
                 c.supported_efforts
-                    .clone()
-                    .or_else(|| c.reasoning_efforts.clone())
-                    .or_else(|| c.effort_levels.clone())
+                    .as_deref()
+                    .or(c.reasoning_efforts.as_deref())
+                    .or(c.effort_levels.as_deref())
             })
         })
-        .map(|raw| sanitize_effort_evidence(&raw));
+        .map(sanitize_effort_evidence);
 
-    let reported_effort_evidence = explicit_efforts.clone();
     let supported_efforts = if supports_thinking == Some(false) {
         Some(Vec::new())
     } else {
-        explicit_efforts
+        authoritative_efforts
     };
 
     ApiModelMetadata {
@@ -636,6 +677,7 @@ fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
         context_window,
         context_window_semantics,
         max_output_tokens,
+        effort_support: EffortSupport::Unknown,
         supported_efforts,
         reported_effort_evidence,
         supports_thinking,
@@ -843,32 +885,42 @@ pub(crate) fn parse_anthropic_models_metadata(
                         }
                     })
                 });
-            let effort_denied = caps
+            let effort_support = match caps
                 .and_then(|c| c.effort.as_ref())
                 .and_then(|e| e.supported)
-                == Some(false);
-            let raw_effort_evidence = entry
+            {
+                Some(false) => EffortSupport::Denied,
+                Some(true) => EffortSupport::Supported,
+                None => EffortSupport::Unknown,
+            };
+            let nested_reported_levels = caps.and_then(|c| {
+                c.effort
+                    .as_ref()
+                    .and_then(AnthropicEffortCapabilities::reported_levels)
+            });
+            let raw_effort_evidence = collect_effort_lists(&[
+                entry.supported_efforts.as_deref(),
+                caps.and_then(|c| c.supported_efforts.as_deref()),
+                nested_reported_levels.as_deref(),
+            ]);
+            let authoritative_efforts = entry
                 .supported_efforts
-                .or_else(|| caps.and_then(|c| c.supported_efforts.clone()))
-                .map(|raw| sanitize_effort_evidence(&raw))
+                .as_deref()
+                .or_else(|| caps.and_then(|c| c.supported_efforts.as_deref()))
+                .map(sanitize_effort_evidence)
                 .or_else(|| {
-                    caps.and_then(|c| {
-                        c.effort
-                            .as_ref()
-                            .and_then(AnthropicEffortCapabilities::reported_levels)
-                    })
-                });
-            let supported_efforts = if supports_thinking == Some(false) || effort_denied {
-                Some(Vec::new())
-            } else {
-                raw_effort_evidence.clone().or_else(|| {
                     caps.and_then(|c| {
                         c.effort
                             .as_ref()
                             .and_then(AnthropicEffortCapabilities::to_efforts)
                     })
-                })
-            };
+                });
+            let supported_efforts =
+                if supports_thinking == Some(false) || effort_support == EffortSupport::Denied {
+                    Some(Vec::new())
+                } else {
+                    authoritative_efforts
+                };
             let separate_input = min_positive(&[entry.max_input_tokens]);
             let combined_context = min_positive(&[entry.context_window]);
             let raw_max_output = min_positive(&[entry.max_tokens, entry.max_output_tokens]);
@@ -879,6 +931,7 @@ pub(crate) fn parse_anthropic_models_metadata(
                 context_window,
                 context_window_semantics,
                 max_output_tokens,
+                effort_support,
                 supported_efforts,
                 reported_effort_evidence: raw_effort_evidence,
                 supports_thinking,
@@ -950,6 +1003,7 @@ pub(crate) fn parse_gemini_models_metadata(
                 context_window,
                 context_window_semantics,
                 max_output_tokens,
+                effort_support: EffortSupport::Unknown,
                 supported_efforts,
                 reported_effort_evidence: None,
                 supports_thinking: entry.thinking,
@@ -1427,16 +1481,74 @@ mod tests {
         let anthropic_items =
             parse_anthropic_models_metadata(anthropic_raw).expect("parse anthropic");
         assert_eq!(anthropic_items.len(), 2);
+        assert_eq!(anthropic_items[0].effort_support, EffortSupport::Denied);
         assert_eq!(anthropic_items[0].supported_efforts, Some(Vec::new()));
         assert_eq!(
             anthropic_items[0].reported_effort_evidence.as_deref(),
             Some(&["low".to_string(), "high".to_string(), "max".to_string()][..])
         );
         assert_eq!(anthropic_items[1].supports_thinking, Some(false));
+        assert_eq!(anthropic_items[1].effort_support, EffortSupport::Supported);
         assert_eq!(anthropic_items[1].supported_efforts, Some(Vec::new()));
         assert_eq!(
             anthropic_items[1].reported_effort_evidence.as_deref(),
             Some(&["high".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn pr03_r5_effort_evidence_collects_competing_sources_without_promoting_support() {
+        let anthropic_raw = br#"{
+            "data": [{
+                "id": "claude-mixed-sources",
+                "supported_efforts": ["low", "max"],
+                "capabilities": {
+                    "thinking": { "supported": true },
+                    "effort": { "supported": false, "high": true, "vendor_ultra": true }
+                }
+            }]
+        }"#;
+        let anthropic_items =
+            parse_anthropic_models_metadata(anthropic_raw).expect("parse anthropic");
+        assert_eq!(anthropic_items[0].effort_support, EffortSupport::Denied);
+        assert_eq!(anthropic_items[0].supported_efforts, Some(Vec::new()));
+        assert_eq!(
+            anthropic_items[0].reported_effort_evidence.as_deref(),
+            Some(
+                &[
+                    "low".to_string(),
+                    "max".to_string(),
+                    "high".to_string(),
+                    "vendor_ultra".to_string(),
+                ][..]
+            )
+        );
+
+        let openai_raw = br#"{
+            "data": [{
+                "id": "compat-mixed-sources",
+                "supports_thinking": true,
+                "supported_efforts": ["low"],
+                "capabilities": {
+                    "reasoning_efforts": ["high", "vendor_turbo"]
+                }
+            }]
+        }"#;
+        let openai_items = parse_openai_models_metadata(openai_raw).expect("parse openai");
+        assert_eq!(
+            openai_items[0].supported_efforts.as_deref(),
+            Some(&["low".to_string()][..]),
+            "evidence union must not become a union of permissions"
+        );
+        assert_eq!(
+            openai_items[0].reported_effort_evidence.as_deref(),
+            Some(
+                &[
+                    "low".to_string(),
+                    "high".to_string(),
+                    "vendor_turbo".to_string(),
+                ][..]
+            )
         );
     }
 

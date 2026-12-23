@@ -21,12 +21,11 @@ pub mod lmstudio;
 pub mod ollama;
 pub(crate) mod setup_evidence;
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nexora_core::provider::SharedExecutor;
+use nexora_core::provider::{LocalEndpoint, PreparedConnectionPolicy, SharedExecutor};
 use url::Url;
 
 use crate::application::mcp::url_safety::{
@@ -276,16 +275,14 @@ pub(crate) enum LocalDiscoveryError {
 }
 
 /// Construct a local [`OpenAiExecutor`] for a validated local endpoint and
-/// provider identity. Keyless execution is enabled ONLY when
-/// `endpoint.is_loopback` is true. Non-loopback endpoints pin their verified
-/// DNS addresses so DNS rebinding cannot bypass SSRF policy.
+/// provider identity, configured with `policy`. Keyless execution is enabled
+/// ONLY when `endpoint.is_loopback` is true. Non-loopback endpoints pin their
+/// verified DNS addresses so DNS rebinding cannot bypass SSRF policy.
 #[must_use]
-pub(crate) fn build_local_executor(
+pub(crate) fn build_local_executor_with_policy(
     provider: &str,
-    endpoint: &ValidatedLocalEndpoint,
-    timeout: Option<Duration>,
-    local_tools_overrides: BTreeMap<String, bool>,
-    manual_effort_overrides: BTreeMap<String, Vec<String>>,
+    endpoint: &LocalEndpoint,
+    policy: PreparedConnectionPolicy,
 ) -> Option<SharedExecutor> {
     let descriptor = find_local_provider(provider)?;
     let chat_url = chat_completions_url(&endpoint.base_url);
@@ -293,11 +290,10 @@ pub(crate) fn build_local_executor(
         OpenAiExecutor::local_with_policy(
             descriptor.name,
             chat_url,
-            timeout,
+            endpoint.timeout,
             endpoint.is_loopback,
             endpoint.pinned_host.clone(),
-            local_tools_overrides,
         )
-        .with_manual_effort_overrides(manual_effort_overrides),
+        .with_execution_policy(policy),
     ))
 }

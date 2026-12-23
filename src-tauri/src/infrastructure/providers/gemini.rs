@@ -50,14 +50,15 @@
 
 use nexora_core::provider::{
     AiAttachmentPayload, AiMessage, AiRequest, AiResponse, AiRole, CancellationToken,
-    ExecutorError, ProviderExecutor, ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
+    ExecutorError, PreparedConnectionPolicy, PreparedModelPolicy, ProviderExecutor,
+    ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
 };
 // `AiAttachment`, `ToolDefinition`, and `AiToolResult` are referenced only by
 // this module's unit tests.
 #[cfg(test)]
 use nexora_core::provider::{AiAttachment, AiToolResult, ModelConfig, ToolDefinition};
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 
 use super::transport::{
     Credential, HttpClient, PostOutcome, PostRequest, StreamOutcome, StreamPostError,
@@ -97,8 +98,7 @@ pub(crate) fn rate_for_model(model: &str) -> Option<(u64, u64)> {
 pub(crate) struct GeminiExecutor {
     client: HttpClient,
     endpoint: String,
-    manual_effort_overrides: BTreeMap<String, Vec<String>>,
-    manual_tools_overrides: BTreeMap<String, bool>,
+    policy: Option<PreparedConnectionPolicy>,
 }
 
 impl GeminiExecutor {
@@ -114,34 +114,32 @@ impl GeminiExecutor {
         Self {
             client: HttpClient::new(),
             endpoint,
-            manual_effort_overrides: BTreeMap::new(),
-            manual_tools_overrides: BTreeMap::new(),
+            policy: None,
         }
     }
 
-    /// Attach DB-resolved manual `supported_efforts` overrides (`model_id -> efforts`).
+    pub(crate) fn with_endpoint_for_registry(endpoint: String) -> Self {
+        Self::with_endpoint(endpoint)
+    }
+
+    /// Attach the prepared connection execution policy snapshot.
     #[must_use]
-    pub(crate) fn with_manual_effort_overrides(
-        mut self,
-        overrides: BTreeMap<String, Vec<String>>,
-    ) -> Self {
-        self.manual_effort_overrides = overrides;
+    pub(crate) fn with_execution_policy(mut self, policy: PreparedConnectionPolicy) -> Self {
+        self.policy = Some(policy);
         self
     }
 
-    /// Attach DB-resolved manual `supports_tools` overrides (`model_id -> bool`).
-    #[must_use]
-    pub(crate) fn with_manual_tools_overrides(mut self, overrides: BTreeMap<String, bool>) -> Self {
-        self.manual_tools_overrides = overrides;
-        self
-    }
-
-    fn manual_effort_overrides(&self) -> Option<&BTreeMap<String, Vec<String>>> {
-        (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides)
-    }
-
-    fn manual_tools_overrides(&self) -> Option<&BTreeMap<String, bool>> {
-        (!self.manual_tools_overrides.is_empty()).then_some(&self.manual_tools_overrides)
+    fn model_policy(&self, model: &str) -> Cow<'_, PreparedModelPolicy> {
+        if let Some(ref policy) = self.policy {
+            return Cow::Borrowed(policy.for_model(model));
+        }
+        Cow::Owned(
+            crate::application::capabilities::prepare_db_less_model_policy(
+                PROVIDER_NAME,
+                model,
+                None,
+            ),
+        )
     }
 
     /// Translate, send, and normalize one request.
@@ -154,11 +152,8 @@ impl GeminiExecutor {
         credential: &str,
         token: &CancellationToken,
     ) -> Result<AiResponse, GeminiError> {
-        let body = generate_content_request_with_overrides(
-            request,
-            self.manual_effort_overrides(),
-            self.manual_tools_overrides(),
-        );
+        let policy = self.model_policy(&request.model);
+        let body = generate_content_request_with_policy(request, &policy);
         let wire = serde_json::to_vec(&body).map_err(|_| GeminiError::UnexpectedResponse)?;
         let outcome = self
             .client
@@ -206,11 +201,8 @@ impl GeminiExecutor {
         token: &CancellationToken,
         on_event: &dyn Fn(StreamEvent),
     ) -> Result<AiResponse, GeminiError> {
-        let body = generate_content_request_with_overrides(
-            request,
-            self.manual_effort_overrides(),
-            self.manual_tools_overrides(),
-        );
+        let policy = self.model_policy(&request.model);
+        let body = generate_content_request_with_policy(request, &policy);
         let wire = serde_json::to_vec(&body).map_err(|_| GeminiError::UnexpectedResponse)?;
         let mut acc = GeminiStreamAccumulator::new(&request.model);
         let outcome = self.client.post_stream(
@@ -444,13 +436,17 @@ struct SystemInstruction {
 /// definitions live.
 #[cfg(test)]
 pub(crate) fn generate_content_request(request: &AiRequest) -> GenerateContentRequest {
-    generate_content_request_with_overrides(request, None, None)
+    let policy = crate::application::capabilities::prepare_db_less_model_policy(
+        PROVIDER_NAME,
+        &request.model,
+        None,
+    );
+    generate_content_request_with_policy(request, &policy)
 }
 
-fn generate_content_request_with_overrides(
+fn generate_content_request_with_policy(
     request: &AiRequest,
-    manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
-    manual_tools_overrides: Option<&BTreeMap<String, bool>>,
+    policy: &PreparedModelPolicy,
 ) -> GenerateContentRequest {
     let system = collect_system(&request.messages);
     let contents: Vec<GeminiContent> = request
@@ -475,18 +471,13 @@ fn generate_content_request_with_overrides(
             parts: request_parts(message),
         })
         .collect();
-    let tools_supported = crate::application::capabilities::resolve_wire_tools_supported(
-        PROVIDER_NAME,
-        &request.model,
-        manual_tools_overrides,
-    );
-    let tools = if request.tools.is_empty() || !tools_supported {
+    let eligible = policy.eligible_tools(&request.tools);
+    let tools = if eligible.is_empty() {
         Vec::new()
     } else {
         vec![GeminiTool {
-            function_declarations: request
-                .tools
-                .iter()
+            function_declarations: eligible
+                .into_iter()
                 .map(|tool| GeminiFunctionDeclaration {
                     name: tool.name.clone(),
                     description: tool.description.clone(),
@@ -502,13 +493,7 @@ fn generate_content_request_with_overrides(
         .model_config
         .as_ref()
         .and_then(|cfg| cfg.effort.as_deref());
-    let generation_config = crate::application::capabilities::resolve_wire_effort_for_connection(
-        PROVIDER_NAME,
-        &request.model,
-        raw_effort,
-        manual_effort_overrides,
-    )
-    .and_then(|effort| {
+    let generation_config = policy.resolve_wire_effort(raw_effort).and_then(|effort| {
         let thinking_level = match effort {
             ReasoningEffort::Low => "LOW",
             ReasoningEffort::Medium => "MEDIUM",
@@ -1444,8 +1429,7 @@ mod tests {
         let executor = GeminiExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(), // unreachable -> network failure
-            manual_effort_overrides: BTreeMap::new(),
-            manual_tools_overrides: BTreeMap::new(),
+            policy: None,
         };
         // The boundary surfaces the classified category (here: network), never a
         // Gemini-specific or secret-bearing type.
@@ -1462,8 +1446,7 @@ mod tests {
         let executor = GeminiExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(),
-            manual_effort_overrides: BTreeMap::new(),
-            manual_tools_overrides: BTreeMap::new(),
+            policy: None,
         };
         let credential = "sk-secret-example";
         let err = executor
@@ -2766,6 +2749,8 @@ mod tests {
 
     #[test]
     fn pr03_r2_gemini_manual_effort_overrides_gate_wire_thinking_config() {
+        use std::collections::BTreeMap;
+
         let req = AiRequest {
             provider: PROVIDER_NAME.to_string(),
             model: "custom-gemini-model".to_string(),
@@ -2784,17 +2769,19 @@ mod tests {
         };
         assert!(generate_content_request(&req).generation_config.is_none());
 
-        let mut overrides = BTreeMap::new();
-        overrides.insert(
-            "custom-gemini-model".to_string(),
-            vec!["low".to_string(), "high".to_string()],
-        );
-        let exec = GeminiExecutor::new().with_manual_effort_overrides(overrides);
-        let body = generate_content_request_with_overrides(
-            &req,
-            exec.manual_effort_overrides(),
-            exec.manual_tools_overrides(),
-        );
+        let policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                "custom-gemini-model".to_string(),
+                PreparedModelPolicy {
+                    sendable_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec = GeminiExecutor::new().with_execution_policy(policy);
+        let body = generate_content_request_with_policy(&req, &exec.model_policy(&req.model));
         let level = body
             .generation_config
             .and_then(|g| g.thinking_config)
@@ -2804,6 +2791,8 @@ mod tests {
 
     #[test]
     fn pr03_r3_gemini_tools_honor_resolved_denial_and_manual_override_with_stream_parity() {
+        use std::collections::BTreeMap;
+
         let mut req = AiRequest {
             provider: PROVIDER_NAME.to_string(),
             model: SUPPORTED_MODELS[0].to_string(),
@@ -2824,26 +2813,38 @@ mod tests {
         };
 
         // Manual denial omits tools.
-        let mut deny = BTreeMap::new();
-        deny.insert(req.model.clone(), false);
-        let exec_deny = GeminiExecutor::new().with_manual_tools_overrides(deny);
-        let body_deny = generate_content_request_with_overrides(
-            &req,
-            exec_deny.manual_effort_overrides(),
-            exec_deny.manual_tools_overrides(),
-        );
+        let deny_policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                req.model.clone(),
+                PreparedModelPolicy {
+                    supports_tools: false,
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec_deny = GeminiExecutor::new().with_execution_policy(deny_policy);
+        let body_deny =
+            generate_content_request_with_policy(&req, &exec_deny.model_policy(&req.model));
         assert!(body_deny.tools.is_empty());
 
         // Unlisted model with manual supports_tools=true serializes tools.
         req.model = "custom-gemini-proxy".to_string();
-        let mut allow = BTreeMap::new();
-        allow.insert("custom-gemini-proxy".to_string(), true);
-        let exec_allow = GeminiExecutor::new().with_manual_tools_overrides(allow);
-        let body_allow = generate_content_request_with_overrides(
-            &req,
-            exec_allow.manual_effort_overrides(),
-            exec_allow.manual_tools_overrides(),
-        );
+        let allow_policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                "custom-gemini-proxy".to_string(),
+                PreparedModelPolicy {
+                    supports_tools: true,
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec_allow = GeminiExecutor::new().with_execution_policy(allow_policy);
+        let body_allow =
+            generate_content_request_with_policy(&req, &exec_allow.model_policy(&req.model));
         assert_eq!(body_allow.tools.len(), 1);
     }
 }

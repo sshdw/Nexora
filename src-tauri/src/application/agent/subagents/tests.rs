@@ -1972,3 +1972,486 @@ fn pr03_r3_subagent_runner_receives_resolved_context_limit_and_usable_budget() {
     mgr.shutdown_and_join();
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn pr03_r5_parent_and_child_manual_only_anthropic_output_ceiling_matches_wire_and_budget() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use crate::application::capabilities::{
+        cache_api_metadata, clear_api_metadata_cache, prepare_run_execution_policy,
+        set_manual_override, EffortSelection, ModelCapabilityOverride, TEST_CACHE_MUTEX,
+    };
+    use crate::application::execution::{ExecutionSources, RequestExecutionService};
+    use crate::infrastructure::providers::metadata::{
+        ApiModelMetadata, ContextWindowSemantics, EffortSupport,
+    };
+    use crate::infrastructure::providers::registry::NexoraProviderExecutors;
+    use nexora_core::provider::{CredentialError, CredentialSource, UsableInputCapacity};
+
+    struct StubAnthropicCreds;
+    impl CredentialSource for StubAnthropicCreds {
+        fn exists(&self, _provider: &str) -> Result<bool, CredentialError> {
+            Ok(true)
+        }
+        fn read(&self, _provider: &str) -> Result<Option<String>, CredentialError> {
+            Ok(Some("sk-ant-test".to_string()))
+        }
+    }
+
+    let _cache_guard = TEST_CACHE_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    clear_api_metadata_cache();
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind anthropic loopback");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().expect("addr");
+    let captured: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_srv = Arc::clone(&captured);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+
+    let server = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = Vec::new();
+                    let mut hdr_end = None;
+                    let mut tmp = [0_u8; 4096];
+                    while hdr_end.is_none() {
+                        match stream.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                hdr_end =
+                                    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                            }
+                        }
+                    }
+                    let Some(body_start) = hdr_end else {
+                        continue;
+                    };
+                    let headers = String::from_utf8_lossy(&buf[..body_start]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < body_start + content_len {
+                        match stream.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    let body_slice = &buf[body_start..buf.len().min(body_start + content_len)];
+                    let json: serde_json::Value =
+                        serde_json::from_slice(body_slice).unwrap_or(serde_json::Value::Null);
+                    captured_srv.lock().unwrap().push(json);
+
+                    let sse = concat!(
+                        "data: {\"type\":\"message_start\",\"message\":{\"model\":\"pr03-r5-claude-16k\",\"usage\":{\"input_tokens\":120,\"output_tokens\":0}}}\n\n",
+                        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"anthropic 512 ok\"}}\n\n",
+                        "data: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":0,\"output_tokens\":12}}\n\n",
+                        "data: {\"type\":\"message_stop\"}\n\n",
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let ws = temp_dir("anthropic-512-parent-child");
+    let db = in_memory_database();
+    let model_id = "pr03-r5-claude-16k";
+
+    // Combined window W = 16,384, no API max_output_tokens, manual-only ceiling = 512.
+    cache_api_metadata(
+        "anthropic",
+        &[ApiModelMetadata {
+            model_id: model_id.to_string(),
+            context_window: Some(16_384),
+            context_window_semantics: Some(ContextWindowSemantics::Combined),
+            max_output_tokens: None,
+            supports_thinking: None,
+            effort_support: EffortSupport::Unknown,
+            supported_efforts: None,
+            reported_effort_evidence: None,
+            supports_attachments: Some(true),
+            supports_tools: Some(true),
+        }],
+    );
+    set_manual_override(
+        &db,
+        "anthropic",
+        model_id,
+        Some(ModelCapabilityOverride {
+            max_output_tokens: Some(512),
+            ..ModelCapabilityOverride::default()
+        }),
+    )
+    .expect("save manual 512 ceiling");
+
+    let policy = prepare_run_execution_policy(
+        Some(&db),
+        Some(&ws),
+        "anthropic",
+        model_id,
+        EffortSelection::Explicit(None),
+        None,
+    );
+    assert_eq!(
+        policy.model_policy.safe_input_capacity,
+        UsableInputCapacity::Known(15_872),
+        "16,384 combined window - 512 manual output ceiling must yield 15,872 input capacity"
+    );
+
+    let executors = Arc::new(
+        NexoraProviderExecutors::new()
+            .with_test_endpoint("anthropic", format!("http://{addr}/v1/messages")),
+    );
+    let executor = RequestExecutionService::with_sources(
+        &db,
+        ExecutionSources::with_test_sources(executors, Arc::new(StubAnthropicCreds)),
+    )
+    .resolve_executor_for("anthropic")
+    .expect("resolve anthropic executor");
+
+    // 1. Parent run through real Anthropic serializer sends `max_tokens: 512`.
+    let parent_ans = AgentRunner::new(executor.as_ref(), &ws)
+        .with_prepared_run_policy(&policy, model_id)
+        .run("anthropic", model_id, "sk-ant-test", "parent check")
+        .expect("parent run");
+    assert_eq!(parent_ans, "anthropic 512 ok");
+
+    // 2. Child `spawn_subagent` AND `send_subagent_message` continuation through
+    //    the same real Anthropic executor both send `max_tokens: 512` (never 1024).
+    let mgr = SubagentManager::new(SubagentManagerConfig {
+        parent_run_id: 88,
+        snapshot_origin: None,
+        db: Some(db.clone()),
+        executor: Arc::clone(&executor),
+        workspace_root: ws.clone(),
+        provider: "anthropic".to_string(),
+        model: model_id.to_string(),
+        effort: None,
+        credential: "sk-ant-test".to_string(),
+        parent_control: RunControl::new(),
+        parent_gate: ApprovalGate::new(AutonomyMode::FullAutonomous)
+            .with_access(AccessContext::fixed(AccessProfile::Standard)),
+        parent_preset: RunPreset::Coding,
+        parent_is_plan: false,
+        permission_store: None,
+        project_instructions: None,
+        run_flags: RunFlags::default(),
+        event_sender: None,
+        max_concurrency: 2,
+    });
+    let child_first = mgr
+        .dispatch_tool("spawn_subagent", r#"{"task":"child pass 1","wait":true}"#)
+        .expect("child spawn");
+    assert!(
+        child_first.contains("\"status\":\"completed\""),
+        "got {child_first}"
+    );
+
+    let child_cont = mgr
+        .dispatch_tool(
+            "send_subagent_message",
+            r#"{"subagent_id":"sub-1","message":"child pass 2","wait":true}"#,
+        )
+        .expect("child continuation");
+    assert!(
+        child_cont.contains("\"status\":\"completed\""),
+        "got {child_cont}"
+    );
+
+    let bodies = captured.lock().unwrap();
+    assert_eq!(
+        bodies.len(),
+        3,
+        "expected parent + child initial + child continuation"
+    );
+    for (idx, body) in bodies.iter().enumerate() {
+        assert_eq!(
+            body["max_tokens"],
+            serde_json::json!(512),
+            "turn {idx} must serialize clamped manual ceiling max_tokens=512, got {}",
+            body["max_tokens"]
+        );
+    }
+
+    // 3. Reserve continuity check for child policies at 20,000 -> 15,000 and 20,001 -> 15,001.
+    cache_api_metadata(
+        "openai",
+        &[
+            ApiModelMetadata {
+                model_id: "pr03-r5-child-w20000".to_string(),
+                context_window: Some(20_000),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                max_output_tokens: None,
+                supports_thinking: None,
+                effort_support: EffortSupport::Unknown,
+                supported_efforts: None,
+                reported_effort_evidence: None,
+                supports_attachments: None,
+                supports_tools: Some(true),
+            },
+            ApiModelMetadata {
+                model_id: "pr03-r5-child-w20001".to_string(),
+                context_window: Some(20_001),
+                context_window_semantics: Some(ContextWindowSemantics::Combined),
+                max_output_tokens: None,
+                supports_thinking: None,
+                effort_support: EffortSupport::Unknown,
+                supported_efforts: None,
+                reported_effort_evidence: None,
+                supports_attachments: None,
+                supports_tools: Some(true),
+            },
+        ],
+    );
+    let p20000 = prepare_run_execution_policy(
+        Some(&db),
+        Some(&ws),
+        "openai",
+        "pr03-r5-child-w20000",
+        EffortSelection::Explicit(None),
+        None,
+    );
+    let p20001 = prepare_run_execution_policy(
+        Some(&db),
+        Some(&ws),
+        "openai",
+        "pr03-r5-child-w20001",
+        EffortSelection::Explicit(None),
+        None,
+    );
+    assert_eq!(
+        p20000.model_policy.safe_input_capacity,
+        UsableInputCapacity::Known(15_000)
+    );
+    assert_eq!(
+        p20001.model_policy.safe_input_capacity,
+        UsableInputCapacity::Known(15_001)
+    );
+
+    mgr.shutdown_and_join();
+    stop.store(true, Ordering::SeqCst);
+    let _ = server.join();
+    clear_api_metadata_cache();
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn pr03_r5_child_compat_tool_projection_matches_endpoint_toggle_and_wire() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use crate::application::capabilities::{
+        cache_api_metadata, clear_api_metadata_cache, set_manual_override, ModelCapabilityOverride,
+        TEST_CACHE_MUTEX,
+    };
+    use crate::application::compat::CompatEndpointService;
+    use crate::application::execution::{ExecutionSources, RequestExecutionService};
+    use crate::infrastructure::providers::metadata::{
+        ApiModelMetadata, ContextWindowSemantics, EffortSupport,
+    };
+    use crate::infrastructure::providers::openai::CompatConfig;
+    use crate::infrastructure::providers::registry::provider_executors;
+    use nexora_core::provider::{CredentialError, CredentialSource, OPENAI_COMPAT_NAME};
+
+    struct StubCompatCreds;
+    impl CredentialSource for StubCompatCreds {
+        fn exists(&self, _provider: &str) -> Result<bool, CredentialError> {
+            Ok(true)
+        }
+        fn read(&self, _provider: &str) -> Result<Option<String>, CredentialError> {
+            Ok(Some("compat-child-key".to_string()))
+        }
+    }
+
+    let _cache_guard = TEST_CACHE_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    clear_api_metadata_cache();
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind compat child loopback");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().expect("addr");
+    let captured: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_srv = Arc::clone(&captured);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+
+    let server = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = Vec::new();
+                    let mut hdr_end = None;
+                    let mut tmp = [0_u8; 4096];
+                    while hdr_end.is_none() {
+                        match stream.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                hdr_end =
+                                    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                            }
+                        }
+                    }
+                    let Some(body_start) = hdr_end else {
+                        continue;
+                    };
+                    let headers = String::from_utf8_lossy(&buf[..body_start]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < body_start + content_len {
+                        match stream.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    let body_slice = &buf[body_start..buf.len().min(body_start + content_len)];
+                    let json: serde_json::Value =
+                        serde_json::from_slice(body_slice).unwrap_or(serde_json::Value::Null);
+                    captured_srv.lock().unwrap().push(json);
+
+                    let sse = "data: {\"id\":\"1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"child compat ok\"}}]}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let ws = temp_dir("child-compat-tools");
+    let db = in_memory_database();
+    let model_id = "pr03-r5-child-compat-m1";
+
+    // Endpoint `supports_tools = false`, cached API `supports_tools = Some(true)`,
+    // tight safe_input_capacity = 1,000 (W=1,400, max_output=400). Because no per-model
+    // manual override is set on `supports_tools`, the compat endpoint toggle (`false`)
+    // governs both serializer AND child runner accounting, so the 1,000-token child
+    // opening fits without charging ~1,800 tokens of omitted tool schemas.
+    CompatEndpointService::new(&db)
+        .write_config(&CompatConfig {
+            base_url: format!("http://{addr}/v1/chat/completions"),
+            model: model_id.to_string(),
+            organization: None,
+            headers: Vec::new(),
+            supports_tools: false,
+        })
+        .expect("save compat");
+    cache_api_metadata(
+        OPENAI_COMPAT_NAME,
+        &[ApiModelMetadata {
+            model_id: model_id.to_string(),
+            context_window: Some(1_400),
+            context_window_semantics: Some(ContextWindowSemantics::Combined),
+            max_output_tokens: Some(400),
+            supports_thinking: None,
+            effort_support: EffortSupport::Unknown,
+            supported_efforts: None,
+            reported_effort_evidence: None,
+            supports_attachments: None,
+            supports_tools: Some(true),
+        }],
+    );
+    // Unrelated field override ensures `has_manual_override` does NOT falsely mark
+    // `supports_tools` as manually overridden.
+    set_manual_override(
+        &db,
+        OPENAI_COMPAT_NAME,
+        model_id,
+        Some(ModelCapabilityOverride {
+            supports_attachments: Some(true),
+            ..ModelCapabilityOverride::default()
+        }),
+    )
+    .expect("save unrelated override");
+
+    let executor = RequestExecutionService::with_sources(
+        &db,
+        ExecutionSources::with_test_sources(provider_executors(), Arc::new(StubCompatCreds)),
+    )
+    .resolve_executor_for(OPENAI_COMPAT_NAME)
+    .expect("resolve compat executor");
+
+    let mgr = SubagentManager::new(SubagentManagerConfig {
+        parent_run_id: 99,
+        snapshot_origin: None,
+        db: Some(db),
+        executor,
+        workspace_root: ws.clone(),
+        provider: OPENAI_COMPAT_NAME.to_string(),
+        model: model_id.to_string(),
+        effort: None,
+        credential: "compat-child-key".to_string(),
+        parent_control: RunControl::new(),
+        parent_gate: ApprovalGate::new(AutonomyMode::FullAutonomous)
+            .with_access(AccessContext::fixed(AccessProfile::Standard)),
+        parent_preset: RunPreset::Coding,
+        parent_is_plan: false,
+        permission_store: None,
+        project_instructions: None,
+        run_flags: RunFlags::default(),
+        event_sender: None,
+        max_concurrency: 2,
+    });
+    let out = mgr
+        .dispatch_tool("spawn_subagent", r#"{"task":"concise check","wait":true}"#)
+        .expect("child compat spawn");
+    assert!(
+        out.contains("\"status\":\"completed\""),
+        "child compat run with endpoint supports_tools=false must fit 1,000-token budget, got: {out}"
+    );
+    let bodies = captured.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert!(
+        bodies[0].get("tools").is_none(),
+        "child compat wire body must omit tools when endpoint toggle is false"
+    );
+
+    mgr.shutdown_and_join();
+    stop.store(true, Ordering::SeqCst);
+    let _ = server.join();
+    clear_api_metadata_cache();
+    let _ = fs::remove_dir_all(&ws);
+}

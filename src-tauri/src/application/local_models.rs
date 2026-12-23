@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use nexora_core::provider::{ExecutorError, SharedExecutor};
+use nexora_core::provider::{ExecutorError, LocalEndpoint};
 
 use crate::infrastructure::database::Database;
 use crate::infrastructure::providers::catalog::local::{
@@ -23,17 +23,14 @@ use crate::infrastructure::providers::catalog::local::{
 };
 use crate::infrastructure::providers::local::setup_evidence;
 use crate::infrastructure::providers::local::{
-    build_local_executor, clamp_local_inference_timeout, generic, is_validated_loopback_endpoint,
-    llamacpp, lmstudio, ollama, validate_local_endpoint, DiscoveredLocalModel, LocalDiscoveryError,
-    LocalEndpointError, ValidatedLocalEndpoint,
+    clamp_local_inference_timeout, generic, is_validated_loopback_endpoint, llamacpp, lmstudio,
+    ollama, validate_local_endpoint, DiscoveredLocalModel, LocalDiscoveryError, LocalEndpointError,
+    ValidatedLocalEndpoint,
 };
 use crate::infrastructure::providers::metadata::ApiModelMetadata;
 use crate::infrastructure::providers::transport::TransportProbeError;
 
-use super::capabilities::{
-    cache_api_metadata, manual_effort_overrides_for_connection,
-    manual_tools_overrides_for_connection, ConnectionTestCategory, ConnectionTestResult,
-};
+use super::capabilities::{cache_api_metadata, ConnectionTestCategory, ConnectionTestResult};
 use super::providers::ProviderService;
 use super::settings::SettingsService;
 
@@ -78,26 +75,6 @@ fn effective_local_base_url(db: &Database, provider: &str) -> Result<String, Loc
         .ok_or(LocalEndpointError::EmptyOrTooLong)
 }
 
-/// True when the user configured a custom base URL, timeout, or manual
-/// `supports_tools` override for `provider` in `app_settings`.
-#[must_use]
-pub(crate) fn has_custom_local_settings(db: &Database, provider: &str) -> bool {
-    let settings = SettingsService::new(db);
-    let has_url = settings
-        .read(&local_base_url_key(provider))
-        .ok()
-        .flatten()
-        .is_some_and(|s| !s.trim().is_empty());
-    let has_timeout = settings
-        .read(&local_timeout_secs_key(provider))
-        .ok()
-        .flatten()
-        .is_some_and(|s| !s.trim().is_empty());
-    let has_tools_override = !manual_tools_overrides_for_connection(db, provider).is_empty();
-    let has_effort_override = !manual_effort_overrides_for_connection(db, provider).is_empty();
-    has_url || has_timeout || has_tools_override || has_effort_override
-}
-
 /// Resolve the effective inference timeout for a local provider identity
 /// (default `300s`, clamped up to `600s`).
 #[must_use]
@@ -124,23 +101,20 @@ pub(crate) fn is_keyless_eligible(db: &Database, provider: &str) -> bool {
     effective_local_endpoint(db, provider).is_ok_and(|ep| ep.is_loopback)
 }
 
-/// Build a validated dynamic local executor for `provider` from `app_settings`.
-pub(crate) fn build_local_executor_for(
+/// Resolve and validate the [`LocalEndpoint`] configuration for `provider`
+/// from `app_settings` (or the runtime's default loopback URL).
+pub(crate) fn resolve_local_endpoint_config(
     db: &Database,
     provider: &str,
-) -> Result<SharedExecutor, LocalEndpointError> {
+) -> Result<LocalEndpoint, LocalEndpointError> {
     let endpoint = effective_local_endpoint(db, provider)?;
     let timeout = effective_local_timeout(db, provider);
-    let tools_overrides = manual_tools_overrides_for_connection(db, provider);
-    let effort_overrides = manual_effort_overrides_for_connection(db, provider);
-    build_local_executor(
-        provider,
-        &endpoint,
-        Some(timeout),
-        tools_overrides,
-        effort_overrides,
-    )
-    .ok_or(LocalEndpointError::InvalidSyntax)
+    Ok(LocalEndpoint {
+        base_url: endpoint.base_url,
+        is_loopback: endpoint.is_loopback,
+        pinned_host: endpoint.pinned_host,
+        timeout: Some(timeout),
+    })
 }
 
 #[derive(Debug, Clone)]

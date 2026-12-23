@@ -14,11 +14,13 @@
 //! unregistered name resolves to nothing — there is deliberately no fallback
 //! to an arbitrary available provider.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use nexora_core::provider::{
-    CompatEndpoint, CredentialSource, ExecutorRegistry, ProviderExecutorResolver, SharedExecutor,
+    CompatEndpoint, CredentialSource, ExecutorRegistry, LocalEndpoint, PreparedConnectionPolicy,
+    ProviderExecutorResolver, SharedExecutor,
 };
 
 use super::anthropic::{AnthropicExecutor, PROVIDER_NAME as ANTHROPIC_PROVIDER_NAME};
@@ -27,13 +29,17 @@ use super::catalog::openai::OPENAI_COMPAT_PRESETS;
 use super::chatgpt_plan::{ChatGptPlanExecutor, PROVIDER_NAME as CHATGPT_PLAN_PROVIDER};
 use super::credentials::CredentialStore;
 use super::gemini::{GeminiExecutor, PROVIDER_NAME as GEMINI_PROVIDER_NAME};
-use super::local::chat_completions_url;
+use super::local::{build_local_executor_with_policy, chat_completions_url};
 use super::openai::{CompatConfig, OpenAiExecutor, COMPAT_NAME, PROVIDER_NAME};
 
 /// The concrete resolver installed by the composition root: the built-in
 /// provider registry plus the user-configured-endpoint executor builder.
 pub(crate) struct NexoraProviderExecutors {
     registry: ExecutorRegistry,
+    #[cfg(test)]
+    endpoint_overrides: BTreeMap<String, String>,
+    #[cfg(test)]
+    plan_test_transport: Option<(String, String)>,
 }
 
 impl NexoraProviderExecutors {
@@ -71,7 +77,36 @@ impl NexoraProviderExecutors {
                 registry = registry.with_executor(local_provider.name, Arc::new(executor));
             }
         }
-        Self { registry }
+        Self {
+            registry,
+            #[cfg(test)]
+            endpoint_overrides: BTreeMap::new(),
+            #[cfg(test)]
+            plan_test_transport: None,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_test_endpoint(
+        mut self,
+        provider: &str,
+        endpoint: impl Into<String>,
+    ) -> Self {
+        self.endpoint_overrides
+            .insert(provider.to_string(), endpoint.into());
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_test_plan_transport(
+        mut self,
+        endpoint: impl Into<String>,
+        bearer: impl Into<String>,
+    ) -> Self {
+        self.plan_test_transport = Some((endpoint.into(), bearer.into()));
+        self
     }
 }
 
@@ -86,8 +121,48 @@ impl ProviderExecutorResolver for NexoraProviderExecutors {
         self.registry.resolve(name)
     }
 
+    fn resolve_with_policy(
+        &self,
+        name: &str,
+        policy: &PreparedConnectionPolicy,
+    ) -> Option<SharedExecutor> {
+        #[cfg(test)]
+        if name == CHATGPT_PLAN_PROVIDER {
+            if let Some((ref endpoint, ref bearer)) = self.plan_test_transport {
+                return Some(Arc::new(
+                    ChatGptPlanExecutor::with_test_transport(endpoint.clone(), bearer.clone())
+                        .with_execution_policy(policy.clone()),
+                ));
+            }
+        }
+        #[cfg(test)]
+        let test_ep = self.endpoint_overrides.get(name).cloned();
+        #[cfg(not(test))]
+        let test_ep: Option<String> = None;
+
+        build_remote_executor_with_policy(name, policy.clone(), test_ep)
+            .or_else(|| self.registry.resolve(name))
+    }
+
     fn compat_executor(&self, config: &CompatEndpoint) -> SharedExecutor {
-        build_compat_executor(config, BTreeMap::new(), BTreeMap::new())
+        build_compat_executor_with_policy(config, None)
+    }
+
+    fn compat_executor_with_policy(
+        &self,
+        config: &CompatEndpoint,
+        policy: &PreparedConnectionPolicy,
+    ) -> SharedExecutor {
+        build_compat_executor_with_policy(config, Some(policy.clone()))
+    }
+
+    fn local_executor_with_policy(
+        &self,
+        name: &str,
+        endpoint: &LocalEndpoint,
+        policy: &PreparedConnectionPolicy,
+    ) -> Option<SharedExecutor> {
+        build_local_executor_with_policy(name, endpoint, policy.clone())
     }
 }
 
@@ -100,64 +175,57 @@ pub(crate) fn provider_executors() -> Arc<dyn ProviderExecutorResolver> {
 }
 
 /// Construct a remote executor (`openai`, `chatgpt_subscription`, `anthropic`,
-/// `gemini`, or any preset in [`OPENAI_COMPAT_PRESETS`]) with DB-resolved
-/// manual `supported_efforts` overrides attached.
+/// `gemini`, or any preset in [`OPENAI_COMPAT_PRESETS`]) configured with an
+/// immutable [`PreparedConnectionPolicy`].
 #[must_use]
-pub(crate) fn build_remote_executor(
+pub(crate) fn build_remote_executor_with_policy(
     name: &str,
-    manual_effort_overrides: BTreeMap<String, Vec<String>>,
-    manual_tools_overrides: BTreeMap<String, bool>,
+    policy: PreparedConnectionPolicy,
+    endpoint_override: Option<String>,
 ) -> Option<SharedExecutor> {
     if name == PROVIDER_NAME {
-        return Some(Arc::new(
-            OpenAiExecutor::new()
-                .with_manual_effort_overrides(manual_effort_overrides)
-                .with_manual_tools_overrides(manual_tools_overrides),
-        ));
+        let exec = match endpoint_override {
+            Some(ep) => OpenAiExecutor::with_endpoint(ep),
+            None => OpenAiExecutor::new(),
+        };
+        return Some(Arc::new(exec.with_execution_policy(policy)));
     }
     if name == CHATGPT_PLAN_PROVIDER {
         return Some(Arc::new(
-            ChatGptPlanExecutor::new()
-                .with_manual_effort_overrides(manual_effort_overrides)
-                .with_manual_tools_overrides(manual_tools_overrides),
+            ChatGptPlanExecutor::new().with_execution_policy(policy),
         ));
     }
     if name == ANTHROPIC_PROVIDER_NAME {
-        return Some(Arc::new(
-            AnthropicExecutor::new()
-                .with_manual_effort_overrides(manual_effort_overrides)
-                .with_manual_tools_overrides(manual_tools_overrides),
-        ));
+        let exec = match endpoint_override {
+            Some(ep) => AnthropicExecutor::with_endpoint_for_registry(ep),
+            None => AnthropicExecutor::new(),
+        };
+        return Some(Arc::new(exec.with_execution_policy(policy)));
     }
     if name == GEMINI_PROVIDER_NAME {
-        return Some(Arc::new(
-            GeminiExecutor::new()
-                .with_manual_effort_overrides(manual_effort_overrides)
-                .with_manual_tools_overrides(manual_tools_overrides),
-        ));
+        let exec = match endpoint_override {
+            Some(ep) => GeminiExecutor::with_endpoint_for_registry(ep),
+            None => GeminiExecutor::new(),
+        };
+        return Some(Arc::new(exec.with_execution_policy(policy)));
     }
     let preset = OPENAI_COMPAT_PRESETS.iter().find(|p| p.name == name)?;
+    let ep = endpoint_override.unwrap_or_else(|| preset.endpoint.to_string());
     let executor = if preset.extra_headers.is_empty() {
-        OpenAiExecutor::compatible(preset.name, preset.endpoint.to_string())
+        OpenAiExecutor::compatible(preset.name, ep)
     } else {
-        OpenAiExecutor::compatible_with_headers(
-            preset.name,
-            preset.endpoint.to_string(),
-            preset.extra_headers,
-        )
+        OpenAiExecutor::compatible_with_headers(preset.name, ep, preset.extra_headers)
     }
-    .with_manual_effort_overrides(manual_effort_overrides)
-    .with_manual_tools_overrides(manual_tools_overrides);
+    .with_execution_policy(policy);
     Some(Arc::new(executor))
 }
 
-/// Construct the user-configured `openai_compat` executor with DB-resolved
-/// manual `supported_efforts` and `supports_tools` overrides attached.
+/// Construct the user-configured `openai_compat` executor with an optional
+/// immutable [`PreparedConnectionPolicy`].
 #[must_use]
-pub(crate) fn build_compat_executor(
+pub(crate) fn build_compat_executor_with_policy(
     config: &CompatEndpoint,
-    manual_effort_overrides: BTreeMap<String, Vec<String>>,
-    manual_tools_overrides: BTreeMap<String, bool>,
+    policy: Option<PreparedConnectionPolicy>,
 ) -> SharedExecutor {
     let shim = CompatConfig {
         base_url: config.endpoint.clone(),
@@ -166,11 +234,12 @@ pub(crate) fn build_compat_executor(
         headers: config.headers.clone(),
         supports_tools: config.supports_tools,
     };
-    Arc::new(
-        OpenAiExecutor::compatible_with_config(COMPAT_NAME, &shim)
-            .with_manual_effort_overrides(manual_effort_overrides)
-            .with_manual_tools_overrides(manual_tools_overrides),
-    )
+    let exec = OpenAiExecutor::compatible_with_config(COMPAT_NAME, &shim);
+    let exec = match policy {
+        Some(p) => exec.with_execution_policy(p),
+        None => exec,
+    };
+    Arc::new(exec)
 }
 
 /// Build the process-wide execution sources for the composition root: the
@@ -293,7 +362,8 @@ mod tests {
     }
 
     #[test]
-    fn pr03_r2_build_remote_and_compat_executors_cover_all_remote_providers() {
+    fn pr03_r5_resolver_configures_all_remote_compat_and_local_providers_with_policy() {
+        let r = registry();
         for name in [
             "openai",
             "chatgpt_subscription",
@@ -305,24 +375,37 @@ mod tests {
             "nvidia",
             "openrouter",
         ] {
-            let mut overrides = BTreeMap::new();
-            overrides.insert("custom-model".to_string(), vec!["low".to_string()]);
+            let policy = PreparedConnectionPolicy {
+                connection_id: name.to_string(),
+                ..PreparedConnectionPolicy::default()
+            };
             assert!(
-                build_remote_executor(name, overrides, BTreeMap::new()).is_some(),
-                "remote executor must build for {name}"
+                r.resolve_with_policy(name, &policy).is_some(),
+                "remote executor must resolve with policy for {name}"
             );
         }
-        assert!(
-            build_remote_executor("unknown-provider", BTreeMap::new(), BTreeMap::new()).is_none()
-        );
+        assert!(r
+            .resolve_with_policy("unknown-provider", &PreparedConnectionPolicy::default())
+            .is_none());
         let cfg = CompatEndpoint {
             endpoint: "https://example.com/v1/chat/completions".to_string(),
             organization: None,
             headers: Vec::new(),
             supports_tools: true,
         };
-        let mut overrides = BTreeMap::new();
-        overrides.insert("custom-model".to_string(), vec!["high".to_string()]);
-        let _compat = build_compat_executor(&cfg, overrides, BTreeMap::new());
+        let _compat = r.compat_executor_with_policy(&cfg, &PreparedConnectionPolicy::default());
+        let local_ep = LocalEndpoint {
+            base_url: "http://127.0.0.1:8000".to_string(),
+            is_loopback: true,
+            pinned_host: None,
+            timeout: None,
+        };
+        assert!(r
+            .local_executor_with_policy(
+                "local_openai_compatible",
+                &local_ep,
+                &PreparedConnectionPolicy::default()
+            )
+            .is_some());
     }
 }

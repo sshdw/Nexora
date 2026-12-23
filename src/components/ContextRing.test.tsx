@@ -233,6 +233,134 @@ describe("context ring — unknown / zero window handling", () => {
       view2.container.querySelector('[data-slot="tooltip-bubble"]')
     ).toHaveTextContent("Context · 512 / Unknown");
   });
+
+  it("known_zero_capacity_renders_exhausted_not_missing_usage", async () => {
+    // 1. Backend-shaped known-zero capacity DTO (e.g. Anthropic combined W=1024,
+    //    default max_tokens=1024 -> safe_input_capacity=0) with recorded usage=512.
+    mockStats.mockResolvedValueOnce(
+      stats({
+        provider: "anthropic",
+        provider_display: "Anthropic",
+        model: "claude-tiny-1024",
+        context_window: 1_024,
+        context_limit: 1_024,
+        safe_input_capacity: 0,
+        context_window_provenance: "api_metadata",
+        total_tokens: 512,
+        input_tokens: 512,
+        output_tokens: 0,
+        usage_percent: 0,
+        has_token_data: true,
+      })
+    );
+    const exhaustedView = renderRing();
+    const exhaustedTrigger = await screen.findByRole("button", {
+      name: "Context window: Exhausted (0 available)",
+    });
+    expect(exhaustedTrigger).toHaveAttribute("data-context", "exhausted");
+    const exhaustedTooltip = exhaustedView.container.querySelector(
+      '[data-slot="tooltip-bubble"]'
+    );
+    expect(exhaustedTooltip).toHaveTextContent("Context · 512 / 0 (exhausted)");
+    expect(exhaustedTooltip).not.toHaveTextContent("No token usage yet");
+    expect(exhaustedTooltip).not.toHaveTextContent("1K");
+    const exhaustedSvg = exhaustedView.container.querySelector(
+      "svg[data-state='na']"
+    );
+    expect(exhaustedSvg).not.toBeNull();
+    expect(exhaustedSvg?.querySelectorAll("circle")).toHaveLength(1);
+    exhaustedView.unmount();
+
+    // 2. Same known-zero capacity DTO before any turn usage is recorded:
+    //    still exhausted (0 available), never "No token usage yet" and never
+    //    fabricating a used-token count.
+    mockStats.mockResolvedValueOnce(
+      stats({
+        provider: "anthropic",
+        provider_display: "Anthropic",
+        model: "claude-tiny-1024",
+        context_window: 1_024,
+        context_limit: 1_024,
+        safe_input_capacity: 0,
+        context_window_provenance: "api_metadata",
+        total_tokens: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        usage_percent: 0,
+        has_token_data: false,
+      })
+    );
+    const zeroNoUsageView = renderRing();
+    const zeroNoUsageTrigger = await screen.findByRole("button", {
+      name: "Context window: Exhausted (0 available)",
+    });
+    expect(zeroNoUsageTrigger).toHaveAttribute("data-context", "exhausted");
+    expect(
+      zeroNoUsageView.container.querySelector('[data-slot="tooltip-bubble"]')
+    ).toHaveTextContent("Context · 0 available (exhausted)");
+    zeroNoUsageView.unmount();
+
+    // 3. Controls: no-usage positive window -> na; unknown capacity -> unknown;
+    //    positive capacity with usage -> value.
+    mockStats.mockResolvedValueOnce(
+      stats({
+        context_window: 200_000,
+        context_limit: 200_000,
+        safe_input_capacity: 180_000,
+        total_tokens: 0,
+        usage_percent: 0,
+        has_token_data: false,
+      })
+    );
+    const naControl = renderRing();
+    const naBtn = await screen.findByRole("button", {
+      name: "Context window: n/a",
+    });
+    expect(naBtn).toHaveAttribute("data-context", "na");
+    expect(
+      naControl.container.querySelector('[data-slot="tooltip-bubble"]')
+    ).toHaveTextContent("Context · No token usage yet");
+    naControl.unmount();
+
+    mockStats.mockResolvedValueOnce(
+      stats({
+        context_window: null,
+        context_limit: 0,
+        safe_input_capacity: null,
+        total_tokens: 512,
+        usage_percent: 0,
+        has_token_data: true,
+      })
+    );
+    const unknownControl = renderRing();
+    const unknownBtn = await screen.findByRole("button", {
+      name: "Context window: Unknown",
+    });
+    expect(unknownBtn).toHaveAttribute("data-context", "unknown");
+    expect(
+      unknownControl.container.querySelector('[data-slot="tooltip-bubble"]')
+    ).toHaveTextContent("Context · 512 / Unknown");
+    unknownControl.unmount();
+
+    mockStats.mockResolvedValueOnce(
+      stats({
+        context_window: 20_000,
+        context_limit: 20_000,
+        safe_input_capacity: 15_000,
+        total_tokens: 1_500,
+        usage_percent: 10,
+        has_token_data: true,
+      })
+    );
+    const posControl = renderRing();
+    const posBtn = await screen.findByRole("button", {
+      name: "Context window: 10% used",
+    });
+    expect(posBtn).toHaveAttribute("data-context", "value");
+    expect(
+      posControl.container.querySelector('[data-slot="tooltip-bubble"]')
+    ).toHaveTextContent("Context · 1.5K / 15K (10%)");
+  });
 });
 
 describe("formatCompactTokens & formatUsagePercent", () => {

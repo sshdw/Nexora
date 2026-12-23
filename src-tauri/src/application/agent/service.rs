@@ -53,9 +53,7 @@ use super::runner::AgentRunner;
 use crate::application::context_stats::context_limit_for;
 use crate::application::context_stats::conversation_context_stats_for_selection;
 use crate::application::conversations::ConversationService;
-use crate::application::execution::{
-    AiMessage, AiRequest, AiRole, ModelConfig, ProviderExecutor, ReasoningEffort, RequestError,
-};
+use crate::application::execution::{AiMessage, AiRequest, AiRole, ProviderExecutor, RequestError};
 use crate::application::routing::{RoutingService, TaskKind};
 use crate::infrastructure::database::Database;
 use crate::infrastructure::repository::agent_runs::{
@@ -627,25 +625,15 @@ pub(crate) fn resolve_effective_effort_for_workspace(
     provider: &str,
     model: &str,
 ) -> Option<String> {
-    let raw = crate::application::settings::resolve_effective_setting(
-        db,
+    crate::application::capabilities::prepare_run_execution_policy(
+        Some(db),
         workspace_root,
-        nexora_core::config::SELECTED_EFFORT_KEY,
+        provider,
+        model,
+        crate::application::capabilities::EffortSelection::RunOrWorkspace(None),
         None,
-    )?;
-    if ReasoningEffort::is_provider_default(&raw) {
-        return None;
-    }
-    let parsed = ReasoningEffort::parse(&raw)?;
-    if !crate::application::capabilities::adapter_supports_effort(provider, parsed) {
-        return None;
-    }
-    let caps = crate::application::capabilities::resolve_model_capabilities(db, provider, model);
-    let candidate = parsed.as_str();
-    caps.supported_efforts
-        .iter()
-        .any(|e| e == candidate)
-        .then(|| candidate.to_string())
+    )
+    .selected_effort
 }
 
 #[must_use]
@@ -656,12 +644,15 @@ pub(crate) fn resolve_effective_effort_for_run(
     model: &str,
     requested_effort: Option<&str>,
 ) -> Option<String> {
-    if let Some(raw) = requested_effort {
-        return crate::application::capabilities::resolve_requested_effort(
-            db, provider, model, raw,
-        );
-    }
-    resolve_effective_effort_for_workspace(db, workspace_root, provider, model)
+    crate::application::capabilities::prepare_run_execution_policy(
+        Some(db),
+        workspace_root,
+        provider,
+        model,
+        crate::application::capabilities::EffortSelection::RunOrWorkspace(requested_effort),
+        None,
+    )
+    .selected_effort
 }
 
 #[must_use]
@@ -1323,22 +1314,22 @@ fn spawn_run(
                 // and reports. Nothing here ever fails the run.
                 let audit_log = Arc::new(super::governance::AuditLog::new());
                 note_routing_fallback(&db, &workspace_root, &audit_log);
-                // Task T4 / M16 / PR 03 wiring: resolve authoritative model window
-                // and semantics-aware effective input budget from `(connection_id, model_id)`
-                // capabilities (`ManualOverride > ApiMetadata > BuiltInCatalog > Unknown(0)`).
-                // Unknown stays `0` (`None` budget) so proactive threshold compaction stays dormant.
-                let model_caps = crate::application::capabilities::resolve_model_capabilities(
-                    &db,
-                    run_request.provider.as_str(),
-                    run_request.model.as_str(),
-                );
-                let context_limit = model_caps.context_window.map_or(0, u64::from);
-                let requested_output =
-                    crate::application::capabilities::effective_requested_output_tokens(
+                // Task T4 / M16 / PR 03 R5 wiring: prepare ONE authoritative execution
+                // policy for `(connection_id, model_id)` carrying window knownness,
+                // safe usable input capacity, effective wire tools verdict (including
+                // `openai_compat` connection toggle precedence), selected effort, and
+                // effective output ceiling.
+                let prepared_policy =
+                    crate::application::capabilities::prepare_run_execution_policy(
+                        Some(&db),
+                        Some(&workspace_root),
                         run_request.provider.as_str(),
+                        run_request.model.as_str(),
+                        crate::application::capabilities::EffortSelection::RunOrWorkspace(
+                            requested_effort.as_deref(),
+                        ),
                         None,
                     );
-                let input_budget = model_caps.effective_input_budget(requested_output, 0);
                 let active_plan_text = RunPlanRepository::new(&db)
                     .list_for_conversation(run_request.conversation_id)
                     .ok()
@@ -1353,13 +1344,7 @@ fn spawn_run(
                         })
                     });
                 let mcp_cancel = control.token().clone();
-                let effective_effort = resolve_effective_effort_for_run(
-                    &db,
-                    Some(&workspace_root),
-                    &run_request.provider,
-                    &run_request.model,
-                    requested_effort.as_deref(),
-                );
+                let effective_effort = prepared_policy.selected_effort.clone();
                 let discovered_instructions =
                     match crate::application::project_dir::discover_instructions(
                         &workspace_root,
@@ -1414,9 +1399,7 @@ fn spawn_run(
                     .with_attachments(current_attachments)
                     .with_prompt_context(prompt_context)
                     .with_action_summary(action_summary)
-                    .with_context_limit(context_limit)
-                    .with_usable_input_budget(input_budget.safe_input_capacity)
-                    .with_tools_supported(model_caps.supports_tools)
+                    .with_prepared_run_policy(&prepared_policy, &run_request.model)
                     .with_run_flags(resolved_flags.run_flags())
                     .with_audit_log(Arc::clone(&audit_log))
                     .with_event_sender(tx_for_recorder.clone())
@@ -1443,26 +1426,6 @@ fn spawn_run(
                 }
                 if let Some(instructions) = discovered_instructions {
                     runner = runner.with_project_instructions(instructions);
-                }
-                let anthropic_capped_max_tokens = (run_request.provider
-                    == crate::infrastructure::providers::anthropic::PROVIDER_NAME)
-                    .then(|| {
-                        let default_max =
-                            crate::infrastructure::providers::anthropic::DEFAULT_MAX_TOKENS;
-                        model_caps
-                            .max_output_tokens
-                            .filter(|&cap| cap > 0 && cap < default_max)
-                    })
-                    .flatten();
-                if effective_effort.is_some() || anthropic_capped_max_tokens.is_some() {
-                    let mut cfg = ModelConfig::new(&run_request.model);
-                    if let Some(effort) = effective_effort {
-                        cfg = cfg.with_effort(Some(effort));
-                    }
-                    if let Some(max_tokens) = anthropic_capped_max_tokens {
-                        cfg = cfg.with_max_tokens(Some(max_tokens));
-                    }
-                    runner = runner.with_model_config(cfg);
                 }
                 if let Some(max_iterations) = run_request.max_iterations {
                     runner = runner.with_max_iterations(max_iterations);

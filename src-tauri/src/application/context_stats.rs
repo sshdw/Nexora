@@ -336,25 +336,25 @@ pub(crate) fn conversation_context_stats_for_selection(
         .or(model.as_deref())
         .or_else(|| runs.first().map(|r| r.model.as_str()));
 
-    let resolved_caps = match (effective_conn, effective_model) {
-        (Some(conn), Some(mod_id)) => {
-            Some(capabilities::resolve_model_capabilities(db, conn, mod_id))
-        }
+    let prepared = match (effective_conn, effective_model) {
+        (Some(conn), Some(mod_id)) => Some(capabilities::prepare_run_execution_policy(
+            Some(db),
+            None,
+            conn,
+            mod_id,
+            capabilities::EffortSelection::Explicit(None),
+            None,
+        )),
         _ => None,
     };
-    let requested_output =
-        effective_conn.and_then(|conn| capabilities::effective_requested_output_tokens(conn, None));
     let (context_window, context_window_provenance, context_window_semantics, input_budget) =
-        match &resolved_caps {
-            Some(caps) => {
-                let budget = caps.effective_input_budget(requested_output, 0);
-                (
-                    caps.context_window.map(u64::from),
-                    caps.field_provenance.context_window,
-                    budget.semantics,
-                    Some(budget),
-                )
-            }
+        match &prepared {
+            Some(policy) => (
+                policy.model_policy.context_window,
+                policy.capabilities.field_provenance.context_window,
+                policy.input_budget.semantics,
+                Some(policy.input_budget),
+            ),
             None => (None, CapabilityProvenance::Unknown, None, None),
         };
     let safe_input_capacity = input_budget.and_then(|b| b.safe_input_capacity);
@@ -1407,6 +1407,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn pr03_r4_known_zero_safe_input_capacity_stays_honest_instead_of_raw_window() {
         use crate::application::capabilities::{
             cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
@@ -1469,6 +1470,58 @@ mod tests {
             "known-zero safe_input_capacity must not divide by raw context_limit, got {}",
             stats.usage_percent
         );
+
+        // Continuity across 20_000 -> 20_001 and 80_000 reserve cap transitions propagates to stats DTO.
+        cache_api_metadata(
+            "openai",
+            &[
+                ApiModelMetadata {
+                    model_id: "win-20000".to_string(),
+                    context_window: Some(20_000),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+                ApiModelMetadata {
+                    model_id: "win-20001".to_string(),
+                    context_window: Some(20_001),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+                ApiModelMetadata {
+                    model_id: "win-80000".to_string(),
+                    context_window: Some(80_000),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+            ],
+        );
+        let s20000 = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("openai"),
+            Some("win-20000"),
+        )
+        .expect("20000 stats");
+        let s20001 = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("openai"),
+            Some("win-20001"),
+        )
+        .expect("20001 stats");
+        let s80000 = conversation_context_stats_for_selection(
+            &db,
+            conv_id,
+            Some("openai"),
+            Some("win-80000"),
+        )
+        .expect("80000 stats");
+        assert_eq!(s20000.safe_input_capacity, Some(15_000));
+        assert_eq!(s20000.reserved_output_tokens, Some(5_000));
+        assert_eq!(s20001.safe_input_capacity, Some(15_001));
+        assert_eq!(s20001.reserved_output_tokens, Some(5_000));
+        assert_eq!(s80000.safe_input_capacity, Some(60_000));
+        assert_eq!(s80000.reserved_output_tokens, Some(20_000));
 
         clear_api_metadata_cache();
     }

@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 use std::time::Duration;
 
 use nexora_core::provider::{
     AiAttachmentPayload, AiRequest, AiResponse, AiRole, CancellationToken, ExecutorError,
-    ProviderExecutor, ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
+    PreparedConnectionPolicy, PreparedModelPolicy, ProviderExecutor, StreamEvent, TokenUsage,
+    ToolCall, ToolDefinition,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -19,42 +20,49 @@ const TOOL_NAMESPACE: &str = "nexora";
 
 pub(crate) struct ChatGptPlanExecutor {
     http: Option<HttpClient>,
-    manual_effort_overrides: BTreeMap<String, Vec<String>>,
-    manual_tools_overrides: BTreeMap<String, bool>,
+    policy: Option<PreparedConnectionPolicy>,
+    #[cfg(test)]
+    test_transport: Option<(String, String)>,
 }
 
 impl ChatGptPlanExecutor {
     pub(crate) fn new() -> Self {
         Self {
             http: HttpClient::single_stream_attempt(),
-            manual_effort_overrides: BTreeMap::new(),
-            manual_tools_overrides: BTreeMap::new(),
+            policy: None,
+            #[cfg(test)]
+            test_transport: None,
         }
     }
 
-    /// Attach DB-resolved manual `supported_efforts` overrides (`model_id -> efforts`).
+    #[cfg(test)]
     #[must_use]
-    pub(crate) fn with_manual_effort_overrides(
-        mut self,
-        overrides: BTreeMap<String, Vec<String>>,
-    ) -> Self {
-        self.manual_effort_overrides = overrides;
+    pub(crate) fn with_test_transport(endpoint: String, bearer: String) -> Self {
+        Self {
+            http: HttpClient::single_stream_attempt(),
+            policy: None,
+            test_transport: Some((endpoint, bearer)),
+        }
+    }
+
+    /// Attach the prepared connection execution policy snapshot.
+    #[must_use]
+    pub(crate) fn with_execution_policy(mut self, policy: PreparedConnectionPolicy) -> Self {
+        self.policy = Some(policy);
         self
     }
 
-    /// Attach DB-resolved manual `supports_tools` overrides (`model_id -> bool`).
-    #[must_use]
-    pub(crate) fn with_manual_tools_overrides(mut self, overrides: BTreeMap<String, bool>) -> Self {
-        self.manual_tools_overrides = overrides;
-        self
-    }
-
-    fn manual_effort_overrides(&self) -> Option<&BTreeMap<String, Vec<String>>> {
-        (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides)
-    }
-
-    fn manual_tools_overrides(&self) -> Option<&BTreeMap<String, bool>> {
-        (!self.manual_tools_overrides.is_empty()).then_some(&self.manual_tools_overrides)
+    fn model_policy(&self, model: &str) -> Cow<'_, PreparedModelPolicy> {
+        if let Some(ref policy) = self.policy {
+            return Cow::Borrowed(policy.for_model(model));
+        }
+        Cow::Owned(
+            crate::application::capabilities::prepare_db_less_model_policy(
+                PROVIDER_NAME,
+                model,
+                None,
+            ),
+        )
     }
 
     fn send(
@@ -69,12 +77,9 @@ impl ChatGptPlanExecutor {
             return Err(ExecutorError::Authentication);
         }
         let http = self.http.as_ref().ok_or(ExecutorError::Network)?;
-        let body = serde_json::to_vec(&request_body_with_overrides(
-            request,
-            self.manual_effort_overrides(),
-            self.manual_tools_overrides(),
-        )?)
-        .map_err(|_| ExecutorError::InvalidRequest)?;
+        let policy = self.model_policy(&request.model);
+        let (wire_json, advertised_tools) = request_body_with_policy(request, &policy)?;
+        let body = serde_json::to_vec(&wire_json).map_err(|_| ExecutorError::InvalidRequest)?;
         let exchange = http.post_stream(
             token,
             &PostRequest {
@@ -91,7 +96,9 @@ impl ChatGptPlanExecutor {
                 match event {
                     PlanEvent::Text { delta } => on_event(StreamEvent::TextDelta(delta)),
                     PlanEvent::Completed { response } => {
-                        let result = response.into_response(request).map_err(StreamEnd::Failed)?;
+                        let result = response
+                            .into_response(&advertised_tools)
+                            .map_err(StreamEnd::Failed)?;
                         return Err(StreamEnd::Completed(result));
                     }
                     PlanEvent::Failed { response } => {
@@ -148,6 +155,13 @@ impl ProviderExecutor for ChatGptPlanExecutor {
         }
         if token.is_cancelled() {
             return Err(ExecutorError::Cancelled);
+        }
+        #[cfg(test)]
+        if let Some((ref endpoint, ref bearer)) = self.test_transport {
+            if credential.is_empty() {
+                return Err(ExecutorError::Authentication);
+            }
+            return self.send(endpoint, request, bearer, token, on_event);
         }
         let call =
             chatgpt_oauth::authorize_call(credential, &request.model, token).map_err(|err| {
@@ -249,14 +263,18 @@ fn encode_input_message(
 
 #[cfg(test)]
 fn request_body(request: &AiRequest) -> Result<Value, ExecutorError> {
-    request_body_with_overrides(request, None, None)
+    let policy = crate::application::capabilities::prepare_db_less_model_policy(
+        PROVIDER_NAME,
+        &request.model,
+        None,
+    );
+    request_body_with_policy(request, &policy).map(|(body, _)| body)
 }
 
-fn request_body_with_overrides(
-    request: &AiRequest,
-    manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
-    manual_tools_overrides: Option<&BTreeMap<String, bool>>,
-) -> Result<Value, ExecutorError> {
+fn request_body_with_policy<'a>(
+    request: &'a AiRequest,
+    policy: &PreparedModelPolicy,
+) -> Result<(Value, Vec<&'a ToolDefinition>), ExecutorError> {
     let mut input = Vec::new();
     for message in request.messages.iter() {
         encode_input_message(&mut input, message)?;
@@ -267,27 +285,13 @@ fn request_body_with_overrides(
         if config.temperature.is_some() || config.max_tokens.is_some() {
             return Err(ExecutorError::InvalidRequest);
         }
-        if let Some(effort) = config.effort.as_deref() {
-            if !ReasoningEffort::is_provider_default(effort) {
-                let effort = crate::application::capabilities::resolve_wire_effort_for_connection(
-                    PROVIDER_NAME,
-                    &request.model,
-                    Some(effort),
-                    manual_effort_overrides,
-                )
-                .ok_or(ExecutorError::InvalidRequest)?;
-                payload["reasoning"] = json!({"effort": effort.as_str()});
-            }
+        if let Some(effort) = policy.validate_explicit_wire_effort(config.effort.as_deref())? {
+            payload["reasoning"] = json!({"effort": effort.as_str()});
         }
     }
-    let tools_supported = crate::application::capabilities::resolve_wire_tools_supported(
-        PROVIDER_NAME,
-        &request.model,
-        manual_tools_overrides,
-    );
-    if tools_supported && !request.tools.is_empty() {
-        let tools: Vec<_> = request
-            .tools
+    let eligible = policy.eligible_tools(&request.tools);
+    if !eligible.is_empty() {
+        let tools: Vec<_> = eligible
             .iter()
             .map(|tool| {
                 json!({
@@ -304,7 +308,7 @@ fn request_body_with_overrides(
             "description": "Tools provided by Nexora", "tools": tools,
         }]);
     }
-    Ok(payload)
+    Ok((payload, eligible))
 }
 
 #[derive(Deserialize)]
@@ -385,7 +389,10 @@ enum OutputContent {
 }
 
 impl CompletedTurn {
-    fn into_response(self, request: &AiRequest) -> Result<AiResponse, ExecutorError> {
+    fn into_response(
+        self,
+        advertised_tools: &[&ToolDefinition],
+    ) -> Result<AiResponse, ExecutorError> {
         let mut text = String::new();
         let mut calls: Vec<ToolCall> = Vec::new();
         for item in self.output {
@@ -410,7 +417,7 @@ impl CompletedTurn {
                     if !valid_namespace
                         || call_id.is_empty()
                         || calls.iter().any(|call| call.id == call_id)
-                        || !request.tools.iter().any(|tool| tool.name == name)
+                        || !advertised_tools.iter().any(|tool| tool.name == name)
                     {
                         return Err(ExecutorError::UnexpectedResponse);
                     }
@@ -701,6 +708,8 @@ mod tests {
             parameters: json!({"type": "object", "properties": {}}),
         }]);
 
+        let advertised: Vec<&ToolDefinition> = request.tools.iter().collect();
+
         // 1. Explicit `"namespace": null` is accepted.
         let turn_null: CompletedTurn = serde_json::from_value(json!({
             "model": "fixture-model",
@@ -714,7 +723,7 @@ mod tests {
         }))
         .expect("deserialize function_call with null namespace");
         let resp_null = turn_null
-            .into_response(&request)
+            .into_response(&advertised)
             .expect("null namespace function call must be accepted");
         assert_eq!(resp_null.tool_calls.len(), 1);
         assert_eq!(resp_null.tool_calls[0].id, "call-null-ns");
@@ -732,7 +741,7 @@ mod tests {
         }))
         .expect("deserialize function_call with omitted namespace");
         let resp_omitted = turn_omitted
-            .into_response(&request)
+            .into_response(&advertised)
             .expect("omitted namespace function call must be accepted");
         assert_eq!(resp_omitted.tool_calls.len(), 1);
         assert_eq!(resp_omitted.tool_calls[0].id, "call-omitted-ns");
@@ -750,7 +759,7 @@ mod tests {
         }))
         .expect("deserialize function_call with nexora namespace");
         let resp_nexora = turn_nexora
-            .into_response(&request)
+            .into_response(&advertised)
             .expect("nexora namespace function call must be accepted");
         assert_eq!(resp_nexora.tool_calls.len(), 1);
         assert_eq!(resp_nexora.tool_calls[0].id, "call-nexora-ns");
@@ -768,7 +777,7 @@ mod tests {
         }))
         .expect("deserialize function_call with foreign namespace");
         assert!(matches!(
-            turn_foreign.into_response(&request),
+            turn_foreign.into_response(&advertised),
             Err(ExecutorError::UnexpectedResponse)
         ));
     }
@@ -806,19 +815,26 @@ mod tests {
             Err(ExecutorError::InvalidRequest)
         ));
 
-        // Manual override enables `xhigh` for that exact model.
-        let mut overrides = BTreeMap::new();
-        overrides.insert(
-            "fixture-model".to_owned(),
-            vec!["xhigh".to_owned(), "max".to_owned()],
-        );
-        let exec = ChatGptPlanExecutor::new().with_manual_effort_overrides(overrides);
-        let body_override = request_body_with_overrides(
-            &req_unknown,
-            exec.manual_effort_overrides(),
-            exec.manual_tools_overrides(),
+        // Manual override prepared through canonical resolution enables `xhigh` for that exact
+        // model while adapter vocabulary filtering still excludes `max` on Responses API.
+        let db = crate::infrastructure::database::in_memory_database();
+        crate::application::capabilities::set_manual_override(
+            &db,
+            PROVIDER_NAME,
+            "fixture-model",
+            Some(crate::application::capabilities::ModelCapabilityOverride {
+                supports_thinking: Some(true),
+                supported_efforts: Some(vec!["xhigh".to_owned(), "max".to_owned()]),
+                ..Default::default()
+            }),
         )
-        .expect("manual override permits xhigh");
+        .expect("set manual override");
+        let policy =
+            crate::application::capabilities::prepare_connection_policy(&db, PROVIDER_NAME, None);
+        let exec = ChatGptPlanExecutor::new().with_execution_policy(policy);
+        let (body_override, _) =
+            request_body_with_policy(&req_unknown, &exec.model_policy(&req_unknown.model))
+                .expect("manual override permits xhigh");
         assert_eq!(body_override["reasoning"]["effort"], "xhigh");
 
         // Adapter gating still rejects `max` on the Responses API even if manually listed.
@@ -828,19 +844,18 @@ mod tests {
                 .with_effort(Some("max".into())),
         );
         assert!(matches!(
-            request_body_with_overrides(
-                &req_max,
-                exec.manual_effort_overrides(),
-                exec.manual_tools_overrides()
-            ),
+            request_body_with_policy(&req_max, &exec.model_policy(&req_max.model)),
             Err(ExecutorError::InvalidRequest)
         ));
     }
 
     #[test]
-    fn pr03_r4_chatgpt_plan_tool_denial_omits_tools_for_manual_and_api_denials() {
+    #[allow(clippy::too_many_lines)]
+    fn ordinary_plan_models_keep_tools_without_override() {
         use crate::application::capabilities::{
-            cache_api_metadata, clear_api_metadata_cache, TEST_CACHE_MUTEX,
+            cache_api_metadata, clear_api_metadata_cache, prepare_connection_policy,
+            resolve_model_capabilities, set_manual_override, CapabilityProvenance,
+            ModelCapabilityOverride, TEST_CACHE_MUTEX,
         };
         use crate::infrastructure::providers::metadata::ApiModelMetadata;
 
@@ -848,39 +863,85 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         clear_api_metadata_cache();
+        let db = crate::infrastructure::database::in_memory_database();
 
-        let mut req = fixture_request();
-        req.model = "gpt-5".to_owned();
-        req.tools = Arc::new(vec![nexora_core::provider::ToolDefinition {
+        let sample_tools = Arc::new(vec![ToolDefinition {
             name: "read_file".to_owned(),
             description: "Read a file".to_owned(),
             parameters: json!({"type": "object", "properties": {}}),
         }]);
 
-        // 1. Manual denial omits tools even when BuiltInCatalog says supports_tools=true.
-        let mut deny = BTreeMap::new();
-        deny.insert("gpt-5".to_owned(), false);
-        let exec_deny = ChatGptPlanExecutor::new().with_manual_tools_overrides(deny.clone());
-        let body_manual_deny = request_body_with_overrides(
-            &req,
-            exec_deny.manual_effort_overrides(),
-            exec_deny.manual_tools_overrides(),
-        )
-        .expect("serialize with manual tool denial");
-        assert!(
-            body_manual_deny.get("tools").is_none(),
-            "manual tool denial must omit tools on ChatGPT Plan wire"
-        );
+        // 1. Positive control FIRST: ordinary supported Plan slugs keep namespace tools
+        //    with empty cache and no overrides, WITHOUT inventing numeric windows or efforts.
+        for slug in ["gpt-5", "gpt-4o", "o3", "o4-mini", "gpt-4.1"] {
+            let caps = resolve_model_capabilities(&db, PROVIDER_NAME, slug);
+            assert!(
+                caps.supports_tools,
+                "ordinary Plan slug {slug} must resolve supports_tools=true"
+            );
+            assert_eq!(
+                caps.field_provenance.supports_tools,
+                CapabilityProvenance::BuiltInCatalog
+            );
+            assert_eq!(
+                caps.context_window, None,
+                "Plan baseline must not invent numeric context window for {slug}"
+            );
+            assert!(
+                caps.supported_efforts.is_empty(),
+                "Plan baseline must not invent graded efforts for {slug}"
+            );
 
-        // 2. Registry builder preserves manual_tools_overrides for ChatGPT Plan.
-        let built = crate::infrastructure::providers::registry::build_remote_executor(
+            let mut req = fixture_request();
+            req.model = slug.to_owned();
+            req.tools = Arc::clone(&sample_tools);
+            let exec = ChatGptPlanExecutor::new().with_execution_policy(prepare_connection_policy(
+                &db,
+                PROVIDER_NAME,
+                None,
+            ));
+            let (body, advertised) =
+                request_body_with_policy(&req, &exec.model_policy(&req.model)).expect("serialize");
+            assert_eq!(advertised.len(), 1);
+            assert_eq!(body["tools"][0]["type"], "namespace");
+            assert_eq!(body["tools"][0]["name"], TOOL_NAMESPACE);
+            assert_eq!(body["tools"][0]["tools"][0]["name"], "read_file");
+        }
+
+        // 2. Sparse metadata (`supports_tools: None`) preserves the Plan tool baseline.
+        cache_api_metadata(
             PROVIDER_NAME,
-            BTreeMap::new(),
-            deny,
+            &[ApiModelMetadata {
+                model_id: "gpt-5".to_owned(),
+                ..ApiModelMetadata::default()
+            }],
         );
-        assert!(built.is_some());
+        let mut req_gpt5 = fixture_request();
+        req_gpt5.model = "gpt-5".to_owned();
+        req_gpt5.tools = Arc::clone(&sample_tools);
+        let sparse_body = request_body(&req_gpt5).expect("sparse metadata preserves baseline");
+        assert!(sparse_body.get("tools").is_some());
 
-        // 3. API denial omits tools on ChatGPT Plan wire.
+        // 3. Explicit manual denial omits tools over the verified Plan tool baseline.
+        set_manual_override(
+            &db,
+            PROVIDER_NAME,
+            "gpt-5",
+            Some(ModelCapabilityOverride {
+                supports_tools: Some(false),
+                ..Default::default()
+            }),
+        )
+        .expect("set manual tool denial");
+        let exec_manual_deny = ChatGptPlanExecutor::new()
+            .with_execution_policy(prepare_connection_policy(&db, PROVIDER_NAME, None));
+        let (body_manual_deny, _) =
+            request_body_with_policy(&req_gpt5, &exec_manual_deny.model_policy(&req_gpt5.model))
+                .expect("serialize with manual tool denial");
+        assert!(body_manual_deny.get("tools").is_none());
+        set_manual_override(&db, PROVIDER_NAME, "gpt-5", None).expect("clear manual override");
+
+        // 4. Explicit API denial omits tools over the verified Plan tool baseline.
         cache_api_metadata(
             PROVIDER_NAME,
             &[ApiModelMetadata {
@@ -889,28 +950,329 @@ mod tests {
                 ..ApiModelMetadata::default()
             }],
         );
-        let body_api_deny = request_body(&req).expect("serialize with API tool denial");
-        assert!(
-            body_api_deny.get("tools").is_none(),
-            "API tool denial must omit tools on ChatGPT Plan wire"
-        );
+        let body_api_deny = request_body(&req_gpt5).expect("serialize with API tool denial");
+        assert!(body_api_deny.get("tools").is_none());
 
-        // 4. Manual allow enables tools for an unlisted model.
-        req.model = "custom-chatgpt-plan-model".to_owned();
-        let mut allow = BTreeMap::new();
-        allow.insert("custom-chatgpt-plan-model".to_owned(), true);
-        let exec_allow = ChatGptPlanExecutor::new().with_manual_tools_overrides(allow);
-        let body_allow = request_body_with_overrides(
-            &req,
-            exec_allow.manual_effort_overrides(),
-            exec_allow.manual_tools_overrides(),
+        // 5. Unknown custom Plan slug remains conservative without override, and enables
+        //    tools when explicitly allowed via manual override.
+        let mut req_custom = fixture_request();
+        req_custom.model = "custom-chatgpt-plan-model".to_owned();
+        req_custom.tools = Arc::clone(&sample_tools);
+        assert!(
+            request_body(&req_custom)
+                .expect("serialize unlisted custom slug")
+                .get("tools")
+                .is_none(),
+            "unknown custom Plan slug must stay conservative"
+        );
+        set_manual_override(
+            &db,
+            PROVIDER_NAME,
+            "custom-chatgpt-plan-model",
+            Some(ModelCapabilityOverride {
+                supports_tools: Some(true),
+                ..Default::default()
+            }),
         )
-        .expect("serialize with manual tool allow");
+        .expect("set manual tool allow");
+        let exec_allow = ChatGptPlanExecutor::new()
+            .with_execution_policy(prepare_connection_policy(&db, PROVIDER_NAME, None));
+        let (body_allow, _) =
+            request_body_with_policy(&req_custom, &exec_allow.model_policy(&req_custom.model))
+                .expect("serialize with manual tool allow");
+        assert!(body_allow.get("tools").is_some());
+
+        clear_api_metadata_cache();
+    }
+
+    fn spawn_plan_sse_sequence(
+        responses: Vec<Vec<Value>>,
+    ) -> (String, Arc<Mutex<Vec<Value>>>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured_srv = Arc::clone(&captured);
+        let handle = std::thread::spawn(move || {
+            for events in responses {
+                let (mut socket, _) = listener.accept().expect("accept");
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .expect("read timeout");
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("request line");
+                assert_eq!(line.trim(), "POST /v1/responses HTTP/1.1");
+                let mut header = String::new();
+                let mut body_length = 0usize;
+                loop {
+                    header.clear();
+                    assert!(reader.read_line(&mut header).expect("header") > 0);
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    let (name, value) = header.split_once(':').expect("header pair");
+                    if name.eq_ignore_ascii_case("content-length") {
+                        body_length = value.trim().parse().expect("content-length");
+                    }
+                }
+                let mut body = vec![0; body_length];
+                reader.read_exact(&mut body).expect("read body");
+                captured_srv
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_slice(&body).expect("parse wire json"));
+                let mut wire = String::new();
+                for ev in events {
+                    write!(wire, "data: {ev}\n\n").expect("format sse");
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{wire}",
+                    wire.len()
+                )
+                .expect("write sse");
+            }
+        });
+        (format!("http://{addr}/v1/responses"), captured, handle)
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn plan_registry_executor_completes_tool_only_turn_and_continuation() {
+        use crate::application::agent::runner::test_support::temp_workspace;
+        use crate::application::agent::runner::AgentRunner;
+        use crate::application::capabilities::{
+            clear_api_metadata_cache, set_manual_override, ModelCapabilityOverride,
+            TEST_CACHE_MUTEX,
+        };
+        use crate::application::execution::{ExecutionSources, RequestExecutionService};
+        use crate::application::providers::ProviderService;
+        use crate::infrastructure::providers::registry::NexoraProviderExecutors;
+        use nexora_core::provider::{CredentialError, CredentialSource};
+
+        struct StubCred;
+        impl CredentialSource for StubCred {
+            fn exists(&self, _p: &str) -> Result<bool, CredentialError> {
+                Ok(true)
+            }
+            fn read(&self, _p: &str) -> Result<Option<String>, CredentialError> {
+                Ok(Some("synthetic-oauth-handle".to_string()))
+            }
+        }
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = crate::infrastructure::database::in_memory_database();
+        ProviderService::new(&db)
+            .create(PROVIDER_NAME, PROVIDER_DISPLAY_NAME)
+            .expect("register plan provider");
+
+        let ws = temp_workspace();
+        std::fs::write(ws.join("note.txt"), "exact-plan-tool-observation").expect("seed file");
+
+        // 1. Two-turn production AgentRunner loop over registry-configured Plan executor
+        //    on ordinary `gpt-5` (positive baseline from #7, no manual override):
+        //    Turn 1 -> namespace tools POST -> tool-only `response.completed` -> `read_file`
+        //    dispatch -> Turn 2 -> paired `function_call` + `function_call_output` -> final text.
+        let turn1 = vec![json!({
+            "type": "response.completed",
+            "response": {
+                "model": "gpt-5",
+                "output": [{
+                    "type": "function_call",
+                    "namespace": "nexora",
+                    "call_id": "c1",
+                    "name": "read_file",
+                    "arguments": "{\"path\":\"note.txt\"}"
+                }]
+            }
+        })];
+        let turn2 = vec![
+            json!({"type": "response.output_text.delta", "delta": "Read: exact-plan-tool-observation"}),
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "model": "gpt-5",
+                    "output": [{
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": "Read: exact-plan-tool-observation"}]
+                    }]
+                }
+            }),
+        ];
+        let (url, captured, srv) = spawn_plan_sse_sequence(vec![turn1, turn2]);
+        let sources = ExecutionSources::with_test_sources(
+            Arc::new(NexoraProviderExecutors::new().with_test_plan_transport(&url, "plan-bearer")),
+            Arc::new(StubCred),
+        );
+        let exec = RequestExecutionService::with_sources(&db, sources)
+            .resolve_executor_for(PROVIDER_NAME)
+            .expect("resolve configured Plan executor");
+
+        let answer = AgentRunner::new(exec.as_ref(), &ws)
+            .run(
+                PROVIDER_NAME,
+                "gpt-5",
+                "synthetic-oauth-handle",
+                "Read note.txt",
+            )
+            .expect("two-turn Plan tool run succeeds");
+        srv.join().expect("join 2-turn server");
+        assert_eq!(answer, "Read: exact-plan-tool-observation");
+
+        let posts = captured.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0]["tools"][0]["type"], "namespace");
+        assert_eq!(posts[0]["tools"][0]["name"], "nexora");
+        assert!(posts[0]["tools"][0]["tools"]
+            .as_array()
+            .expect("namespace tools")
+            .iter()
+            .any(|t| t["name"] == "read_file"));
+
+        let second_input = posts[1]["input"].as_array().expect("turn 2 input");
+        let saw_call = second_input.iter().any(|item| {
+            item["type"] == "function_call"
+                && item["namespace"] == "nexora"
+                && item["call_id"] == "c1"
+                && item["name"] == "read_file"
+        });
+        let saw_output = second_input.iter().any(|item| {
+            item["type"] == "function_call_output"
+                && item["call_id"] == "c1"
+                && item["output"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("exact-plan-tool-observation"))
+        });
+        assert!(saw_call, "turn 2 must carry paired function_call c1");
         assert!(
-            body_allow.get("tools").is_some(),
-            "manual tool allow must serialize tools on ChatGPT Plan wire"
+            saw_output,
+            "turn 2 must carry paired function_call_output with exact generated observation"
+        );
+        drop(posts);
+
+        // 2. Both `execute` and `execute_stream_events` entrypoints honor manual allow on a custom slug.
+        set_manual_override(
+            &db,
+            PROVIDER_NAME,
+            "custom-plan-slug",
+            Some(ModelCapabilityOverride {
+                supports_tools: Some(true),
+                ..Default::default()
+            }),
+        )
+        .expect("allow custom plan slug");
+        let single_done = || {
+            vec![json!({
+                "type": "response.completed",
+                "response": {
+                    "model": "custom-plan-slug",
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]
+                }
+            })]
+        };
+        let (url_both, cap_both, srv_both) =
+            spawn_plan_sse_sequence(vec![single_done(), single_done()]);
+        let exec_both = RequestExecutionService::with_sources(
+            &db,
+            ExecutionSources::with_test_sources(
+                Arc::new(
+                    NexoraProviderExecutors::new()
+                        .with_test_plan_transport(&url_both, "plan-bearer"),
+                ),
+                Arc::new(StubCred),
+            ),
+        )
+        .resolve_executor_for(PROVIDER_NAME)
+        .expect("resolve custom allow executor");
+        let mut req_custom = fixture_request();
+        req_custom.model = "custom-plan-slug".to_owned();
+        req_custom.tools = Arc::new(vec![ToolDefinition {
+            name: "read_file".to_owned(),
+            description: "Read".to_owned(),
+            parameters: json!({"type": "object"}),
+        }]);
+        exec_both
+            .execute(
+                &req_custom,
+                "synthetic-oauth-handle",
+                &CancellationToken::new(),
+            )
+            .expect("non-stream execute");
+        exec_both
+            .execute_stream_events(
+                &req_custom,
+                "synthetic-oauth-handle",
+                &CancellationToken::new(),
+                &|_| {},
+            )
+            .expect("stream execute");
+        srv_both.join().expect("join both entrypoints");
+        let both_posts = cap_both.lock().unwrap();
+        assert!(both_posts[0].get("tools").is_some());
+        assert_eq!(both_posts[0].get("tools"), both_posts[1].get("tools"));
+        drop(both_posts);
+
+        // 3. Manual denial omits tools on wire AND rejects any smuggled function_call with
+        //    ZERO tool execution on disk.
+        std::fs::write(ws.join("forbidden.txt"), "untouched").expect("seed forbidden");
+        set_manual_override(
+            &db,
+            PROVIDER_NAME,
+            "gpt-5",
+            Some(ModelCapabilityOverride {
+                supports_tools: Some(false),
+                ..Default::default()
+            }),
+        )
+        .expect("deny gpt-5 tools");
+        let smuggled = vec![json!({
+            "type": "response.completed",
+            "response": {
+                "model": "gpt-5",
+                "output": [{
+                    "type": "function_call",
+                    "namespace": "nexora",
+                    "call_id": "c_denied",
+                    "name": "write_file",
+                    "arguments": "{\"path\":\"forbidden.txt\",\"content\":\"pwned\"}"
+                }]
+            }
+        })];
+        let (url_deny, cap_deny, srv_deny) = spawn_plan_sse_sequence(vec![smuggled]);
+        let exec_deny = RequestExecutionService::with_sources(
+            &db,
+            ExecutionSources::with_test_sources(
+                Arc::new(
+                    NexoraProviderExecutors::new()
+                        .with_test_plan_transport(&url_deny, "plan-bearer"),
+                ),
+                Arc::new(StubCred),
+            ),
+        )
+        .resolve_executor_for(PROVIDER_NAME)
+        .expect("resolve denied Plan executor");
+        let deny_res = AgentRunner::new(exec_deny.as_ref(), &ws).run(
+            PROVIDER_NAME,
+            "gpt-5",
+            "synthetic-oauth-handle",
+            "try tool",
+        );
+        srv_deny.join().expect("join deny server");
+        assert!(deny_res.is_err(), "smuggled tool on denied wire must fail");
+        assert!(
+            cap_deny.lock().unwrap()[0].get("tools").is_none(),
+            "denied Plan wire request must omit tools"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws.join("forbidden.txt")).expect("read forbidden"),
+            "untouched",
+            "zero tool execution allowed when tools are denied"
         );
 
+        let _ = std::fs::remove_dir_all(&ws);
         clear_api_metadata_cache();
     }
 }

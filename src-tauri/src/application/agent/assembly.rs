@@ -462,8 +462,24 @@ fn crosses_proactive_threshold_usable(estimated_tokens: u64, usable_tokens: u64)
 /// untouched with the hook dormant, mirroring the governor.
 #[must_use]
 pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
+    assemble_with_usable_budget(input, None)
+}
+
+/// Assemble the fitted input window for `input`, consuming a pre-resolved
+/// semantics-aware `usable_budget` directly without a synthetic `+20k/-20k`
+/// reserve round-trip.
+#[must_use]
+pub(crate) fn assemble_with_usable_budget(
+    input: &AssemblyInput<'_>,
+    usable_budget: Option<u64>,
+) -> AssembledContext {
     let context_limit = resolve_context_limit(input.provider, input.model, input.context_limit);
-    let usable = compaction::usable_context_tokens(context_limit);
+    let (usable, is_unbounded) = if let Some(explicit_usable) = usable_budget {
+        (explicit_usable, false)
+    } else {
+        let derived = compaction::usable_context_tokens(context_limit);
+        (derived, context_limit == 0 || derived == 0)
+    };
     let supports_tools = supports_tools_for(input.provider, input.model);
 
     let enveloped: Vec<String> = if supports_tools {
@@ -478,7 +494,7 @@ pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
     let history_full = input.history_summary.unwrap_or("");
 
     // Unbounded or degenerate windows pass through with the hook dormant.
-    if context_limit == 0 || usable == 0 {
+    if is_unbounded || usable == 0 {
         let estimated = sections_total(
             input.system_identity,
             input.task_role,
@@ -516,7 +532,11 @@ pub(crate) fn assemble(input: &AssemblyInput<'_>) -> AssembledContext {
         &enveloped,
         history_full,
     );
-    let proactive_compaction_needed = crosses_proactive_threshold(requested, context_limit);
+    let proactive_compaction_needed = if usable_budget.is_some() {
+        crosses_proactive_threshold_usable(requested, usable)
+    } else {
+        crosses_proactive_threshold(requested, context_limit)
+    };
 
     let budgets = section_budgets_for_usable(usable);
     let fitted = fit_sections(
@@ -751,14 +771,10 @@ impl ProactiveHook {
         estimated_tokens: u64,
         context_limit: u64,
     ) -> Result<bool, AgentError> {
-        if !crosses_proactive_threshold(estimated_tokens, context_limit) {
-            return Ok(false);
-        }
-        if self.fired {
-            return Err(AgentError::ContextExhausted);
-        }
-        self.fired = true;
-        Ok(true)
+        self.poll_usable(
+            estimated_tokens,
+            compaction::usable_context_tokens(context_limit),
+        )
     }
 
     /// Poll the hook against `estimated_tokens` using a precomputed usable

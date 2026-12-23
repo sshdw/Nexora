@@ -937,6 +937,22 @@ pub(crate) mod openai {
     pub(crate) const COMPAT_DISPLAY_NAME: &str = "OpenAI Compatible";
 }
 
+/// Endpoint-specific partial capability facts for ChatGPT subscription
+/// (`chatgpt_subscription` Responses API).
+///
+/// Anchors verified namespace tool-calling support for supported ordinary
+/// subscription slugs without inventing numeric context windows, output caps,
+/// or graded effort levels from the OpenAI API catalog.
+pub(crate) mod chatgpt_plan {
+    pub(crate) const VERIFIED_TOOL_MODELS: &[&str] =
+        &["gpt-5", "gpt-4o", "o3", "o4-mini", "gpt-4.1"];
+
+    #[must_use]
+    pub(crate) fn find_plan_tool_baseline(model_id: &str) -> Option<bool> {
+        VERIFIED_TOOL_MODELS.contains(&model_id).then_some(true)
+    }
+}
+
 /// Dedicated local model runtime identities (Stage 12).
 ///
 /// Each local runtime carries its own internal provider name, display label,
@@ -1173,5 +1189,13 @@ mod tests {
                 assert!(desc.default_port.is_some());
             }
         }
+
+        for slug in ["gpt-5", "gpt-4o", "o3", "o4-mini", "gpt-4.1"] {
+            assert_eq!(chatgpt_plan::find_plan_tool_baseline(slug), Some(true));
+        }
+        assert_eq!(
+            chatgpt_plan::find_plan_tool_baseline("custom-unlisted-plan-slug"),
+            None
+        );
     }
 }

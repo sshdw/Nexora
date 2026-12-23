@@ -60,3 +60,52 @@ export function resolveUsagePercent(
   }
   return stats.usage_percent;
 }
+
+export type ContextPresentation =
+  | { kind: "unavailable" }
+  | { kind: "no_usage"; resolvedWindow: number | null }
+  | { kind: "unknown_capacity"; usedTokens: number }
+  | {
+      kind: "zero_capacity";
+      hasTokenData: boolean;
+      usedTokens: number;
+    }
+  | {
+      kind: "positive_capacity";
+      usedTokens: number;
+      resolvedWindow: number;
+      percent: number;
+    };
+
+/** Resolve the explicit Context Ring presentation state so known-zero
+ *  input capacity renders truthfully as exhausted rather than degrading to
+ *  missing-usage (`n/a`) or raw-window fallback. */
+export function resolveContextPresentation(
+  stats: ConversationContextStats | null
+): ContextPresentation {
+  if (!stats) return { kind: "unavailable" };
+  const resolvedWindow = resolveContextWindow(stats);
+  if (resolvedWindow === 0) {
+    return {
+      kind: "zero_capacity",
+      hasTokenData: stats.has_token_data,
+      usedTokens: stats.total_tokens,
+    };
+  }
+  if (!stats.has_token_data) {
+    return { kind: "no_usage", resolvedWindow };
+  }
+  if (resolvedWindow === null || resolvedWindow < 0) {
+    return { kind: "unknown_capacity", usedTokens: stats.total_tokens };
+  }
+  const percent = resolveUsagePercent(stats, resolvedWindow);
+  if (percent === null) {
+    return { kind: "no_usage", resolvedWindow };
+  }
+  return {
+    kind: "positive_capacity",
+    usedTokens: stats.total_tokens,
+    resolvedWindow,
+    percent,
+  };
+}

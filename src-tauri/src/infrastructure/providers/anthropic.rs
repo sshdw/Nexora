@@ -45,14 +45,15 @@
 
 use nexora_core::provider::{
     AiAttachmentPayload, AiMessage, AiRequest, AiResponse, AiRole, CancellationToken,
-    ExecutorError, ProviderExecutor, ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
+    ExecutorError, PreparedConnectionPolicy, PreparedModelPolicy, ProviderExecutor,
+    ReasoningEffort, StreamEvent, TokenUsage, ToolCall,
 };
 // `AiAttachment`, `ToolDefinition`, and `AiToolResult` are referenced only by
 // this module's unit tests.
 #[cfg(test)]
 use nexora_core::provider::{AiAttachment, AiToolResult, ModelConfig, ToolDefinition};
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 
 use super::transport::{
     Credential, HttpClient, PostOutcome, PostRequest, StreamOutcome, StreamPostError,
@@ -136,8 +137,7 @@ pub(crate) fn rate_for_model(model: &str) -> Option<(u64, u64)> {
 pub(crate) struct AnthropicExecutor {
     client: HttpClient,
     endpoint: String,
-    manual_effort_overrides: BTreeMap<String, Vec<String>>,
-    manual_tools_overrides: BTreeMap<String, bool>,
+    policy: Option<PreparedConnectionPolicy>,
 }
 
 impl AnthropicExecutor {
@@ -153,34 +153,32 @@ impl AnthropicExecutor {
         Self {
             client: HttpClient::new(),
             endpoint,
-            manual_effort_overrides: BTreeMap::new(),
-            manual_tools_overrides: BTreeMap::new(),
+            policy: None,
         }
     }
 
-    /// Attach DB-resolved manual `supported_efforts` overrides (`model_id -> efforts`).
+    pub(crate) fn with_endpoint_for_registry(endpoint: String) -> Self {
+        Self::with_endpoint(endpoint)
+    }
+
+    /// Attach the prepared connection execution policy snapshot.
     #[must_use]
-    pub(crate) fn with_manual_effort_overrides(
-        mut self,
-        overrides: BTreeMap<String, Vec<String>>,
-    ) -> Self {
-        self.manual_effort_overrides = overrides;
+    pub(crate) fn with_execution_policy(mut self, policy: PreparedConnectionPolicy) -> Self {
+        self.policy = Some(policy);
         self
     }
 
-    /// Attach DB-resolved manual `supports_tools` overrides (`model_id -> bool`).
-    #[must_use]
-    pub(crate) fn with_manual_tools_overrides(mut self, overrides: BTreeMap<String, bool>) -> Self {
-        self.manual_tools_overrides = overrides;
-        self
-    }
-
-    fn manual_effort_overrides(&self) -> Option<&BTreeMap<String, Vec<String>>> {
-        (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides)
-    }
-
-    fn manual_tools_overrides(&self) -> Option<&BTreeMap<String, bool>> {
-        (!self.manual_tools_overrides.is_empty()).then_some(&self.manual_tools_overrides)
+    fn model_policy(&self, model: &str) -> Cow<'_, PreparedModelPolicy> {
+        if let Some(ref policy) = self.policy {
+            return Cow::Borrowed(policy.for_model(model));
+        }
+        Cow::Owned(
+            crate::application::capabilities::prepare_db_less_model_policy(
+                PROVIDER_NAME,
+                model,
+                None,
+            ),
+        )
     }
 
     /// Translate, send, and normalize one request.
@@ -193,11 +191,8 @@ impl AnthropicExecutor {
         credential: &str,
         token: &CancellationToken,
     ) -> Result<AiResponse, AnthropicError> {
-        let body = anthropic_request_with_overrides(
-            request,
-            self.manual_effort_overrides(),
-            self.manual_tools_overrides(),
-        );
+        let policy = self.model_policy(&request.model);
+        let body = anthropic_request_with_policy(request, &policy);
         let wire = serde_json::to_vec(&body).map_err(|_| AnthropicError::UnexpectedResponse)?;
         let outcome = self
             .client
@@ -245,11 +240,8 @@ impl AnthropicExecutor {
         token: &CancellationToken,
         on_event: &dyn Fn(StreamEvent),
     ) -> Result<AiResponse, AnthropicError> {
-        let mut body = anthropic_request_with_overrides(
-            request,
-            self.manual_effort_overrides(),
-            self.manual_tools_overrides(),
-        );
+        let policy = self.model_policy(&request.model);
+        let mut body = anthropic_request_with_policy(request, &policy);
         body.stream = Some(true);
         let wire = serde_json::to_vec(&body).map_err(|_| AnthropicError::UnexpectedResponse)?;
         let mut acc = AnthropicStreamAccumulator::new(&request.model);
@@ -466,13 +458,17 @@ struct AnthropicSource {
 /// corresponding Anthropic `messages.role` and remain in chronological order.
 #[cfg(test)]
 fn anthropic_request(request: &AiRequest) -> AnthropicRequest {
-    anthropic_request_with_overrides(request, None, None)
+    let policy = crate::application::capabilities::prepare_db_less_model_policy(
+        PROVIDER_NAME,
+        &request.model,
+        None,
+    );
+    anthropic_request_with_policy(request, &policy)
 }
 
-fn anthropic_request_with_overrides(
+fn anthropic_request_with_policy(
     request: &AiRequest,
-    manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
-    manual_tools_overrides: Option<&BTreeMap<String, bool>>,
+    policy: &PreparedModelPolicy,
 ) -> AnthropicRequest {
     let system = collect_system(&request.messages)
         .map(|text| {
@@ -506,58 +502,29 @@ fn anthropic_request_with_overrides(
             content: anthropic_content(message),
         })
         .collect();
-    let tools_supported = crate::application::capabilities::resolve_wire_tools_supported(
-        PROVIDER_NAME,
-        &request.model,
-        manual_tools_overrides,
-    );
-    let tool_count = if tools_supported {
-        request.tools.len()
-    } else {
-        0
-    };
-    let tools: Vec<AnthropicWireTool> = if tools_supported {
-        request
-            .tools
-            .iter()
-            .enumerate()
-            .map(|(idx, tool)| AnthropicWireTool {
-                name: tool.name.clone(),
-                description: tool.description.clone(),
-                input_schema: tool.parameters.clone(),
-                // Place the ephemeral cache breakpoint on the final tool so the
-                // entire tool-definition prefix is cached across turns (S11-09).
-                cache_control: (idx + 1 == tool_count).then(AnthropicCacheControl::ephemeral),
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let resolved_max_output = crate::application::capabilities::resolve_model_capabilities_opt_db(
-        None,
-        PROVIDER_NAME,
-        &request.model,
-    )
-    .max_output_tokens
-    .filter(|&n| n > 0);
-    let base_max_tokens = request
-        .model_config
-        .as_ref()
-        .and_then(|cfg| cfg.max_tokens)
-        .filter(|&n| n > 0)
+    let eligible = policy.eligible_tools(&request.tools);
+    let tool_count = eligible.len();
+    let tools: Vec<AnthropicWireTool> = eligible
+        .into_iter()
+        .enumerate()
+        .map(|(idx, tool)| AnthropicWireTool {
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+            input_schema: tool.parameters.clone(),
+            // Place the ephemeral cache breakpoint on the final eligible tool so
+            // the entire tool-definition prefix is cached across turns (S11-09).
+            cache_control: (idx + 1 == tool_count).then(AnthropicCacheControl::ephemeral),
+        })
+        .collect();
+    let requested_max_tokens = request.model_config.as_ref().and_then(|cfg| cfg.max_tokens);
+    let max_tokens = policy
+        .effective_wire_max_tokens(requested_max_tokens)
         .unwrap_or(DEFAULT_MAX_TOKENS);
-    let max_tokens = resolved_max_output.map_or(base_max_tokens, |cap| base_max_tokens.min(cap));
     let raw_effort = request
         .model_config
         .as_ref()
         .and_then(|cfg| cfg.effort.as_deref());
-    let output_config = crate::application::capabilities::resolve_wire_effort_for_connection(
-        PROVIDER_NAME,
-        &request.model,
-        raw_effort,
-        manual_effort_overrides,
-    )
-    .and_then(|effort| {
+    let output_config = policy.resolve_wire_effort(raw_effort).and_then(|effort| {
         let wire = match effort {
             ReasoningEffort::Low => "low",
             ReasoningEffort::Medium => "medium",
@@ -1452,8 +1419,7 @@ mod tests {
         let executor = AnthropicExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(), // unreachable -> network failure
-            manual_effort_overrides: BTreeMap::new(),
-            manual_tools_overrides: BTreeMap::new(),
+            policy: None,
         };
         // The boundary surfaces the classified category (here: network), never an
         // Anthropic-specific or secret-bearing type.
@@ -1470,8 +1436,7 @@ mod tests {
         let executor = AnthropicExecutor {
             client: HttpClient::new(),
             endpoint: "http://127.0.0.1:1".to_string(),
-            manual_effort_overrides: BTreeMap::new(),
-            manual_tools_overrides: BTreeMap::new(),
+            policy: None,
         };
         let credential = "sk-secret-example";
         let err = executor
@@ -2613,6 +2578,8 @@ mod tests {
 
     #[test]
     fn pr03_r2_anthropic_manual_effort_overrides_gate_wire_output_config() {
+        use std::collections::BTreeMap;
+
         let req = AiRequest {
             provider: PROVIDER_NAME.to_string(),
             model: "custom-claude-proxy".to_string(),
@@ -2631,22 +2598,27 @@ mod tests {
         };
         assert!(anthropic_request(&req).output_config.is_none());
 
-        let mut overrides = BTreeMap::new();
-        overrides.insert(
-            "custom-claude-proxy".to_string(),
-            vec!["low".to_string(), "max".to_string()],
-        );
-        let exec = AnthropicExecutor::new().with_manual_effort_overrides(overrides);
-        let body = anthropic_request_with_overrides(
-            &req,
-            exec.manual_effort_overrides(),
-            exec.manual_tools_overrides(),
-        );
+        let policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                "custom-claude-proxy".to_string(),
+                PreparedModelPolicy {
+                    sendable_efforts: vec![ReasoningEffort::Low, ReasoningEffort::Max],
+                    default_wire_max_tokens: Some(DEFAULT_MAX_TOKENS),
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec = AnthropicExecutor::new().with_execution_policy(policy);
+        let body = anthropic_request_with_policy(&req, &exec.model_policy(&req.model));
         assert_eq!(body.output_config.as_ref().map(|c| c.effort), Some("max"));
     }
 
     #[test]
     fn pr03_r3_anthropic_tools_honor_resolved_denial_and_manual_override_with_stream_parity() {
+        use std::collections::BTreeMap;
+
         let mut req = sample_request();
         req.model = SUPPORTED_MODELS[0].to_string();
         req.tools = std::sync::Arc::new(vec![ToolDefinition {
@@ -2656,33 +2628,41 @@ mod tests {
         }]);
 
         // Manual denial omits tools in both non-streaming and streaming wire payloads.
-        let mut deny = BTreeMap::new();
-        deny.insert(req.model.clone(), false);
-        let exec_deny = AnthropicExecutor::new().with_manual_tools_overrides(deny);
-        let ns = anthropic_request_with_overrides(
-            &req,
-            exec_deny.manual_effort_overrides(),
-            exec_deny.manual_tools_overrides(),
-        );
-        let mut st = anthropic_request_with_overrides(
-            &req,
-            exec_deny.manual_effort_overrides(),
-            exec_deny.manual_tools_overrides(),
-        );
+        let deny_policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                req.model.clone(),
+                PreparedModelPolicy {
+                    supports_tools: false,
+                    default_wire_max_tokens: Some(DEFAULT_MAX_TOKENS),
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec_deny = AnthropicExecutor::new().with_execution_policy(deny_policy);
+        let ns = anthropic_request_with_policy(&req, &exec_deny.model_policy(&req.model));
+        let mut st = anthropic_request_with_policy(&req, &exec_deny.model_policy(&req.model));
         st.stream = Some(true);
         assert!(ns.tools.is_empty());
         assert!(st.tools.is_empty());
 
         // Unlisted model with manual supports_tools=true serializes tools cleanly.
         req.model = "custom-claude-proxy".to_string();
-        let mut allow = BTreeMap::new();
-        allow.insert("custom-claude-proxy".to_string(), true);
-        let exec_allow = AnthropicExecutor::new().with_manual_tools_overrides(allow);
-        let allowed = anthropic_request_with_overrides(
-            &req,
-            exec_allow.manual_effort_overrides(),
-            exec_allow.manual_tools_overrides(),
-        );
+        let allow_policy = PreparedConnectionPolicy {
+            connection_id: PROVIDER_NAME.to_string(),
+            models: BTreeMap::from([(
+                "custom-claude-proxy".to_string(),
+                PreparedModelPolicy {
+                    supports_tools: true,
+                    default_wire_max_tokens: Some(DEFAULT_MAX_TOKENS),
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
+        let exec_allow = AnthropicExecutor::new().with_execution_policy(allow_policy);
+        let allowed = anthropic_request_with_policy(&req, &exec_allow.model_policy(&req.model));
         assert_eq!(allowed.tools.len(), 1);
     }
 
@@ -2714,8 +2694,8 @@ mod tests {
         req.model = "claude-low-out".to_string();
         req.model_config = None;
 
-        let ns = anthropic_request_with_overrides(&req, None, None);
-        let mut st = anthropic_request_with_overrides(&req, None, None);
+        let ns = anthropic_request(&req);
+        let mut st = anthropic_request(&req);
         st.stream = Some(true);
         assert_eq!(
             ns.max_tokens, 512,

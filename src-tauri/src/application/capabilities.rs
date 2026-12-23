@@ -5,17 +5,21 @@
 //! > `Built-in Verified Catalog` > `Unknown`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use nexora_core::config::MODEL_CAPABILITY_OVERRIDES_KEY;
-use nexora_core::provider::{ExecutorError, ReasoningEffort};
+use nexora_core::config::{MODEL_CAPABILITY_OVERRIDES_KEY, SELECTED_EFFORT_KEY};
+use nexora_core::provider::{
+    ExecutorError, ModelConfig, PreparedConnectionPolicy, PreparedModelPolicy, ReasoningEffort,
+    UsableInputCapacity, OPENAI_COMPAT_NAME,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::infrastructure::database::Database;
 use crate::infrastructure::providers::metadata::{
     fetch_connection_metadata, probe_connection_metadata, sanitize_effort_evidence,
-    ApiModelMetadata, ContextWindowSemantics, MetadataProbeError,
+    ApiModelMetadata, ContextWindowSemantics, EffortSupport, MetadataProbeError,
 };
 use crate::infrastructure::providers::openai::CompatConfig;
 use crate::infrastructure::providers::supported_providers;
@@ -137,12 +141,19 @@ pub(crate) struct ConnectionModelCapabilities {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub context_window_semantics: Option<ContextWindowSemantics>,
     pub max_output_tokens: Option<u32>,
+    /// Independent graded-effort support constraint from provider metadata.
+    #[serde(skip_serializing, default)]
+    pub(crate) effort_support: EffortSupport,
     /// Effective, adapter-encodable reasoning effort levels supported for this `(connection_id, model_id)`.
     pub supported_efforts: Vec<String>,
-    /// Raw effort strings preserved as evidence from metadata/overrides (including unknown
-    /// provider strings that are never sent blindly on the wire).
+    /// Raw provider-reported effort strings preserved losslessly across competing provider
+    /// sources (including unknown vendor strings that are never sent blindly on the wire).
+    /// Never overwritten by manual capability overrides.
     #[serde(default)]
     pub reported_effort_evidence: Vec<String>,
+    /// Separately retained normalized manual effort list override, when configured by the user.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub manual_effort_override: Option<Vec<String>>,
     /// Whether the model supports thinking/reasoning (distinct from graded `supported_efforts`).
     pub supports_thinking: bool,
     pub supports_attachments: bool,
@@ -225,24 +236,78 @@ impl ConnectionModelCapabilities {
     }
 }
 
+/// Return the protocol-required default outbound `max_tokens` for `provider`,
+/// if any (`Some(1024)` for Anthropic Messages API; `None` when omitted by default).
+#[must_use]
+pub(crate) fn default_wire_max_tokens_for_provider(provider: &str) -> Option<u32> {
+    (provider == crate::infrastructure::providers::anthropic::PROVIDER_NAME)
+        .then_some(crate::infrastructure::providers::anthropic::DEFAULT_MAX_TOKENS)
+}
+
 /// Return the effective requested output token cap serialized on the wire for
 /// `provider` when `explicit_max_tokens` is absent.
 ///
 /// Anthropic's Messages API always sends `DEFAULT_MAX_TOKENS` (1024) when no
-/// explicit `max_tokens` is configured, so budgeting reserves 1024 rather than
-/// the full catalog output ceiling.
+/// explicit `max_tokens` is configured, so budgeting reserves 1024 (clamped to
+/// any smaller resolved `max_output_tokens` ceiling) rather than the full
+/// catalog output ceiling.
 #[must_use]
 pub(crate) fn effective_requested_output_tokens(
     provider: &str,
     explicit_max_tokens: Option<u32>,
 ) -> Option<u32> {
-    if let Some(explicit) = explicit_max_tokens.filter(|&v| v > 0) {
-        return Some(explicit);
+    explicit_max_tokens
+        .filter(|&v| v > 0)
+        .or_else(|| default_wire_max_tokens_for_provider(provider))
+}
+
+/// Source policy for selecting a run or request reasoning effort override.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EffortSelection<'a> {
+    /// Use only the explicitly supplied per-call effort (`None` = omit).
+    Explicit(Option<&'a str>),
+    /// Use the per-run effort if supplied, otherwise resolve `SELECTED_EFFORT_KEY`
+    /// from effective settings (`Project > Personal`).
+    RunOrWorkspace(Option<&'a str>),
+}
+
+/// Single authoritative prepared execution policy for one run/call snapshot,
+/// uniting wire serialization, opening admission/compaction budgets, and stats.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreparedRunPolicy {
+    pub capabilities: ConnectionModelCapabilities,
+    pub model_policy: PreparedModelPolicy,
+    pub input_budget: EffectiveInputBudget,
+    pub selected_effort: Option<String>,
+    pub effective_max_tokens: Option<u32>,
+    explicit_max_tokens_requested: bool,
+}
+
+impl PreparedRunPolicy {
+    /// Build the outbound [`ModelConfig`] carrying the prepared effort and any
+    /// explicit or protocol-clamped output token ceiling (`None` when neither
+    /// override applies, preserving historical wire payloads).
+    #[must_use]
+    pub(crate) fn build_model_config(&self, model_id: &str) -> Option<ModelConfig> {
+        let clamped_protocol_default = self
+            .model_policy
+            .default_wire_max_tokens
+            .zip(self.effective_max_tokens)
+            .and_then(|(default_max, eff_max)| (eff_max < default_max).then_some(eff_max));
+        let max_tokens = if self.explicit_max_tokens_requested {
+            self.effective_max_tokens
+        } else {
+            clamped_protocol_default
+        };
+        if self.selected_effort.is_none() && max_tokens.is_none() {
+            return None;
+        }
+        Some(
+            ModelConfig::new(model_id)
+                .with_effort(self.selected_effort.clone())
+                .with_max_tokens(max_tokens),
+        )
     }
-    if provider == crate::infrastructure::providers::anthropic::PROVIDER_NAME {
-        return Some(crate::infrastructure::providers::anthropic::DEFAULT_MAX_TOKENS);
-    }
-    None
 }
 
 /// Partial or full user manual override persisted in `app_settings`.
@@ -379,78 +444,238 @@ pub(crate) fn resolve_requested_effort(
     model_id: &str,
     raw_effort: &str,
 ) -> Option<String> {
-    if ReasoningEffort::is_provider_default(raw_effort) {
-        return None;
-    }
-    let parsed = ReasoningEffort::parse(raw_effort)?;
-    if !adapter_supports_effort(connection_id, parsed) {
-        return None;
-    }
-    let caps = resolve_model_capabilities(db, connection_id, model_id);
-    let candidate = parsed.as_str();
-    caps.supported_efforts
-        .iter()
-        .any(|e| e == candidate)
-        .then(|| candidate.to_string())
+    prepare_run_execution_policy(
+        Some(db),
+        None,
+        connection_id,
+        model_id,
+        EffortSelection::Explicit(Some(raw_effort)),
+        None,
+    )
+    .selected_effort
 }
 
-/// Resolve whether outbound wire requests for `(connection_id, model_id)` may
-/// serialize `tools`, honoring manual overrides > API metadata > built-in catalog > false.
-#[must_use]
-pub(crate) fn resolve_wire_tools_supported(
-    connection_id: &str,
-    model_id: &str,
-    manual_tools_overrides: Option<&BTreeMap<String, bool>>,
+fn effective_tools_for_resolved(
+    caps: &ConnectionModelCapabilities,
+    compat_endpoint_tools: Option<bool>,
 ) -> bool {
-    if let Some(&manual) = manual_tools_overrides.and_then(|map| map.get(model_id)) {
-        return manual;
+    if caps.connection_id == OPENAI_COMPAT_NAME
+        && caps.field_provenance.supports_tools != CapabilityProvenance::ManualOverride
+    {
+        return compat_endpoint_tools.unwrap_or(caps.supports_tools);
     }
-    resolve_model_capabilities_opt_db(None, connection_id, model_id).supports_tools
+    caps.supports_tools
 }
 
-/// Resolve the outbound wire [`ReasoningEffort`] inside a provider adapter
-/// (streaming or non-streaming).
-///
-/// Returns `Some(effort)` ONLY when:
-/// 1. `raw_effort` is present and not the explicit provider default (`""`/`"default"`),
-/// 2. `raw_effort` parses to a canonical [`ReasoningEffort`],
-/// 3. the adapter for `connection_id` can serialize that exact level, AND
-/// 4. the exact `(connection_id, model_id)` resolved capabilities (or explicit
-///    DB-sourced `manual_effort_overrides`) advertise support for that level.
+fn build_prepared_model_policy(
+    caps: &ConnectionModelCapabilities,
+    compat_endpoint_tools: Option<bool>,
+    explicit_max_tokens: Option<u32>,
+) -> (PreparedModelPolicy, EffectiveInputBudget, Option<u32>) {
+    let default_wire_max_tokens = default_wire_max_tokens_for_provider(&caps.connection_id);
+    let max_output_tokens = caps.max_output_tokens.filter(|&v| v > 0);
+    let sendable_efforts = caps
+        .supported_efforts
+        .iter()
+        .filter_map(|raw| ReasoningEffort::parse(raw))
+        .collect();
+    let mut policy = PreparedModelPolicy {
+        supports_tools: effective_tools_for_resolved(caps, compat_endpoint_tools),
+        sendable_efforts,
+        max_output_tokens,
+        default_wire_max_tokens,
+        context_window: caps.context_window.filter(|&w| w > 0).map(u64::from),
+        safe_input_capacity: UsableInputCapacity::Unknown,
+    };
+    let effective_max_tokens = policy.effective_wire_max_tokens(explicit_max_tokens);
+    let input_budget = caps.effective_input_budget(effective_max_tokens, 0);
+    policy.safe_input_capacity = match input_budget.safe_input_capacity {
+        Some(capacity) => UsableInputCapacity::Known(capacity),
+        None => UsableInputCapacity::Unknown,
+    };
+    (policy, input_budget, effective_max_tokens)
+}
+
+fn read_effective_overrides_for_workspace(
+    db: &Database,
+    workspace_root: Option<&Path>,
+) -> BTreeMap<String, ModelCapabilityOverride> {
+    resolve_effective_setting(db, workspace_root, MODEL_CAPABILITY_OVERRIDES_KEY, None)
+        .and_then(|raw| {
+            serde_json::from_str::<BTreeMap<String, ModelCapabilityOverride>>(&raw).ok()
+        })
+        .unwrap_or_default()
+}
+
+fn read_compat_endpoint_tools(db: Option<&Database>, connection_id: &str) -> Option<bool> {
+    if connection_id != OPENAI_COMPAT_NAME {
+        return None;
+    }
+    let db = db?;
+    CompatEndpointService::new(db)
+        .read_config()
+        .ok()
+        .map(|cfg| cfg.supports_tools)
+}
+
+/// Prepare the complete execution policy for one `(connection_id, model_id)`
+/// run, chat call, child launch, or stats projection from the single canonical
+/// capability/constraint resolver.
 #[must_use]
-pub(crate) fn resolve_wire_effort_for_connection(
+pub(crate) fn prepare_run_execution_policy(
+    db: Option<&Database>,
+    workspace_root: Option<&Path>,
     connection_id: &str,
     model_id: &str,
-    raw_effort: Option<&str>,
-    manual_effort_overrides: Option<&BTreeMap<String, Vec<String>>>,
-) -> Option<ReasoningEffort> {
-    let raw = raw_effort?;
-    if ReasoningEffort::is_provider_default(raw) {
-        return None;
+    effort_selection: EffortSelection<'_>,
+    explicit_max_tokens: Option<u32>,
+) -> PreparedRunPolicy {
+    let overrides = db.map_or_else(BTreeMap::new, |d| {
+        read_effective_overrides_for_workspace(d, workspace_root)
+    });
+    let compat_tools = read_compat_endpoint_tools(db, connection_id);
+    let capabilities = resolve_capabilities_with_overrides(connection_id, model_id, &overrides);
+    let (model_policy, input_budget, effective_max_tokens) =
+        build_prepared_model_policy(&capabilities, compat_tools, explicit_max_tokens);
+
+    let raw_effort_owned = match effort_selection {
+        EffortSelection::Explicit(opt) => opt.map(ToOwned::to_owned),
+        EffortSelection::RunOrWorkspace(Some(raw)) => Some(raw.to_owned()),
+        EffortSelection::RunOrWorkspace(None) => {
+            db.and_then(|d| resolve_effective_setting(d, workspace_root, SELECTED_EFFORT_KEY, None))
+        }
+    };
+    let selected_effort = model_policy
+        .resolve_wire_effort(raw_effort_owned.as_deref())
+        .map(|eff| eff.as_str().to_string());
+
+    PreparedRunPolicy {
+        capabilities,
+        model_policy,
+        input_budget,
+        selected_effort,
+        effective_max_tokens,
+        explicit_max_tokens_requested: explicit_max_tokens.is_some_and(|v| v > 0),
     }
-    let parsed = ReasoningEffort::parse(raw)?;
-    if !adapter_supports_effort(connection_id, parsed) {
-        return None;
+}
+
+/// Prepare a DB-less [`PreparedModelPolicy`] strictly for direct unit-test
+/// executor construction when no [`PreparedConnectionPolicy`] was injected via
+/// `RequestExecutionService`. Uses the exact same canonical resolver.
+#[must_use]
+pub(crate) fn prepare_db_less_model_policy(
+    connection_id: &str,
+    model_id: &str,
+    compat_endpoint_tools: Option<bool>,
+) -> PreparedModelPolicy {
+    let caps = resolve_capabilities_with_overrides(connection_id, model_id, &BTreeMap::new());
+    build_prepared_model_policy(&caps, compat_endpoint_tools, None).0
+}
+
+/// Prepare the connection-scoped [`PreparedConnectionPolicy`] snapshot for
+/// `connection_id` so injected executors serialize directly from prepared
+/// application policy without re-reading settings or global caches.
+#[must_use]
+pub(crate) fn prepare_connection_policy(
+    db: &Database,
+    connection_id: &str,
+    compat_endpoint_tools: Option<bool>,
+) -> PreparedConnectionPolicy {
+    let overrides = read_effective_overrides(db);
+    let effective_compat_tools =
+        compat_endpoint_tools.or_else(|| read_compat_endpoint_tools(Some(db), connection_id));
+    let mut candidate_models: BTreeSet<String> = BTreeSet::new();
+
+    for provider in supported_providers() {
+        if provider.name == connection_id {
+            for model in provider.models {
+                candidate_models.insert(model);
+            }
+        }
     }
-    let candidate = parsed.as_str();
-    let caps = resolve_model_capabilities_opt_db(None, connection_id, model_id);
-    // An explicit non-Unknown thinking denial (e.g. API `supports_thinking: false`)
-    // outranks a bare manual effort list on the wire.
-    if !caps.supports_thinking
-        && caps.field_provenance.supports_thinking != CapabilityProvenance::Unknown
+    collect_catalog_baseline_model_ids(connection_id, &mut candidate_models);
+
+    if connection_id == OPENAI_COMPAT_NAME {
+        if let Ok(compat) = CompatEndpointService::new(db).read_config() {
+            let trimmed = compat.model.trim();
+            if !trimmed.is_empty() {
+                candidate_models.insert(trimmed.to_string());
+            }
+        }
+    }
     {
-        return None;
+        let guard = metadata_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (conn, model) in guard.keys() {
+            if conn == connection_id {
+                candidate_models.insert(model.clone());
+            }
+        }
     }
-    if let Some(manual_supported) = manual_effort_overrides.and_then(|map| map.get(model_id)) {
-        return manual_supported
-            .iter()
-            .any(|e| e == candidate)
-            .then_some(parsed);
+    if crate::infrastructure::providers::catalog::local::is_local_provider(connection_id) {
+        for model in super::local_models::cached_local_models(connection_id) {
+            candidate_models.insert(model.metadata.model_id);
+        }
     }
-    caps.supported_efforts
-        .iter()
-        .any(|e| e == candidate)
-        .then_some(parsed)
+    let prefix = format!("{connection_id}::");
+    for key in overrides.keys() {
+        if let Some(model) = key.strip_prefix(&prefix) {
+            if !model.is_empty() {
+                candidate_models.insert(model.to_string());
+            }
+        }
+    }
+
+    let mut models = BTreeMap::new();
+    for model_id in candidate_models {
+        let caps = resolve_capabilities_with_overrides(connection_id, &model_id, &overrides);
+        let (policy, _, _) = build_prepared_model_policy(&caps, effective_compat_tools, None);
+        models.insert(model_id, policy);
+    }
+
+    let unlisted_caps = unknown_capabilities(connection_id, "");
+    let (unlisted_default, _, _) =
+        build_prepared_model_policy(&unlisted_caps, effective_compat_tools, None);
+
+    PreparedConnectionPolicy {
+        connection_id: connection_id.to_string(),
+        models,
+        unlisted_default,
+    }
+}
+
+fn collect_catalog_baseline_model_ids(connection_id: &str, out: &mut BTreeSet<String>) {
+    use crate::infrastructure::providers::catalog;
+    match connection_id {
+        catalog::openai::PROVIDER_NAME => {
+            for spec in catalog::openai::OPENAI_SPECS {
+                out.insert(spec.model.to_string());
+            }
+        }
+        "anthropic" => {
+            for spec in catalog::anthropic::ANTHROPIC_SPECS {
+                out.insert(spec.model.to_string());
+            }
+        }
+        catalog::gemini::PROVIDER_NAME => {
+            for spec in catalog::gemini::GEMINI_SPECS {
+                out.insert(spec.model.to_string());
+            }
+        }
+        crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME => {
+            for slug in catalog::chatgpt_plan::VERIFIED_TOOL_MODELS {
+                out.insert((*slug).to_string());
+            }
+        }
+        other => {
+            if let Some(preset) = catalog::openai::find_preset(other) {
+                for spec in preset.baseline_specs {
+                    out.insert(spec.model.to_string());
+                }
+            }
+        }
+    }
 }
 
 fn metadata_cache() -> &'static Mutex<HashMap<(String, String), ApiModelMetadata>> {
@@ -473,61 +698,6 @@ pub(crate) fn cache_api_metadata(connection_id: &str, items: &[ApiModelMetadata]
             item.clone(),
         );
     }
-}
-
-/// Read the cached zero-token API `supports_tools` verdict for
-/// `(connection_id, model_id)`, if known.
-#[must_use]
-pub(crate) fn cached_api_supports_tools(connection_id: &str, model_id: &str) -> Option<bool> {
-    let guard = metadata_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard
-        .get(&(connection_id.to_string(), model_id.to_string()))
-        .and_then(|meta| meta.supports_tools)
-}
-
-/// Extract explicit manual `supports_tools` overrides for `connection_id`
-/// (`model_id -> bool`) from effective settings (`Project > Personal`).
-#[must_use]
-pub(crate) fn manual_tools_overrides_for_connection(
-    db: &Database,
-    connection_id: &str,
-) -> BTreeMap<String, bool> {
-    let prefix = format!("{connection_id}::");
-    read_effective_overrides(db)
-        .into_iter()
-        .filter_map(|(key, ov)| {
-            let model = key.strip_prefix(&prefix)?;
-            let supports_tools = ov.supports_tools?;
-            (!model.is_empty()).then_some((model.to_string(), supports_tools))
-        })
-        .collect()
-}
-
-/// Extract explicit manual `supported_efforts` overrides for `connection_id`
-/// (`model_id -> encodable efforts`) from effective settings (`Project > Personal`).
-#[must_use]
-pub(crate) fn manual_effort_overrides_for_connection(
-    db: &Database,
-    connection_id: &str,
-) -> BTreeMap<String, Vec<String>> {
-    let prefix = format!("{connection_id}::");
-    let overrides = read_effective_overrides(db);
-    overrides
-        .iter()
-        .filter_map(|(key, ov)| {
-            let model = key.strip_prefix(&prefix)?;
-            if model.is_empty() {
-                return None;
-            }
-            if ov.supports_thinking != Some(false) && ov.supported_efforts.is_none() {
-                return None;
-            }
-            let resolved = resolve_capabilities_with_overrides(connection_id, model, &overrides);
-            Some((model.to_string(), resolved.supported_efforts))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -670,8 +840,10 @@ fn from_baseline_spec(
         context_window: Some(spec.context_window),
         context_window_semantics: Some(baseline_window_semantics(connection_id)),
         max_output_tokens: Some(spec.max_output_tokens),
+        effort_support: EffortSupport::Unknown,
         supported_efforts: encodable,
         reported_effort_evidence: sanitize_effort_evidence(&raw_efforts),
+        manual_effort_override: None,
         supports_thinking: spec.supports_thinking,
         supports_attachments: spec.supports_attachments,
         supports_tools: spec.supports_tools,
@@ -684,12 +856,23 @@ fn from_baseline_spec(
 
 /// Verified endpoint-specific built-in catalog lookup ONLY.
 ///
-/// Unlisted or aggregator models without an endpoint-specific `BaselineModelSpec`
+/// Unlisted or aggregator models without an endpoint-specific baseline
 /// return `None` rather than fabricating capabilities from model-name substrings.
 fn built_in_catalog_entry(
     connection_id: &str,
     model_id: &str,
 ) -> Option<ConnectionModelCapabilities> {
+    if connection_id == crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME {
+        let supports_tools =
+            crate::infrastructure::providers::catalog::chatgpt_plan::find_plan_tool_baseline(
+                model_id,
+            )?;
+        let mut partial = unknown_capabilities(connection_id, model_id);
+        partial.supports_tools = supports_tools;
+        partial.field_provenance.supports_tools = CapabilityProvenance::BuiltInCatalog;
+        partial.provenance = partial.field_provenance.summary();
+        return Some(partial);
+    }
     let spec = crate::infrastructure::providers::catalog::openai::find_builtin_model_spec(
         connection_id,
         model_id,
@@ -841,8 +1024,10 @@ fn unknown_capabilities(connection_id: &str, model_id: &str) -> ConnectionModelC
         context_window: None,
         context_window_semantics: None,
         max_output_tokens: None,
+        effort_support: EffortSupport::Unknown,
         supported_efforts: Vec::new(),
         reported_effort_evidence: Vec::new(),
+        manual_effort_override: None,
         supports_thinking: false,
         supports_attachments: false,
         supports_tools: false,
@@ -909,28 +1094,30 @@ fn resolve_capabilities_with_overrides(
             resolved.supports_thinking = thinking;
             resolved.field_provenance.supports_thinking = CapabilityProvenance::ApiMetadata;
         }
+        if meta.effort_support != EffortSupport::Unknown {
+            resolved.effort_support = meta.effort_support;
+        }
+        if let Some(raw_evidence) = meta
+            .reported_effort_evidence
+            .as_deref()
+            .or(meta.supported_efforts.as_deref())
+        {
+            resolved.reported_effort_evidence = sanitize_effort_evidence(raw_evidence);
+        } else if meta.supports_thinking == Some(false)
+            || meta.effort_support == EffortSupport::Denied
+        {
+            resolved.reported_effort_evidence.clear();
+        }
         let api_thinking_denied = !resolved.supports_thinking
             && resolved.field_provenance.supports_thinking != CapabilityProvenance::Unknown;
+        let api_effort_denied = resolved.effort_support == EffortSupport::Denied;
         if meta.supports_thinking == Some(false)
-            || (api_thinking_denied && meta.supported_efforts.is_some())
+            || meta.effort_support == EffortSupport::Denied
+            || ((api_thinking_denied || api_effort_denied) && meta.supported_efforts.is_some())
         {
-            if let Some(raw_evidence) = meta
-                .reported_effort_evidence
-                .as_deref()
-                .or(meta.supported_efforts.as_deref())
-            {
-                resolved.reported_effort_evidence = sanitize_effort_evidence(raw_evidence);
-            } else {
-                resolved.reported_effort_evidence.clear();
-            }
             resolved.supported_efforts.clear();
             resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
         } else if let Some(efforts) = &meta.supported_efforts {
-            let evidence_src = meta
-                .reported_effort_evidence
-                .as_deref()
-                .unwrap_or(efforts.as_slice());
-            resolved.reported_effort_evidence = sanitize_effort_evidence(evidence_src);
             resolved.supported_efforts = filter_encodable_efforts(connection_id, efforts);
             resolved.field_provenance.supported_efforts = CapabilityProvenance::ApiMetadata;
         }
@@ -973,23 +1160,22 @@ fn resolve_capabilities_with_overrides(
                 resolved.field_provenance.supports_thinking = CapabilityProvenance::ManualOverride;
                 applied_any = true;
             }
+            if let Some(efforts) = &ov.supported_efforts {
+                resolved.manual_effort_override = Some(sanitize_effort_evidence(efforts));
+                applied_any = true;
+            }
             let thinking_denied = !resolved.supports_thinking
                 && resolved.field_provenance.supports_thinking != CapabilityProvenance::Unknown;
-            if thinking_denied {
-                if let Some(efforts) = &ov.supported_efforts {
-                    resolved.reported_effort_evidence = sanitize_effort_evidence(efforts);
-                    applied_any = true;
-                }
+            let effort_denied = resolved.effort_support == EffortSupport::Denied;
+            if thinking_denied || effort_denied {
                 resolved.supported_efforts.clear();
                 if ov.supports_thinking == Some(false) {
                     resolved.field_provenance.supported_efforts =
                         CapabilityProvenance::ManualOverride;
                 }
             } else if let Some(efforts) = &ov.supported_efforts {
-                resolved.reported_effort_evidence = sanitize_effort_evidence(efforts);
                 resolved.supported_efforts = filter_encodable_efforts(connection_id, efforts);
                 resolved.field_provenance.supported_efforts = CapabilityProvenance::ManualOverride;
-                applied_any = true;
             }
             if let Some(attachments) = ov.supports_attachments {
                 resolved.supports_attachments = attachments;
@@ -1485,6 +1671,7 @@ pub(crate) mod tests {
                 supports_thinking: Some(true),
                 supports_attachments: Some(true),
                 supports_tools: Some(true),
+                ..ApiModelMetadata::default()
             }],
         );
         let api_resolved = resolve_model_capabilities(&db, "openai", model_id);
@@ -2037,6 +2224,7 @@ pub(crate) mod tests {
                 supports_thinking: Some(true),
                 supports_attachments: Some(false),
                 supports_tools: Some(true),
+                ..ApiModelMetadata::default()
             }],
         );
         let from_api = resolve_model_capabilities(&db, "deepseek", "deepseek-v4-pro");
@@ -2163,27 +2351,13 @@ pub(crate) mod tests {
             &[
                 ApiModelMetadata {
                     model_id: "gpt-4o".to_string(),
-                    context_window: None,
-                    context_window_semantics: None,
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    reported_effort_evidence: None,
-                    supports_thinking: None,
-                    supports_attachments: None,
-                    supports_tools: None,
+                    ..ApiModelMetadata::default()
                 },
                 // Thin entry for an unlisted dated variant stays honest Unknown in effective
                 // fields while exposing the heuristic family rule strictly as a hint.
                 ApiModelMetadata {
                     model_id: "gpt-4o-2024-11-20".to_string(),
-                    context_window: None,
-                    context_window_semantics: None,
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    reported_effort_evidence: None,
-                    supports_thinking: None,
-                    supports_attachments: None,
-                    supports_tools: None,
+                    ..ApiModelMetadata::default()
                 },
                 // Partial API metadata supplies context_window only; omitted fields stay
                 // Unknown (with Unknown per-field provenance) instead of silently inheriting
@@ -2192,12 +2366,7 @@ pub(crate) mod tests {
                     model_id: "claude-sonnet-4-20260101".to_string(),
                     context_window: Some(1_000_000),
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    reported_effort_evidence: None,
-                    supports_thinking: None,
-                    supports_attachments: None,
-                    supports_tools: None,
+                    ..ApiModelMetadata::default()
                 },
             ],
         );
@@ -2272,6 +2441,7 @@ pub(crate) mod tests {
                 supports_thinking: Some(false),
                 supports_attachments: Some(false),
                 supports_tools: Some(false),
+                ..ApiModelMetadata::default()
             }],
         );
         let api_false = resolve_model_capabilities(&db, "openai", "gpt-5");
@@ -2494,25 +2664,16 @@ pub(crate) mod tests {
             &[
                 ApiModelMetadata {
                     model_id: "qwen3:8b".to_string(),
-                    context_window: None,
-                    context_window_semantics: None,
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    reported_effort_evidence: None,
-                    supports_thinking: None,
-                    supports_attachments: None,
-                    supports_tools: None,
+                    ..ApiModelMetadata::default()
                 },
                 ApiModelMetadata {
                     model_id: "gemma4:latest".to_string(),
                     context_window: Some(8192),
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    reported_effort_evidence: None,
                     supports_thinking: Some(true),
                     supports_attachments: Some(true),
                     supports_tools: Some(true),
+                    ..ApiModelMetadata::default()
                 },
             ],
         );
@@ -2585,24 +2746,14 @@ pub(crate) mod tests {
                     model_id: "moonshotai/kimi-k3.1-pro".to_string(),
                     context_window: Some(1_048_576),
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    reported_effort_evidence: None,
                     supports_thinking: Some(true),
-                    supports_attachments: None,
                     supports_tools: Some(true),
+                    ..ApiModelMetadata::default()
                 },
                 // 2. Sparse unlisted NVIDIA row stays completely Unknown with no guessed effort.
                 ApiModelMetadata {
                     model_id: "nvidia/unlisted-ultra-candidate".to_string(),
-                    context_window: None,
-                    context_window_semantics: None,
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    reported_effort_evidence: None,
-                    supports_thinking: None,
-                    supports_attachments: None,
-                    supports_tools: None,
+                    ..ApiModelMetadata::default()
                 },
                 // 3. Cross-layer contradiction: API reports hosted 8k combined window on a catalog
                 //    model whose baseline `max_output_tokens` was 16_384 -> drop stale output cap.
@@ -2610,12 +2761,7 @@ pub(crate) mod tests {
                     model_id: "nvidia/nemotron-3-ultra-550b-a55b".to_string(),
                     context_window: Some(8_192),
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
-                    max_output_tokens: None,
-                    supported_efforts: None,
-                    reported_effort_evidence: None,
-                    supports_thinking: None,
-                    supports_attachments: None,
-                    supports_tools: None,
+                    ..ApiModelMetadata::default()
                 },
             ],
         );
@@ -2700,6 +2846,7 @@ pub(crate) mod tests {
                 supports_thinking: Some(true),
                 supports_attachments: Some(false),
                 supports_tools: Some(true),
+                ..ApiModelMetadata::default()
             }],
         );
         let direct_kimi = resolve_model_capabilities(&db, "moonshot", "kimi-k3.1-pro");
@@ -2772,21 +2919,18 @@ pub(crate) mod tests {
             "openai",
             &[ApiModelMetadata {
                 model_id: "gpt-5".to_string(),
-                context_window: None,
-                context_window_semantics: None,
-                max_output_tokens: None,
                 supported_efforts: Some(vec!["high".to_string()]),
-                reported_effort_evidence: None,
                 supports_thinking: Some(false),
-                supports_attachments: None,
-                supports_tools: None,
+                ..ApiModelMetadata::default()
             }],
         );
         let api_caps = resolve_model_capabilities(&db, "openai", "gpt-5");
         assert!(!api_caps.supports_thinking);
         assert!(api_caps.supported_efforts.is_empty());
         assert_eq!(
-            resolve_wire_effort_for_connection("openai", "gpt-5", Some("high"), None),
+            prepare_connection_policy(&db, "openai", None)
+                .for_model("gpt-5")
+                .resolve_wire_effort(Some("high")),
             None
         );
 
@@ -2804,8 +2948,10 @@ pub(crate) mod tests {
         .expect("set contradictory manual override");
         assert!(!manual.supports_thinking);
         assert!(manual.supported_efforts.is_empty());
-        let manual_map = manual_effort_overrides_for_connection(&db, "openai");
-        assert_eq!(manual_map.get("gpt-5"), Some(&Vec::new()));
+        assert!(prepare_connection_policy(&db, "openai", None)
+            .for_model("gpt-5")
+            .sendable_efforts
+            .is_empty());
 
         clear_api_metadata_cache();
     }
@@ -2826,11 +2972,8 @@ pub(crate) mod tests {
                 context_window: Some(131_072),
                 context_window_semantics: Some(ContextWindowSemantics::Combined),
                 max_output_tokens: Some(16_384),
-                supported_efforts: None,
-                reported_effort_evidence: None,
-                supports_thinking: None,
-                supports_attachments: None,
                 supports_tools: Some(true),
+                ..ApiModelMetadata::default()
             }],
         );
 
@@ -2897,12 +3040,7 @@ pub(crate) mod tests {
                 model_id: "small-8k:latest".to_string(),
                 context_window: Some(8_192),
                 context_window_semantics: Some(ContextWindowSemantics::Combined),
-                max_output_tokens: None,
-                supported_efforts: None,
-                reported_effort_evidence: None,
-                supports_thinking: None,
-                supports_attachments: None,
-                supports_tools: None,
+                ..ApiModelMetadata::default()
             }],
         );
         let small = resolve_model_capabilities(&db, "ollama", "small-8k:latest");
@@ -3006,25 +3144,27 @@ pub(crate) mod tests {
         assert!(unlisted.supported_efforts.is_empty());
 
         // 2. Wire tools resolution & serialization parity:
-        assert!(resolve_wire_tools_supported(
-            "nvidia",
-            "nvidia/nemotron-3-ultra-550b-a55b",
-            None
-        ));
-        assert!(resolve_wire_tools_supported(
-            "nvidia",
-            "moonshotai/kimi-k3.1-pro",
-            None
-        ));
-        assert!(!resolve_wire_tools_supported(
-            "nvidia",
-            "nvidia/unlisted-sparse-model",
-            None
-        ));
+        let nvidia_policy = prepare_connection_policy(&db, "nvidia", None);
+        assert!(
+            nvidia_policy
+                .for_model("nvidia/nemotron-3-ultra-550b-a55b")
+                .supports_tools
+        );
+        assert!(
+            nvidia_policy
+                .for_model("moonshotai/kimi-k3.1-pro")
+                .supports_tools
+        );
+        assert!(
+            !nvidia_policy
+                .for_model("nvidia/unlisted-sparse-model")
+                .supports_tools
+        );
         let nvidia_exec = OpenAiExecutor::compatible(
             "nvidia",
             "https://integrate.api.nvidia.com/v1/chat/completions".to_string(),
-        );
+        )
+        .with_execution_policy(nvidia_policy);
         let sample_tools = std::sync::Arc::new(vec![ToolDefinition {
             name: "read_file".to_string(),
             description: "Read a file".to_string(),
@@ -3172,17 +3312,12 @@ pub(crate) mod tests {
             manual.supported_efforts.is_empty(),
             "manual effort list alone must not resurrect efforts after API supports_thinking=false"
         );
-        let manual_map = manual_effort_overrides_for_connection(&db, "openai");
-        assert_eq!(manual_map.get("gpt-5"), Some(&Vec::new()));
-
-        let raw_manual_map = BTreeMap::from([("gpt-5".to_string(), vec!["high".to_string()])]);
+        let conn_policy = prepare_connection_policy(&db, "openai", None);
+        assert!(conn_policy.for_model("gpt-5").sendable_efforts.is_empty());
         assert_eq!(
-            resolve_wire_effort_for_connection(
-                "openai",
-                "gpt-5",
-                Some("high"),
-                Some(&raw_manual_map),
-            ),
+            conn_policy
+                .for_model("gpt-5")
+                .resolve_wire_effort(Some("high")),
             None,
             "wire serialization must reject effort when API explicitly denied supports_thinking"
         );
@@ -3202,6 +3337,12 @@ pub(crate) mod tests {
             "openai",
             &[
                 ApiModelMetadata {
+                    model_id: "win-19999".to_string(),
+                    context_window: Some(19_999),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+                ApiModelMetadata {
                     model_id: "win-20000".to_string(),
                     context_window: Some(20_000),
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
@@ -3213,18 +3354,45 @@ pub(crate) mod tests {
                     context_window_semantics: Some(ContextWindowSemantics::Combined),
                     ..ApiModelMetadata::default()
                 },
+                ApiModelMetadata {
+                    model_id: "win-80000".to_string(),
+                    context_window: Some(80_000),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
+                ApiModelMetadata {
+                    model_id: "win-80004".to_string(),
+                    context_window: Some(80_004),
+                    context_window_semantics: Some(ContextWindowSemantics::Combined),
+                    ..ApiModelMetadata::default()
+                },
             ],
         );
 
+        let cap_19999 =
+            resolve_model_capabilities(&db, "openai", "win-19999").effective_input_budget(None, 0);
         let cap_20000 =
             resolve_model_capabilities(&db, "openai", "win-20000").effective_input_budget(None, 0);
         let cap_20001 =
             resolve_model_capabilities(&db, "openai", "win-20001").effective_input_budget(None, 0);
+        let cap_80000 =
+            resolve_model_capabilities(&db, "openai", "win-80000").effective_input_budget(None, 0);
+        let cap_80004 =
+            resolve_model_capabilities(&db, "openai", "win-80004").effective_input_budget(None, 0);
+        assert_eq!(cap_19999.safe_input_capacity, Some(15_000));
         assert_eq!(cap_20000.safe_input_capacity, Some(15_000));
+        assert_eq!(cap_20000.reserved_output_tokens, 5_000);
         assert_eq!(cap_20001.safe_input_capacity, Some(15_001));
+        assert_eq!(cap_20001.reserved_output_tokens, 5_000);
+        assert_eq!(cap_80000.safe_input_capacity, Some(60_000));
+        assert_eq!(cap_80000.reserved_output_tokens, 20_000);
+        assert_eq!(cap_80004.safe_input_capacity, Some(60_004));
+        assert_eq!(cap_80004.reserved_output_tokens, 20_000);
         assert!(
-            cap_20001.safe_input_capacity >= cap_20000.safe_input_capacity,
-            "usable input must be monotonic across 20_000 -> 20_001 boundary"
+            cap_19999.safe_input_capacity <= cap_20000.safe_input_capacity
+                && cap_20000.safe_input_capacity <= cap_20001.safe_input_capacity
+                && cap_80000.safe_input_capacity <= cap_80004.safe_input_capacity,
+            "usable input must be monotonic across 20_000 -> 20_001 and 80_000 cap boundaries"
         );
 
         clear_api_metadata_cache();
@@ -3277,7 +3445,648 @@ pub(crate) mod tests {
         assert!(resolved_anthropic.supported_efforts.is_empty());
         assert_eq!(
             resolved_anthropic.reported_effort_evidence,
-            vec!["low", "max"]
+            vec!["low", "max", "high"]
+        );
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn anthropic_effort_denial_survives_manual_list_through_production_execution() {
+        use crate::application::execution::{
+            AiMessage, AiRequest, AiRole, ExecutionSources, RequestExecutionService,
+        };
+        use crate::infrastructure::providers::registry::NexoraProviderExecutors;
+        use nexora_core::provider::CancellationToken;
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+
+        fn capture_anthropic_ns_and_stream(
+            db: &Database,
+            model_id: &str,
+            effort: Option<&str>,
+        ) -> (serde_json::Value, serde_json::Value) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().expect("addr");
+            let bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+            let bodies_srv = Arc::clone(&bodies);
+            let srv = std::thread::spawn(move || {
+                for is_stream in [false, true] {
+                    let (mut sock, _) = listener.accept().expect("accept");
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = sock.read(&mut buf).expect("read");
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let len = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if raw.len() >= pos + 4 + len {
+                                bodies_srv.lock().unwrap().push(
+                                    serde_json::from_slice(&raw[pos + 4..pos + 4 + len])
+                                        .expect("json"),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    if is_stream {
+                        let sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"m\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2}}\n\n";
+                        let http = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                            sse.len()
+                        );
+                        sock.write_all(http.as_bytes()).expect("write sse");
+                    } else {
+                        let body = r#"{"model":"m","content":[{"type":"text","text":"ok"}]}"#;
+                        let http = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        sock.write_all(http.as_bytes()).expect("write json");
+                    }
+                }
+            });
+
+            let creds = Arc::new(StubCredentialSource::new(Some("sk-ant-test")));
+            let sources = ExecutionSources::with_test_sources(
+                Arc::new(NexoraProviderExecutors::new().with_test_endpoint(
+                    "anthropic",
+                    format!("http://127.0.0.1:{}/v1/messages", addr.port()),
+                )),
+                creds,
+            );
+            let exec = RequestExecutionService::with_sources(db, sources)
+                .resolve_executor_for("anthropic")
+                .expect("resolve anthropic executor");
+            let req = AiRequest {
+                provider: "anthropic".to_string(),
+                model: model_id.to_string(),
+                messages: Arc::new(vec![AiMessage {
+                    role: AiRole::User,
+                    content: "hello".to_string(),
+                    attachments: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_result: None,
+                }]),
+                tools: Arc::new(Vec::new()),
+                model_config: effort
+                    .map(|e| ModelConfig::new(model_id).with_effort(Some(e.to_string()))),
+                request_timeout: Some(std::time::Duration::from_secs(5)),
+            };
+            exec.execute(&req, "sk-ant-test", &CancellationToken::new())
+                .expect("nonstream");
+            exec.execute_stream_events(&req, "sk-ant-test", &CancellationToken::new(), &|_| {})
+                .expect("stream");
+            srv.join().expect("server");
+            let mut vec = bodies.lock().unwrap().clone();
+            let st = vec.pop().expect("st");
+            let ns = vec.pop().expect("ns");
+            (ns, st)
+        }
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+        crate::application::providers::ProviderService::new(&db)
+            .create("anthropic", "Anthropic")
+            .ok();
+
+        let raw = br#"{
+            "data": [
+                {
+                    "id": "claude-effort-denied-mixed",
+                    "supported_efforts": ["low", "max"],
+                    "capabilities": {
+                        "thinking": { "supported": true },
+                        "effort": { "supported": false, "high": true }
+                    }
+                },
+                {
+                    "id": "claude-explicit-empty-no-denial",
+                    "supported_efforts": [],
+                    "capabilities": {
+                        "thinking": { "supported": true }
+                    }
+                },
+                {
+                    "id": "claude-absent-list",
+                    "capabilities": {
+                        "thinking": { "supported": true }
+                    }
+                },
+                {
+                    "id": "claude-thinking-false",
+                    "supported_efforts": ["high"],
+                    "capabilities": {
+                        "thinking": { "supported": false }
+                    }
+                }
+            ]
+        }"#;
+        let parsed =
+            crate::infrastructure::providers::metadata::parse_anthropic_models_metadata(raw)
+                .expect("parse anthropic rows");
+        cache_api_metadata("anthropic", &parsed);
+
+        // 1. Independent effort denial survives a manual effort-only list override across
+        //    resolution, requested-effort selection, and streaming/non-streaming execution.
+        let denied = set_manual_override(
+            &db,
+            "anthropic",
+            "claude-effort-denied-mixed",
+            Some(ModelCapabilityOverride {
+                supported_efforts: Some(vec!["high".to_string()]),
+                ..Default::default()
+            }),
+        )
+        .expect("set effort-only override");
+        assert!(denied.supports_thinking);
+        assert_eq!(denied.effort_support, EffortSupport::Denied);
+        assert!(denied.supported_efforts.is_empty());
+        assert_eq!(
+            denied.reported_effort_evidence,
+            vec!["low", "max", "high"],
+            "provider evidence must remain intact behind manual list override"
+        );
+        assert_eq!(
+            resolve_requested_effort(&db, "anthropic", "claude-effort-denied-mixed", "high"),
+            None
+        );
+        let (ns_denied, st_denied) =
+            capture_anthropic_ns_and_stream(&db, "claude-effort-denied-mixed", Some("high"));
+        assert!(ns_denied.get("output_config").is_none());
+        assert!(st_denied.get("output_config").is_none());
+
+        // 2. Control A: ordinary explicit-empty `supported_efforts: []` WITHOUT independent
+        //    effort denial allows a same-field manual list override.
+        let empty_replaced = set_manual_override(
+            &db,
+            "anthropic",
+            "claude-explicit-empty-no-denial",
+            Some(ModelCapabilityOverride {
+                supported_efforts: Some(vec!["high".to_string()]),
+                ..Default::default()
+            }),
+        )
+        .expect("replace ordinary empty list");
+        assert_eq!(empty_replaced.supported_efforts, vec!["high"]);
+        let (ns_empty_ok, st_empty_ok) =
+            capture_anthropic_ns_and_stream(&db, "claude-explicit-empty-no-denial", Some("high"));
+        assert_eq!(
+            ns_empty_ok.get("output_config"),
+            Some(&serde_json::json!({"effort": "high"}))
+        );
+        assert_eq!(
+            ns_empty_ok.get("output_config"),
+            st_empty_ok.get("output_config")
+        );
+
+        // 3. Control B: absent list with thinking=true never invents levels without override,
+        //    and accepts a manual effort list.
+        assert!(
+            resolve_model_capabilities(&db, "anthropic", "claude-absent-list")
+                .supported_efforts
+                .is_empty()
+        );
+        set_manual_override(
+            &db,
+            "anthropic",
+            "claude-absent-list",
+            Some(ModelCapabilityOverride {
+                supported_efforts: Some(vec!["max".to_string()]),
+                ..Default::default()
+            }),
+        )
+        .expect("set manual max");
+        let (ns_abs, st_abs) =
+            capture_anthropic_ns_and_stream(&db, "claude-absent-list", Some("max"));
+        assert_eq!(
+            ns_abs.get("output_config"),
+            Some(&serde_json::json!({"effort": "max"}))
+        );
+        assert_eq!(ns_abs.get("output_config"), st_abs.get("output_config"));
+
+        // 4. Control C: thinking=false rejects a bare manual effort list.
+        let tf = set_manual_override(
+            &db,
+            "anthropic",
+            "claude-thinking-false",
+            Some(ModelCapabilityOverride {
+                supported_efforts: Some(vec!["high".to_string()]),
+                ..Default::default()
+            }),
+        )
+        .expect("bare list over thinking=false");
+        assert!(!tf.supports_thinking);
+        assert!(tf.supported_efforts.is_empty());
+        let (ns_tf, st_tf) =
+            capture_anthropic_ns_and_stream(&db, "claude-thinking-false", Some("high"));
+        assert!(ns_tf.get("output_config").is_none());
+        assert!(st_tf.get("output_config").is_none());
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    fn provider_effort_evidence_survives_competing_sources_and_manual_overrides() {
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+
+        // 1. Anthropic competing top-level + nested + vendor value + denial.
+        let ant_raw = br#"{
+            "data": [{
+                "id": "claude-evidence-retention",
+                "supported_efforts": ["low", "max"],
+                "capabilities": {
+                    "thinking": { "supported": true },
+                    "effort": { "supported": false, "high": true, "vendor_reasoning_plus": true }
+                }
+            }]
+        }"#;
+        let ant_parsed =
+            crate::infrastructure::providers::metadata::parse_anthropic_models_metadata(ant_raw)
+                .expect("parse anthropic");
+        cache_api_metadata("anthropic", &ant_parsed);
+        let ant_base = resolve_model_capabilities(&db, "anthropic", "claude-evidence-retention");
+        assert!(ant_base.supported_efforts.is_empty());
+        assert_eq!(
+            ant_base.reported_effort_evidence,
+            vec!["low", "max", "high", "vendor_reasoning_plus"]
+        );
+
+        // 2. OpenAI competing top-level + nested + vendor value with thinking=false,
+        //    followed by manual empty / subset / high overrides: provider evidence NEVER
+        //    disappears or gets overwritten, manual override is separately observable, and
+        //    no effort is sent.
+        let oai_raw = br#"{
+            "data": [{
+                "id": "gpt-evidence-retention",
+                "supports_thinking": false,
+                "supported_efforts": ["low", "vendor_turbo"],
+                "capabilities": {
+                    "reasoning_efforts": ["high", "vendor_extreme"]
+                }
+            }]
+        }"#;
+        let oai_parsed =
+            crate::infrastructure::providers::metadata::parse_openai_models_metadata(oai_raw)
+                .expect("parse openai");
+        cache_api_metadata("openai", &oai_parsed);
+
+        for manual_list in [
+            Vec::<String>::new(),
+            vec!["low".to_string()],
+            vec!["high".to_string()],
+        ] {
+            let resolved = set_manual_override(
+                &db,
+                "openai",
+                "gpt-evidence-retention",
+                Some(ModelCapabilityOverride {
+                    supported_efforts: Some(manual_list.clone()),
+                    ..Default::default()
+                }),
+            )
+            .expect("apply manual list");
+            assert_eq!(
+                resolved.reported_effort_evidence,
+                vec!["low", "vendor_turbo", "high", "vendor_extreme"],
+                "manual effort list {manual_list:?} must not overwrite provider effort evidence"
+            );
+            assert_eq!(resolved.manual_effort_override, Some(manual_list));
+            assert!(resolved.supported_efforts.is_empty());
+            assert_eq!(
+                prepare_connection_policy(&db, "openai", None)
+                    .for_model("gpt-evidence-retention")
+                    .resolve_wire_effort(Some("high")),
+                None
+            );
+        }
+
+        clear_api_metadata_cache();
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn explicit_manual_thinking_enable_has_resolution_wire_parity() {
+        use crate::application::execution::{
+            AiMessage, AiRequest, AiRole, ExecutionSources, RequestExecutionService,
+        };
+        use crate::infrastructure::providers::registry::NexoraProviderExecutors;
+        use nexora_core::provider::CancellationToken;
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = in_memory_db();
+        for (name, label) in [
+            ("openai", "OpenAI"),
+            ("anthropic", "Anthropic"),
+            ("gemini", "Gemini"),
+            ("chatgpt_subscription", "ChatGPT subscription"),
+        ] {
+            crate::application::providers::ProviderService::new(&db)
+                .create(name, label)
+                .ok();
+        }
+
+        // Seed API supports_thinking=false across OpenAI, Anthropic, Gemini, and Plan.
+        cache_api_metadata(
+            "openai",
+            &[ApiModelMetadata {
+                model_id: "gpt-api-nonthinking".to_string(),
+                supports_thinking: Some(false),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        cache_api_metadata(
+            "anthropic",
+            &[ApiModelMetadata {
+                model_id: "claude-api-nonthinking".to_string(),
+                supports_thinking: Some(false),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        cache_api_metadata(
+            "gemini",
+            &[ApiModelMetadata {
+                model_id: "gemini-api-nonthinking".to_string(),
+                supports_thinking: Some(false),
+                ..ApiModelMetadata::default()
+            }],
+        );
+        cache_api_metadata(
+            "chatgpt_subscription",
+            &[ApiModelMetadata {
+                model_id: "gpt-5".to_string(),
+                supports_thinking: Some(false),
+                ..ApiModelMetadata::default()
+            }],
+        );
+
+        // Explicit manual `{ supports_thinking: true, supported_efforts: ["high"] }` over BOTH
+        // API false AND BuiltInCatalog false (`openai/gpt-4o`).
+        for (conn, model) in [
+            ("openai", "gpt-api-nonthinking"),
+            ("openai", "gpt-4o"),
+            ("anthropic", "claude-api-nonthinking"),
+            ("gemini", "gemini-api-nonthinking"),
+            ("chatgpt_subscription", "gpt-5"),
+        ] {
+            let resolved = set_manual_override(
+                &db,
+                conn,
+                model,
+                Some(ModelCapabilityOverride {
+                    supports_thinking: Some(true),
+                    supported_efforts: Some(vec!["high".to_string()]),
+                    ..Default::default()
+                }),
+            )
+            .expect("explicit manual thinking enable");
+            assert!(
+                resolved.supports_thinking,
+                "{conn}/{model} thinking must enable"
+            );
+            assert_eq!(resolved.supported_efforts, vec!["high"]);
+            assert_eq!(
+                resolve_requested_effort(&db, conn, model, "high").as_deref(),
+                Some("high"),
+                "{conn}/{model} requested effort must select high"
+            );
+        }
+
+        // Verify real configured OpenAI adapter wire parity (both nonstream & stream) for
+        // API-false (`gpt-api-nonthinking`) and Catalog-false (`gpt-4o`).
+        for model in ["gpt-api-nonthinking", "gpt-4o"] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+            let bodies_srv = Arc::clone(&bodies);
+            let srv = std::thread::spawn(move || {
+                for is_stream in [false, true] {
+                    let (mut sock, _) = listener.accept().expect("accept");
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = sock.read(&mut buf).expect("read");
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let len = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if raw.len() >= pos + 4 + len {
+                                bodies_srv.lock().unwrap().push(
+                                    serde_json::from_slice(&raw[pos + 4..pos + 4 + len])
+                                        .expect("json"),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    if is_stream {
+                        let sse = "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                        let http = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                            sse.len()
+                        );
+                        sock.write_all(http.as_bytes()).expect("write sse");
+                    } else {
+                        let body = r#"{"model":"m","choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
+                        let http = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        sock.write_all(http.as_bytes()).expect("write json");
+                    }
+                }
+            });
+            let creds = Arc::new(StubCredentialSource::new(Some("sk-test")));
+            let exec = RequestExecutionService::with_sources(
+                &db,
+                ExecutionSources::with_test_sources(
+                    Arc::new(NexoraProviderExecutors::new().with_test_endpoint(
+                        "openai",
+                        format!("http://127.0.0.1:{}/v1/chat/completions", addr.port()),
+                    )),
+                    creds,
+                ),
+            )
+            .resolve_executor_for("openai")
+            .expect("resolve openai");
+            let run_policy = prepare_run_execution_policy(
+                Some(&db),
+                None,
+                "openai",
+                model,
+                EffortSelection::Explicit(Some("high")),
+                None,
+            );
+            let req = AiRequest {
+                provider: "openai".to_string(),
+                model: model.to_string(),
+                messages: Arc::new(vec![AiMessage {
+                    role: AiRole::User,
+                    content: "hi".to_string(),
+                    attachments: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_result: None,
+                }]),
+                tools: Arc::new(Vec::new()),
+                model_config: run_policy.build_model_config(model),
+                request_timeout: Some(std::time::Duration::from_secs(5)),
+            };
+            exec.execute(&req, "sk-test", &CancellationToken::new())
+                .expect("openai nonstream");
+            exec.execute_stream_events(&req, "sk-test", &CancellationToken::new(), &|_| {})
+                .expect("openai stream");
+            srv.join().expect("join openai");
+            let captured = bodies.lock().unwrap();
+            assert_eq!(captured[0]["reasoning_effort"], "high");
+            assert_eq!(captured[1]["reasoning_effort"], "high");
+        }
+
+        // Verify Plan, Anthropic, and Gemini configured executors also serialize `high`
+        // (and do NOT reject with InvalidRequest on Plan).
+        let listener_plan = TcpListener::bind("127.0.0.1:0").expect("bind plan");
+        let addr_plan = listener_plan.local_addr().expect("addr plan");
+        let plan_body = Arc::new(Mutex::new(None::<serde_json::Value>));
+        let plan_body_srv = Arc::clone(&plan_body);
+        let srv_plan = std::thread::spawn(move || {
+            let (mut sock, _) = listener_plan.accept().expect("accept plan");
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut buf).expect("read");
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let hdr = String::from_utf8_lossy(&raw[..pos]);
+                    let len = hdr
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= pos + 4 + len {
+                        *plan_body_srv.lock().unwrap() =
+                            serde_json::from_slice(&raw[pos + 4..pos + 4 + len]).ok();
+                        break;
+                    }
+                }
+            }
+            let sse = "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n";
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            sock.write_all(http.as_bytes()).expect("write plan sse");
+        });
+        let exec_plan = RequestExecutionService::with_sources(
+            &db,
+            ExecutionSources::with_test_sources(
+                Arc::new(NexoraProviderExecutors::new().with_test_plan_transport(
+                    format!("http://127.0.0.1:{}/v1/responses", addr_plan.port()),
+                    "plan-bearer",
+                )),
+                Arc::new(StubCredentialSource::new(Some("sk-test"))),
+            ),
+        )
+        .resolve_executor_for("chatgpt_subscription")
+        .expect("resolve plan");
+        let plan_req = AiRequest {
+            provider: "chatgpt_subscription".to_string(),
+            model: "gpt-5".to_string(),
+            messages: Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hi".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: Arc::new(Vec::new()),
+            model_config: Some(ModelConfig::new("gpt-5").with_effort(Some("high".into()))),
+            request_timeout: Some(std::time::Duration::from_secs(5)),
+        };
+        exec_plan
+            .execute(&plan_req, "sk-test", &CancellationToken::new())
+            .expect("plan execute with manual thinking enable");
+        srv_plan.join().expect("join plan");
+        assert_eq!(
+            plan_body.lock().unwrap().as_ref().expect("plan json")["reasoning"]["effort"],
+            "high"
+        );
+
+        assert_eq!(
+            prepare_connection_policy(&db, "anthropic", None)
+                .for_model("claude-api-nonthinking")
+                .resolve_wire_effort(Some("high")),
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(
+            prepare_connection_policy(&db, "gemini", None)
+                .for_model("gemini-api-nonthinking")
+                .resolve_wire_effort(Some("high")),
+            Some(ReasoningEffort::High)
+        );
+
+        // Control: explicit manual `supports_thinking: false` suppresses effort even with a list.
+        let suppressed = set_manual_override(
+            &db,
+            "openai",
+            "gpt-4o",
+            Some(ModelCapabilityOverride {
+                supports_thinking: Some(false),
+                supported_efforts: Some(vec!["high".to_string()]),
+                ..Default::default()
+            }),
+        )
+        .expect("manual false suppresses");
+        assert!(!suppressed.supports_thinking);
+        assert!(suppressed.supported_efforts.is_empty());
+        assert_eq!(
+            prepare_connection_policy(&db, "openai", None)
+                .for_model("gpt-4o")
+                .resolve_wire_effort(Some("high")),
+            None
         );
 
         clear_api_metadata_cache();

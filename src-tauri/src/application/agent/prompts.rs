@@ -212,20 +212,10 @@ fn system_content_for(
             task_role.push_str(&injection::envelope_prior_actions(&note));
         }
     }
-    let effective_assembly_limit = budget
-        .usable_input_budget
-        .map(|u| {
-            if u == 0 {
-                0
-            } else {
-                u.saturating_add(compaction::COMPACTION_RESERVED_TOKENS)
-            }
-        })
-        .or(budget.context_limit);
     let input = assembly::AssemblyInput {
         provider: budget.provider,
         model: budget.model,
-        context_limit: effective_assembly_limit,
+        context_limit: budget.context_limit,
         state: budget.state,
         stage: budget.stage,
         system_identity: AGENT_SYSTEM_PROMPT,
@@ -233,7 +223,7 @@ fn system_content_for(
         tool_outputs: &[],
         history_summary: None,
     };
-    let assembled = assembly::assemble(&input);
+    let assembled = assembly::assemble_with_usable_budget(&input, budget.usable_input_budget);
     let mut content = assembled
         .section(assembly::SectionKind::SystemIdentity)
         .unwrap_or("")

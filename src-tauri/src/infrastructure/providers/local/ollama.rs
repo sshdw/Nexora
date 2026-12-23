@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use nexora_core::provider::CancellationToken;
 use serde::{Deserialize, Serialize};
 
-use crate::infrastructure::providers::metadata::{ApiModelMetadata, ContextWindowSemantics};
+use crate::infrastructure::providers::metadata::{
+    ApiModelMetadata, ContextWindowSemantics, EffortSupport,
+};
 use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOutcome};
 
 use super::{
@@ -159,6 +161,7 @@ pub(crate) fn parse_ollama_show(
         context_window,
         context_window_semantics: context_window.map(|_| ContextWindowSemantics::Combined),
         max_output_tokens: None,
+        effort_support: EffortSupport::Unknown,
         supported_efforts,
         reported_effort_evidence: None,
         supports_thinking,

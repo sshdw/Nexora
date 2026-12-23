@@ -35,14 +35,14 @@
 
 use nexora_core::provider::{
     AiAttachmentPayload, AiMessage, AiRequest, AiResponse, AiRole, CancellationToken,
-    ExecutorError, ModelConfig, ProviderExecutor, StreamEvent, TokenUsage, ToolCall,
+    ExecutorError, ModelConfig, PreparedConnectionPolicy, PreparedModelPolicy, ProviderExecutor,
+    StreamEvent, TokenUsage, ToolCall, ToolDefinition,
 };
-// `AiAttachment`, `ToolDefinition`, and `AiToolResult` are referenced only by
-// this module's unit tests.
+// `AiAttachment` and `AiToolResult` are referenced only by this module's unit tests.
 #[cfg(test)]
-use nexora_core::provider::{AiAttachment, AiToolResult, ToolDefinition};
+use nexora_core::provider::{AiAttachment, AiToolResult};
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -494,12 +494,10 @@ pub(crate) struct OpenAiExecutor {
     /// Optional inter-chunk stream idle timeout applied only after the first
     /// SSE/stream line (120s for local runtimes).
     stream_idle_timeout: Option<Duration>,
-    /// Explicit manual `supports_tools` overrides for local models
-    /// (`model_id -> bool`), taking precedence over discovered API metadata.
-    local_tools_overrides: BTreeMap<String, bool>,
-    /// Explicit manual `supported_efforts` overrides (`model_id -> efforts`)
-    /// resolved from effective settings (`Project > Personal`).
-    manual_effort_overrides: BTreeMap<String, Vec<String>>,
+    /// Immutable prepared execution policy injected by the application layer.
+    /// When `Some`, serialization consumes this snapshot directly without
+    /// re-reading settings or global metadata caches.
+    policy: Option<PreparedConnectionPolicy>,
 }
 
 impl OpenAiExecutor {
@@ -529,8 +527,7 @@ impl OpenAiExecutor {
             allow_keyless: false,
             default_timeout: None,
             stream_idle_timeout: None,
-            local_tools_overrides: BTreeMap::new(),
-            manual_effort_overrides: BTreeMap::new(),
+            policy: None,
         }
     }
 
@@ -552,8 +549,7 @@ impl OpenAiExecutor {
             allow_keyless: false,
             default_timeout: None,
             stream_idle_timeout: None,
-            local_tools_overrides: BTreeMap::new(),
-            manual_effort_overrides: BTreeMap::new(),
+            policy: None,
         }
     }
 
@@ -576,8 +572,7 @@ impl OpenAiExecutor {
             allow_keyless: false,
             default_timeout: None,
             stream_idle_timeout: None,
-            local_tools_overrides: BTreeMap::new(),
-            manual_effort_overrides: BTreeMap::new(),
+            policy: None,
         }
     }
 
@@ -596,26 +591,17 @@ impl OpenAiExecutor {
         timeout: Option<Duration>,
         allow_keyless: bool,
     ) -> Self {
-        Self::local_with_policy(
-            name,
-            endpoint,
-            timeout,
-            allow_keyless,
-            None,
-            BTreeMap::new(),
-        )
+        Self::local_with_policy(name, endpoint, timeout, allow_keyless, None)
     }
 
     /// Create a local-runtime executor with optional pinned DNS `SocketAddr`s
-    /// (for non-loopback `https://` endpoints) and explicit manual
-    /// `supports_tools` overrides.
+    /// (for non-loopback `https://` endpoints).
     pub(crate) fn local_with_policy(
         name: &'static str,
         endpoint: String,
         timeout: Option<Duration>,
         allow_keyless: bool,
         pinned_host: Option<(String, Vec<SocketAddr>)>,
-        local_tools_overrides: BTreeMap<String, bool>,
     ) -> Self {
         Self {
             client: HttpClient::with_local_policy(
@@ -631,57 +617,40 @@ impl OpenAiExecutor {
             allow_keyless,
             default_timeout: Some(super::local::clamp_local_inference_timeout(timeout)),
             stream_idle_timeout: Some(super::local::LOCAL_STREAM_IDLE_TIMEOUT),
-            local_tools_overrides,
-            manual_effort_overrides: BTreeMap::new(),
+            policy: None,
         }
     }
 
-    /// Attach DB-resolved manual `supported_efforts` overrides (`model_id -> efforts`).
+    /// Attach the prepared connection execution policy snapshot.
     #[must_use]
-    pub(crate) fn with_manual_effort_overrides(
-        mut self,
-        overrides: BTreeMap<String, Vec<String>>,
-    ) -> Self {
-        self.manual_effort_overrides = overrides;
+    pub(crate) fn with_execution_policy(mut self, policy: PreparedConnectionPolicy) -> Self {
+        self.policy = Some(policy);
         self
     }
 
-    /// Attach DB-resolved manual `supports_tools` overrides (`model_id -> bool`).
-    #[must_use]
-    pub(crate) fn with_manual_tools_overrides(mut self, overrides: BTreeMap<String, bool>) -> Self {
-        self.local_tools_overrides = overrides;
-        self
-    }
-
-    /// Resolve the wire `reasoning_effort` string for `request` against both
-    /// this connection's adapter contract and exact `(connection_id, model_id)`
-    /// capabilities. Explicit provider default (`None` / `""` / `"default"`),
-    /// unknown strings, and unsupported levels omit `reasoning_effort`.
-    fn resolve_wire_effort(&self, request: &AiRequest) -> Option<String> {
-        let raw_effort = request
-            .model_config
-            .as_ref()
-            .and_then(|cfg| cfg.effort.as_deref());
-        let overrides =
-            (!self.manual_effort_overrides.is_empty()).then_some(&self.manual_effort_overrides);
-        crate::application::capabilities::resolve_wire_effort_for_connection(
-            self.name,
-            &request.model,
-            raw_effort,
-            overrides,
+    fn model_policy(&self, model: &str) -> Cow<'_, PreparedModelPolicy> {
+        if let Some(ref policy) = self.policy {
+            return Cow::Borrowed(policy.for_model(model));
+        }
+        Cow::Owned(
+            crate::application::capabilities::prepare_db_less_model_policy(
+                self.name,
+                model,
+                self.tools_supported,
+            ),
         )
-        .map(|effort| effort.as_str().to_string())
     }
 
-    /// Build the non-streaming request body for `request`.
+    /// Build the non-streaming request body for `request` directly from the
+    /// prepared execution policy.
     fn build_chat_completion_request(&self, request: &AiRequest) -> ChatCompletionRequest {
-        let tools_supported = self.resolve_tools_supported(&request.model);
-        let reasoning_effort = self.resolve_wire_effort(request);
-        chat_completion_request_with_effort(request, tools_supported, reasoning_effort)
+        let policy = self.model_policy(&request.model);
+        chat_completion_request_with_policy(request, &policy)
     }
 
     /// Build the streaming request body for `request`, keeping wire-level
-    /// `reasoning_effort` parity with [`Self::build_chat_completion_request`].
+    /// `reasoning_effort`, `tools`, and `max_tokens` parity with
+    /// [`Self::build_chat_completion_request`].
     fn build_stream_chat_completion_request(&self, request: &AiRequest) -> ChatCompletionRequest {
         let mut body = self.build_chat_completion_request(request);
         body.stream = Some(true);
@@ -703,26 +672,6 @@ impl OpenAiExecutor {
         let st = serde_json::to_value(self.build_stream_chat_completion_request(request))
             .expect("serialize streaming request");
         (ns, st)
-    }
-
-    /// Resolve whether `tools` should be serialized in `/v1/chat/completions`
-    /// for `model`.
-    ///
-    /// - User-configured `openai_compat` honors its explicit toggle (unless
-    ///   overridden per model in `local_tools_overrides`).
-    /// - All other providers (dedicated local runtimes and curated cloud
-    ///   connections) resolve through `capabilities::resolve_wire_tools_supported`
-    ///   (`ManualOverride > ApiMetadata > BuiltInCatalog > false`).
-    fn resolve_tools_supported(&self, model: &str) -> bool {
-        if let Some(explicit) = self.tools_supported {
-            if let Some(&manual) = self.local_tools_overrides.get(model) {
-                return manual;
-            }
-            return explicit;
-        }
-        let overrides =
-            (!self.local_tools_overrides.is_empty()).then_some(&self.local_tools_overrides);
-        crate::application::capabilities::resolve_wire_tools_supported(self.name, model, overrides)
     }
 
     fn resolve_wire_credential<'a>(
@@ -1049,30 +998,33 @@ struct OpenAiImageUrl {
 /// corresponding OpenAI `role`.
 #[cfg(test)]
 fn chat_completion_request(request: &AiRequest, tools_supported: bool) -> ChatCompletionRequest {
+    let mut policy = crate::application::capabilities::prepare_db_less_model_policy(
+        &request.provider,
+        &request.model,
+        None,
+    );
+    policy.supports_tools = tools_supported;
+    chat_completion_request_with_policy(request, &policy)
+}
+
+fn chat_completion_request_with_policy(
+    request: &AiRequest,
+    policy: &PreparedModelPolicy,
+) -> ChatCompletionRequest {
+    let (temperature, requested_max_tokens) = sampling_params(request.model_config.as_ref());
+    let max_tokens = policy.effective_wire_max_tokens(requested_max_tokens);
     let raw_effort = request
         .model_config
         .as_ref()
         .and_then(|cfg| cfg.effort.as_deref());
-    let reasoning_effort = crate::application::capabilities::resolve_wire_effort_for_connection(
-        &request.provider,
-        &request.model,
-        raw_effort,
-        None,
-    )
-    .map(|effort| effort.as_str().to_string());
-    chat_completion_request_with_effort(request, tools_supported, reasoning_effort)
-}
-
-fn chat_completion_request_with_effort(
-    request: &AiRequest,
-    tools_supported: bool,
-    reasoning_effort: Option<String>,
-) -> ChatCompletionRequest {
-    let (temperature, max_tokens) = sampling_params(request.model_config.as_ref());
+    let reasoning_effort = policy
+        .resolve_wire_effort(raw_effort)
+        .map(|effort| effort.as_str().to_string());
+    let tools = wire_tools_from_eligible(&policy.eligible_tools(&request.tools));
     ChatCompletionRequest {
         model: request.model.clone(),
         messages: request.messages.iter().map(openai_message).collect(),
-        tools: wire_tools(request, tools_supported),
+        tools,
         temperature,
         max_tokens,
         reasoning_effort,
@@ -1081,22 +1033,10 @@ fn chat_completion_request_with_effort(
     }
 }
 
-/// Project the wire `tools` array: empty unless the endpoint supports
-/// function calling, with malformed definitions skipped.
-///
-/// When `tools_supported` is `false` the `tools` member degrades to absent
-/// (graceful degrade), so an endpoint without function-calling support never
-/// receives an incompatible payload. Tools with an empty name or a
-/// non-object JSON Schema are skipped individually — the wire `parameters`
-/// must be a JSON Schema object.
-fn wire_tools(request: &AiRequest, tools_supported: bool) -> Vec<OpenAiWireTool> {
-    if !tools_supported {
-        return Vec::new();
-    }
-    request
-        .tools
+/// Project eligible [`ToolDefinition`] schemas into OpenAI wire tool objects.
+fn wire_tools_from_eligible(eligible: &[&ToolDefinition]) -> Vec<OpenAiWireTool> {
+    eligible
         .iter()
-        .filter(|tool| !tool.name.is_empty() && tool.parameters.is_object())
         .map(|tool| OpenAiWireTool {
             r#type: "function",
             function: OpenAiWireFunction {
@@ -1816,8 +1756,7 @@ mod tests {
             allow_keyless: false,
             default_timeout: None,
             stream_idle_timeout: None,
-            local_tools_overrides: BTreeMap::new(),
-            manual_effort_overrides: BTreeMap::new(),
+            policy: None,
         };
         // The boundary surfaces the classified category (here: network), never an
         // OpenAI-specific or secret-bearing type.
@@ -3852,6 +3791,7 @@ mod tests {
                 supports_thinking: Some(true),
                 supports_attachments: Some(false),
                 supports_tools: Some(true),
+                ..ApiModelMetadata::default()
             }],
         );
         let moonshot_exec = OpenAiExecutor::compatible(
@@ -3948,10 +3888,11 @@ mod tests {
             "streaming gpt-5 with API supports_tools=false must omit tools"
         );
 
-        // 2. Unlisted rich NVIDIA Kimi with API supports_tools=true MUST serialize tools;
-        //    sparse unlisted NVIDIA Ultra with supports_tools=None MUST omit tools.
-        // 2. Shared P1 NVIDIA fixture: rich Kimi (tools=true) serializes tools;
-        //    sparse Ultra (`nvidia/nemotron-3-ultra-550b-a55b`) omits tools.
+        // 2. Shared P1 NVIDIA fixture:
+        //    - unlisted rich Kimi with API supports_tools=true serializes tools;
+        //    - exact catalog Ultra (`nvidia/nemotron-3-ultra-550b-a55b`) preserves
+        //      BuiltInCatalog supports_tools=true on a sparse `{ id }` API row;
+        //    - sparse unlisted NVIDIA model (`nvidia/unlisted-sparse-model`) omits tools.
         let p1_parsed = crate::infrastructure::providers::metadata::parse_openai_models_metadata(
             crate::application::capabilities::tests::P1_NVIDIA_FIXTURE_JSON,
         )
@@ -4018,10 +3959,24 @@ mod tests {
 
     #[test]
     fn pr03_r3_compat_and_local_overrides_preserve_streaming_parity() {
-        let mut effort_overrides = BTreeMap::new();
-        effort_overrides.insert("custom-compat".to_string(), vec!["high".to_string()]);
-        let mut tools_overrides = BTreeMap::new();
-        tools_overrides.insert("custom-compat".to_string(), false);
+        use nexora_core::provider::ReasoningEffort;
+        use std::collections::BTreeMap;
+
+        let compat_policy = PreparedConnectionPolicy {
+            connection_id: COMPAT_NAME.to_string(),
+            models: BTreeMap::from([(
+                "custom-compat".to_string(),
+                PreparedModelPolicy {
+                    supports_tools: false,
+                    sendable_efforts: vec![ReasoningEffort::High],
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy {
+                supports_tools: true,
+                ..PreparedModelPolicy::default()
+            },
+        };
 
         let compat_cfg = CompatConfig {
             base_url: "https://api.example.com/v1/chat/completions".to_string(),
@@ -4031,8 +3986,7 @@ mod tests {
             supports_tools: true,
         };
         let compat_exec = OpenAiExecutor::compatible_with_config(COMPAT_NAME, &compat_cfg)
-            .with_manual_effort_overrides(effort_overrides.clone())
-            .with_manual_tools_overrides(tools_overrides);
+            .with_execution_policy(compat_policy);
 
         let req = AiRequest {
             provider: COMPAT_NAME.to_string(),
@@ -4061,20 +4015,27 @@ mod tests {
         assert!(ns.get("tools").is_none());
         assert!(st.get("tools").is_none());
 
-        // Local runtime with manual effort + tools overrides preserves streaming parity.
-        let mut local_efforts = BTreeMap::new();
-        local_efforts.insert("qwen3:8b".to_string(), vec!["low".to_string()]);
-        let mut local_tools = BTreeMap::new();
-        local_tools.insert("qwen3:8b".to_string(), true);
+        // Local runtime with prepared effort + tools policy preserves streaming parity.
+        let local_policy = PreparedConnectionPolicy {
+            connection_id: "ollama".to_string(),
+            models: BTreeMap::from([(
+                "qwen3:8b".to_string(),
+                PreparedModelPolicy {
+                    supports_tools: true,
+                    sendable_efforts: vec![ReasoningEffort::Low],
+                    ..PreparedModelPolicy::default()
+                },
+            )]),
+            unlisted_default: PreparedModelPolicy::default(),
+        };
         let local_exec = OpenAiExecutor::local_with_policy(
             "ollama",
             "http://127.0.0.1:11434/v1/chat/completions".to_string(),
             Some(Duration::from_mins(1)),
             true,
             None,
-            local_tools,
         )
-        .with_manual_effort_overrides(local_efforts);
+        .with_execution_policy(local_policy);
         let local_req = AiRequest {
             provider: "ollama".to_string(),
             model: "qwen3:8b".to_string(),
@@ -4096,5 +4057,88 @@ mod tests {
         );
         assert!(l_ns.get("tools").is_some());
         assert_eq!(l_ns.get("tools"), l_st.get("tools"));
+    }
+
+    #[test]
+    fn pr03_r5_openai_effective_output_cap_clamps_wire_max_tokens_consistently_with_budget() {
+        use crate::application::capabilities::{
+            clear_api_metadata_cache, prepare_connection_policy, prepare_run_execution_policy,
+            EffortSelection, TEST_CACHE_MUTEX,
+        };
+
+        let _guard = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_api_metadata_cache();
+        let db = crate::infrastructure::database::in_memory_database();
+
+        // NVIDIA Ultra baseline: combined 131_072, output ceiling 16_384, safe input 114_688.
+        let conn_policy = prepare_connection_policy(&db, "nvidia", None);
+        let nvidia_exec = OpenAiExecutor::compatible(
+            "nvidia",
+            "https://integrate.api.nvidia.com/v1/chat/completions".to_string(),
+        )
+        .with_execution_policy(conn_policy);
+
+        // 1. Default omitted max_tokens stays omitted on wire while budget reserves ceiling 16_384.
+        let default_run = prepare_run_execution_policy(
+            Some(&db),
+            None,
+            "nvidia",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            EffortSelection::Explicit(None),
+            None,
+        );
+        assert_eq!(default_run.input_budget.safe_input_capacity, Some(114_688));
+        let base_req = AiRequest {
+            provider: "nvidia".to_string(),
+            model: "nvidia/nemotron-3-ultra-550b-a55b".to_string(),
+            messages: std::sync::Arc::new(vec![AiMessage {
+                role: AiRole::User,
+                content: "hello".to_string(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_result: None,
+            }]),
+            tools: std::sync::Arc::new(Vec::new()),
+            model_config: default_run.build_model_config("nvidia/nemotron-3-ultra-550b-a55b"),
+            request_timeout: None,
+        };
+        let (ns_default, st_default) = nvidia_exec.serialize_wire_requests_for_test(&base_req);
+        assert!(ns_default.get("max_tokens").is_none());
+        assert!(st_default.get("max_tokens").is_none());
+
+        // 2. Oversized requested max_tokens (32_768 > 16_384 ceiling) clamps to 16_384 in BOTH
+        //    run budget (131_072 - 16_384 = 114_688) and wire serialization (16_384, never 32_768).
+        let over_run = prepare_run_execution_policy(
+            Some(&db),
+            None,
+            "nvidia",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            EffortSelection::Explicit(None),
+            Some(32_768),
+        );
+        assert_eq!(over_run.effective_max_tokens, Some(16_384));
+        assert_eq!(over_run.input_budget.safe_input_capacity, Some(114_688));
+        let raw_over_req = AiRequest {
+            model_config: Some(
+                ModelConfig::new("nvidia/nemotron-3-ultra-550b-a55b").with_max_tokens(Some(32_768)),
+            ),
+            ..base_req.clone()
+        };
+        let (ns_over, st_over) = nvidia_exec.serialize_wire_requests_for_test(&raw_over_req);
+        assert_eq!(ns_over.get("max_tokens"), Some(&serde_json::json!(16_384)));
+        assert_eq!(st_over.get("max_tokens"), Some(&serde_json::json!(16_384)));
+
+        // 3. Smaller explicit max_tokens (4_096 < 16_384) passes through unchanged.
+        let under_req = AiRequest {
+            model_config: Some(
+                ModelConfig::new("nvidia/nemotron-3-ultra-550b-a55b").with_max_tokens(Some(4_096)),
+            ),
+            ..base_req
+        };
+        let (ns_under, st_under) = nvidia_exec.serialize_wire_requests_for_test(&under_req);
+        assert_eq!(ns_under.get("max_tokens"), Some(&serde_json::json!(4_096)));
+        assert_eq!(st_under.get("max_tokens"), Some(&serde_json::json!(4_096)));
     }
 }

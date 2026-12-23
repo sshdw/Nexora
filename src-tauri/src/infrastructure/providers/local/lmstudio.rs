@@ -6,7 +6,7 @@ use nexora_core::provider::CancellationToken;
 use serde::Deserialize;
 
 use crate::infrastructure::providers::metadata::{
-    parse_openai_models_metadata, ApiModelMetadata, ContextWindowSemantics,
+    parse_openai_models_metadata, ApiModelMetadata, ContextWindowSemantics, EffortSupport,
 };
 use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOutcome};
 
@@ -105,6 +105,7 @@ pub(crate) fn parse_lmstudio_v1_models(
             context_window,
             context_window_semantics: context_window.map(|_| ContextWindowSemantics::Combined),
             max_output_tokens: None,
+            effort_support: EffortSupport::Unknown,
             supported_efforts,
             reported_effort_evidence: None,
             supports_thinking,
