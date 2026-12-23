@@ -554,6 +554,7 @@ pub(crate) fn git_file_diff(
     let head_tree = repo.head().ok().and_then(|head| head.peel_to_tree().ok());
     let mut opts = git2::DiffOptions::new();
     opts.pathspec(&spec)
+        .map_err(|_| VersionControlError::GitFailed)?
         .context_lines(3)
         .include_untracked(true)
         .recurse_untracked_dirs(true);

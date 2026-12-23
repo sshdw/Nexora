@@ -52,7 +52,7 @@ tree-sitter-powershell = "=0.26.4"
 sha2 = "=0.10.9"
 ring = "=0.17.14"
 uuid = { version = "=1.24.0", features = ["v4"] }
-git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2"] }
 ignore = "0.4.35"
 flate2 = "1"
 portable-pty = "0.9.0"
