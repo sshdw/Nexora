@@ -14,14 +14,26 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatGptOAuthStatus, CompatStatus, ConnectionDiscoveryOutcome, ConnectionDiscoveryStatus, ConnectionModelCapabilities } from "./tauri";
+import type {
+  ChatGptOAuthStatus,
+  CompatStatus,
+  ConnectionDiscoveryOutcome,
+  ConnectionDiscoveryStatus,
+  ConnectionModelCapabilities,
+  EndpointMode,
+  PersonalProviderInput,
+  PersonalProvidersSnapshot,
+  PersonalProviderView,
+} from "./tauri";
 
 import {
+  computeLocalEndpointPreview,
   connectionBlocked,
   formatLocalGroupName,
   isCustomModelId,
   isLocalProvider,
   mergeConnectionModels,
+  providerStatusTone,
   useProviders,
   validateCompatBaseUrl,
 } from "./useProviders";
@@ -88,6 +100,12 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
     nextSelectedProviderWrite: null as Promise<void> | null,
     nextSelectedModelWrite: null as Promise<void> | null,
     localConnectionFails: false,
+    personalSnapshot: {
+      version: 1,
+      revision: "rev-0",
+      providers: [] as PersonalProviderView[],
+      load_error: null,
+    } as PersonalProvidersSnapshot,
     snapshots: [] as ConnectionDiscoveryOutcome["snapshot"][],
     nextSnapshotRead: null as Promise<void> | null,
     discoveries: [] as Promise<ConnectionDiscoveryOutcome>[],
@@ -285,6 +303,112 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
             category: "ok",
             hint: `Connected (${discovered.length} local models discovered).`,
           };
+        }
+        case "list_personal_providers":
+        case "reload_personal_providers":
+          return JSON.parse(JSON.stringify(state.personalSnapshot));
+        case "preview_personal_provider_endpoint": {
+          const { baseUrl, endpointMode } = args as {
+            baseUrl: string;
+            endpointMode: EndpointMode;
+          };
+          return computeLocalEndpointPreview(baseUrl, endpointMode);
+        }
+        case "upsert_personal_provider": {
+          const { provider } = args as {
+            provider: PersonalProviderInput;
+            expectedRevision: string | null;
+          };
+          const preview = computeLocalEndpointPreview(
+            provider.base_url,
+            provider.endpoint_mode ?? "base_url"
+          );
+          if (!preview.valid) {
+            throw {
+              kind: "invalidInput",
+              message: preview.error?.message ?? "invalid endpoint",
+            };
+          }
+          const view: PersonalProviderView = {
+            id: provider.id,
+            name: provider.name,
+            protocol: "openai-chat",
+            endpoint_mode: provider.endpoint_mode ?? "base_url",
+            base_url: provider.base_url,
+            effective_chat_url: preview.effective_chat_url ?? provider.base_url,
+            effective_models_url: preview.effective_models_url ?? null,
+            models: provider.models ?? [],
+            supports_tools: provider.supports_tools ?? true,
+            organization: provider.organization ?? null,
+            has_credential: state.credentialed.has(provider.id),
+            requires_reconnect: false,
+          };
+          const idx = state.personalSnapshot.providers.findIndex(
+            (p) => p.id === view.id
+          );
+          if (idx >= 0) state.personalSnapshot.providers[idx] = view;
+          else state.personalSnapshot.providers.push(view);
+          state.personalSnapshot.revision = `rev-${state.personalSnapshot.providers.length + 1}`;
+          if (!state.supported.some((p) => p.name === view.id)) {
+            state.supported.push({
+              name: view.id,
+              display_name: view.name,
+              models: view.models.map((m) => m.id),
+            });
+          } else {
+            state.supported = state.supported.map((p) =>
+              p.name === view.id
+                ? { ...p, display_name: view.name, models: view.models.map((m) => m.id) }
+                : p
+            );
+          }
+          if (!state.configured.some((p) => p.name === view.id)) {
+            state.configured.push({
+              id: state.configured.length + 20,
+              name: view.id,
+              display_name: view.name,
+            });
+          }
+          return JSON.parse(JSON.stringify(state.personalSnapshot));
+        }
+        case "delete_personal_provider": {
+          const { providerId } = args as { providerId: string };
+          state.personalSnapshot.providers =
+            state.personalSnapshot.providers.filter((p) => p.id !== providerId);
+          state.supported = state.supported.filter((p) => p.name !== providerId);
+          state.configured = state.configured.filter((p) => p.name !== providerId);
+          state.credentialed.delete(providerId);
+          state.personalSnapshot.revision = "rev-deleted";
+          return JSON.parse(JSON.stringify(state.personalSnapshot));
+        }
+        case "import_personal_providers_json": {
+          const { rawJson } = args as { rawJson: string };
+          const parsed = JSON.parse(rawJson) as {
+            version: number;
+            providers: PersonalProviderInput[];
+          };
+          state.personalSnapshot.providers = parsed.providers.map((item) => {
+            const preview = computeLocalEndpointPreview(
+              item.base_url,
+              item.endpoint_mode ?? "base_url"
+            );
+            return {
+              id: item.id,
+              name: item.name,
+              protocol: "openai-chat",
+              endpoint_mode: item.endpoint_mode ?? "base_url",
+              base_url: item.base_url,
+              effective_chat_url: preview.effective_chat_url ?? item.base_url,
+              effective_models_url: preview.effective_models_url ?? null,
+              models: item.models ?? [],
+              supports_tools: item.supports_tools ?? true,
+              organization: item.organization ?? null,
+              has_credential: state.credentialed.has(item.id),
+              requires_reconnect: false,
+            };
+          });
+          state.personalSnapshot.revision = "rev-imported";
+          return JSON.parse(JSON.stringify(state.personalSnapshot));
         }
         case "get_compat_config":
           return {
@@ -2386,4 +2510,185 @@ describe("connection-scoped discovery", () => {
       expect(compat().discovery?.authorization_failure).toBe(denial);
     }
   );
+});
+
+describe("Stage 16 PR 06 — personal providers, endpoint preview & status tones", () => {
+  beforeEach(() => {
+    state.personalSnapshot = {
+      version: 1,
+      revision: "rev-0",
+      providers: [],
+      load_error: null,
+    };
+  });
+
+  it("computes exact base_url vs full_url endpoint previews without doubling /chat/completions or inventing hosts", () => {
+    const baseProxy = computeLocalEndpointPreview(
+      "https://proxy.example.com/corp/v1/",
+      "base_url"
+    );
+    expect(baseProxy.valid).toBe(true);
+    expect(baseProxy.effective_chat_url).toBe(
+      "https://proxy.example.com/corp/v1/chat/completions"
+    );
+    expect(baseProxy.effective_models_url).toBe(
+      "https://proxy.example.com/corp/v1/models"
+    );
+
+    const alreadyChat = computeLocalEndpointPreview(
+      "https://proxy.example.com/corp/v1/chat/completions",
+      "base_url"
+    );
+    expect(alreadyChat.valid).toBe(true);
+    expect(alreadyChat.effective_chat_url).toBe(
+      "https://proxy.example.com/corp/v1/chat/completions"
+    );
+
+    const fullCustom = computeLocalEndpointPreview(
+      "https://proxy.example.com/gateway/invoke",
+      "full_url"
+    );
+    expect(fullCustom.valid).toBe(true);
+    expect(fullCustom.effective_chat_url).toBe(
+      "https://proxy.example.com/gateway/invoke"
+    );
+    expect(fullCustom.effective_models_url).toBeNull();
+
+    const insecure = computeLocalEndpointPreview(
+      "http://remote.example.com/v1",
+      "base_url"
+    );
+    expect(insecure.valid).toBe(false);
+    expect(insecure.effective_chat_url).toBeNull();
+
+    const loopback = computeLocalEndpointPreview(
+      "http://127.0.0.1:8080/v1",
+      "base_url"
+    );
+    expect(loopback.valid).toBe(true);
+    expect(loopback.is_loopback).toBe(true);
+  });
+
+  it("never maps a merely saved key, public catalog, or stale snapshot to verified tone", () => {
+    const base = {
+      supported: { name: "nvidia", display_name: "NVIDIA NIM", models: [] },
+      configured: true,
+      credentialed: true,
+      available: false,
+    };
+    expect(providerStatusTone(base)).toBe("saved");
+    expect(
+      providerStatusTone({
+        ...base,
+        discovery: {
+          connection_id: "nvidia",
+          auth_kind: "remote_api_key",
+          identity: {
+            connection_id: "nvidia",
+            normalized_destination: "https://integrate.api.nvidia.com/v1",
+            credential_generation: 1,
+            protocol: "openai-chat",
+            account_scope: "default",
+          },
+          status: "catalog_reachable",
+          completeness: "complete",
+          discovered_count: 5,
+          is_stale: false,
+          origin_requires_reconnect: false,
+        },
+      })
+    ).toBe("saved");
+    expect(
+      providerStatusTone({
+        ...base,
+        discovery: {
+          connection_id: "nvidia",
+          auth_kind: "remote_api_key",
+          identity: {
+            connection_id: "nvidia",
+            normalized_destination: "https://integrate.api.nvidia.com/v1",
+            credential_generation: 1,
+            protocol: "openai-chat",
+            account_scope: "default",
+          },
+          status: "verified",
+          completeness: "complete",
+          discovered_count: 5,
+          is_stale: false,
+          origin_requires_reconnect: false,
+        },
+      })
+    ).toBe("verified");
+    expect(
+      providerStatusTone({
+        ...base,
+        discovery: {
+          connection_id: "nvidia",
+          auth_kind: "remote_api_key",
+          identity: {
+            connection_id: "nvidia",
+            normalized_destination: "https://integrate.api.nvidia.com/v1",
+            credential_generation: 1,
+            protocol: "openai-chat",
+            account_scope: "default",
+          },
+          status: "verified",
+          completeness: "complete",
+          discovered_count: 5,
+          is_stale: true,
+          origin_requires_reconnect: false,
+        },
+      })
+    ).toBe("warn");
+  });
+
+  it("round-trips personal providers through upsert, reload, delete, and blocks availability when requires_reconnect is set", async () => {
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      const res = await result.current.upsertPersonalProvider!({
+        id: "lab-a",
+        name: "Lab A",
+        protocol: "openai-chat",
+        endpoint_mode: "base_url",
+        base_url: "https://lab-a.example.com/v1",
+        models: [{ id: "shared-model" }],
+        supports_tools: true,
+      });
+      expect(res.ok).toBe(true);
+    });
+
+    expect(result.current.personalProviders).toHaveLength(1);
+    expect(result.current.personalProviders![0]!.effective_chat_url).toBe(
+      "https://lab-a.example.com/v1/chat/completions"
+    );
+    expect(
+      result.current.providers.some((p) => p.supported.name === "lab-a")
+    ).toBe(true);
+
+    // Simulate external edit causing requires_reconnect = true while keyring entry exists.
+    state.credentialed.add("lab-a");
+    state.personalSnapshot.providers[0]!.has_credential = true;
+    state.personalSnapshot.providers[0]!.requires_reconnect = true;
+    await act(async () => {
+      await result.current.reloadPersonalProviders!();
+    });
+
+    const labEntry = result.current.providers.find(
+      (p) => p.supported.name === "lab-a"
+    )!;
+    expect(labEntry.available).toBe(false);
+    expect(providerStatusTone(labEntry)).toBe("warn");
+
+    // Delete removes personal provider cleanly.
+    await act(async () => {
+      const del = await result.current.deletePersonalProvider!("lab-a");
+      expect(del.ok).toBe(true);
+    });
+    expect(result.current.personalProviders).toHaveLength(0);
+    expect(
+      result.current.providers.some((p) => p.supported.name === "lab-a")
+    ).toBe(false);
+  });
 });

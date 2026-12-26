@@ -221,6 +221,7 @@ const SETTINGS_SEARCH_TITLE_KEY: Record<string, StringKey> = {
   Model: "settings.searchModel",
   "Custom model ID": "settings.searchCustomModel",
   "Local runtimes": "settings.searchLocalRuntimes",
+  "Custom connections": "settings.customConnectionsHeading",
   "Agent & budgets": "settings.sectionAgent",
   "Autonomy mode": "settings.searchAutonomy",
   "Access profile": "access.label",

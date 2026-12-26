@@ -825,6 +825,10 @@ export const ru: Record<StringKey, string> = {
   "settings.chatgptOAuthReauthHint":
     "Срок действия доступа ChatGPT истёк или он был отозван. Войдите снова для переподключения или отключите интеграцию.",
   "settings.chatgptOAuthManageUsage": "Управление лимитами в ChatGPT",
+  "settings.chatgptOAuthMoreActions": "Действия ChatGPT OAuth",
+  "settings.chatgptOAuthSessionSummary":
+    "Сессия в хранилище ОС · Лимит подписки проверяется при запросе",
+  "settings.chatgptOAuthDetailsLabel": "Данные и подписка",
   "settings.dataHint":
     "Все данные приложения живут в одной локальной SQLite-базе на этом устройстве. Ничего никуда не синхронизируется. Отдельные разговоры и промпты управляются из боковой панели и библиотеки промптов.",
   "settings.transfer": "Перенос разговоров",
@@ -963,6 +967,80 @@ export const ru: Record<StringKey, string> = {
   "settings.compatErrMissingModel":
     "Укажите ID модели для этой конечной точки.",
   "settings.compatNoModelsYet": "Укажите модель выше или обновите метаданные",
+  "settings.compatEndpointUnset": "Адрес не настроен",
+  "settings.customConnectionsHeading": "Пользовательские подключения",
+  "settings.customConnectionsHint":
+    "Добавляйте именованные OpenAI-совместимые шлюзы в личный конфиг. API-ключи остаются в хранилище ОС.",
+  "settings.customConnectionsEmpty": "Пользовательских подключений пока нет.",
+  "settings.customConnectionsAdd": "Добавить подключение",
+  "settings.customConnectionsReload": "Перезагрузить",
+  "settings.customConnectionsImport": "Импорт JSON",
+  "settings.customConnectionsImportTitle": "Импорт providers.json",
+  "settings.customConnectionsImportHint":
+    "Вставьте декларативный документ providers.json версии 1. Секреты и переменные окружения отклоняются.",
+  "settings.customConnectionsImportPh":
+    "{\"version\": 1, \"providers\": [{\"id\": \"lab-gateway\", \"name\": \"Лаб-шлюз\", \"baseUrl\": \"https://gateway.example.com/v1\"}]}",
+  "settings.customConnectionsImportApply": "Импортировать",
+  "settings.customConnectionsEdit": "Изменить",
+  "settings.customConnectionsConfigure": "Настроить",
+  "settings.customConnectionsDelete": "Удалить",
+  "settings.customConnectionsDeleteConfirm": "Подтвердить удаление",
+  "settings.customConnectionsClose": "Закрыть",
+  "settings.connEditorCreateTitle": "Новое подключение",
+  "settings.connEditorEditTitle": "Редактировать подключение",
+  "settings.connEditorName": "Отображаемое имя",
+  "settings.connEditorNamePh": "например, Лаб-шлюз",
+  "settings.connEditorId": "ID подключения",
+  "settings.connEditorIdPh": "например, lab-gateway",
+  "settings.connEditorIdHint":
+    "Постоянный идентификатор подключения и записи в хранилище ключей ОС.",
+  "settings.connEditorIdReadOnlyHint":
+    "Неизменяемый — переименование сохраняет ID и привязку ключа.",
+  "settings.connEditorModeLabel": "Режим адреса",
+  "settings.connEditorModeBase": "Базовый URL",
+  "settings.connEditorModeFull": "Полный URL",
+  "settings.connEditorModeBaseHint":
+    "Добавляет /chat/completions один раз и сохраняет префикс пути прокси.",
+  "settings.connEditorModeFullHint":
+    "Отправляет запросы на этот точный проверенный URL без изменений.",
+  "settings.connEditorModeLegacyFull":
+    "Полный URL (устаревший OpenAI Compatible — отправляется без изменений)",
+  "settings.connEditorUrlLabel": "URL конечной точки",
+  "settings.connEditorUrlBasePh": "https://gateway.example.com/v1",
+  "settings.connEditorUrlFullPh":
+    "https://gateway.example.com/v1/chat/completions",
+  "settings.connEditorPreviewLabel": "Итоговый адрес назначения",
+  "settings.connEditorPreviewChat": "Чат",
+  "settings.connEditorPreviewModels": "Поиск моделей",
+  "settings.connEditorPreviewModelsNone":
+    "Не выводится — укажите ID моделей вручную",
+  "settings.connEditorPreviewEmpty":
+    "Введите URL конечной точки для предпросмотра адреса.",
+  "settings.connEditorPreviewLoopback": "Локальный хост",
+  "settings.connEditorModelsLabel": "ID моделей",
+  "settings.connEditorModelsPh": "например, gpt-4o-mini, deepseek-chat",
+  "settings.connEditorModelsHint":
+    "По одному на строку или через запятую. Указанные вручную ID доступны, даже если /models не поддерживается.",
+  "settings.connEditorDiscoveredModels": "Обнаружено моделей ({count})",
+  "settings.connEditorManualFallbackNote":
+    "Список моделей для этой точки недоступен. Укажите ID моделей вручную выше.",
+  "settings.connEditorAuthLabel": "Авторизация и статус",
+  "settings.connEditorReconnectWarn":
+    "Адрес назначения изменился — подключите API-ключ заново для нового адреса.",
+  "settings.connEditorSaveFirstHint":
+    "Проверьте и сохраните адрес, прежде чем сохранять API-ключ.",
+  "settings.connEditorSave": "Сохранить подключение",
+  "settings.connEditorSaveAndConnect": "Сохранить и подключить ключ",
+  "settings.connEditorTest": "Проверить",
+  "settings.connEditorRefreshModels": "Обновить модели",
+  "settings.connEditorErrNameRequired":
+    "Укажите отображаемое имя подключения.",
+  "settings.connEditorErrIdRequired":
+    "Укажите ID подключения (строчные буквы, цифры, дефис, подчёркивание).",
+  "settings.connEditorErrIdDuplicate":
+    "Пользовательское подключение с таким ID уже существует. Выберите другой ID или отредактируйте существующее.",
+  "settings.connEditorErrJsonEmpty":
+    "Вставьте JSON-документ перед импортом.",
   "settings.searchTheme": "Тема",
   "settings.searchProvider": "Провайдер",
   "settings.searchModel": "Модель",

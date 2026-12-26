@@ -138,6 +138,20 @@ const STATIC_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     group: "provider",
+    title: "Custom connections",
+    keywords: [
+      "custom",
+      "connection",
+      "providers.json",
+      "gateway",
+      "openai compatible",
+      "base url",
+      "full url",
+      "endpoint",
+    ],
+  },
+  {
+    group: "provider",
     title: "Local runtimes",
     keywords: [
       "local",
@@ -234,6 +248,20 @@ const STATIC_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     group: "credentials",
     title: "Provider credentials",
     keywords: ["api key", "secret", "keyring", "connect provider"],
+  },
+  {
+    group: "credentials",
+    title: "Custom connections",
+    keywords: [
+      "custom",
+      "connection",
+      "providers.json",
+      "gateway",
+      "openai compatible",
+      "base url",
+      "full url",
+      "endpoint",
+    ],
   },
   {
     group: "credentials",
@@ -428,6 +456,8 @@ export default function SettingsView({
   }, [section, clearChatGptOAuthError]);
   const [query, setQuery] = useState("");
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
+  const [editingCompatInCredentials, setEditingCompatInCredentials] =
+    useState(false);
   // Clear-all-data state. The confirmation is the native OS prompt raised by
   // `clearApplicationData` (see CLEAR-CONFIRMATION note above), so there is no
   // local arming step here — `clearError` reports a cancel or a real failure
@@ -688,13 +718,23 @@ export default function SettingsView({
     resolvedSettings !== null;
   const providerProjectScopeCurrent = effectiveCompatScopeCurrent && workspaceConfigured;
   const providerSource = hasScopedProvider ? resolvedEntries?.["provider.selected"]?.source : "personal";
-  const compatContextKey =
+  const compatVisibleInProvider =
     visibleSections.includes("provider") &&
-    selectedDefinition?.name === OPENAI_COMPAT_PROVIDER &&
+    selectedDefinition?.name === OPENAI_COMPAT_PROVIDER;
+  const compatVisibleInCredentials =
+    visibleSections.includes("credentials") && editingCompatInCredentials;
+  const compatContextKey =
+    (compatVisibleInProvider || compatVisibleInCredentials) &&
     effectiveCompatScopeCurrent
-      ? JSON.stringify([workspaceRoot, saveScope, providerSource])
+      ? JSON.stringify([
+          workspaceRoot,
+          saveScope,
+          providerSource,
+          compatVisibleInProvider ? "provider" : "credentials",
+        ])
       : null;
-  const updatesGlobalCompatModel = saveScope === "personal" && !hasScopedProvider;
+  const updatesGlobalCompatModel =
+    compatVisibleInProvider && saveScope === "personal" && !hasScopedProvider;
   const compatFormScope = useMemo<CompatFormScope | null>(() =>
     compatContextKey === null ? null : { updatesGlobalModel: updatesGlobalCompatModel },
     [compatContextKey, updatesGlobalCompatModel],
@@ -1097,6 +1137,12 @@ export default function SettingsView({
             resolvedEntries={resolvedEntries}
             onCapabilitySaved={() => void refreshResolvedSettings()}
             onScopeBlockedError={setScopedSaveError}
+            draftKeys={draftKeys}
+            onDraftChange={(name, value) =>
+              setDraftKeys((prev) => ({ ...prev, [name]: value }))
+            }
+            onConnect={(definition) => void handleConnect(definition)}
+            onDisconnect={(definition) => void handleDisconnect(definition)}
           />
         );
       case "agent":
@@ -1144,6 +1190,19 @@ export default function SettingsView({
             }
             onConnect={(definition) => void handleConnect(definition)}
             onDisconnect={(definition) => void handleDisconnect(definition)}
+            compatFormConfig={compatFormConfig}
+            compatFormStatus={ownCompatForm ? store.compatStatus : null}
+            compatScopePending={
+              Boolean(bindCompatSettingsForm) && !effectiveCompatScopeCurrent
+            }
+            compatConfigLoadProblem={compatConfigLoadProblem}
+            onRetryCompatConfig={
+              compatFormScope && store.retryCompatConfig
+                ? () => store.retryCompatConfig?.(compatFormScope)
+                : undefined
+            }
+            providerScopeReadFailed={providerScopeReadFailed}
+            onCompatEditorOpenChange={setEditingCompatInCredentials}
           />
         );
       case "mcp":

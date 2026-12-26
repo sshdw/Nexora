@@ -873,6 +873,10 @@ export const en = {
   "settings.chatgptOAuthReauthHint":
     "Your ChatGPT authorization expired or was revoked. Sign in again to reconnect, or disconnect.",
   "settings.chatgptOAuthManageUsage": "Manage usage in ChatGPT",
+  "settings.chatgptOAuthMoreActions": "ChatGPT OAuth actions",
+  "settings.chatgptOAuthSessionSummary":
+    "Session stored in OS keyring · Plan quota applies on request",
+  "settings.chatgptOAuthDetailsLabel": "Data & plan details",
   "settings.dataHint":
     "All application data lives in a single local SQLite database on this device. Nothing is synchronized anywhere. Individual conversations and prompts are managed from the sidebar and Prompt Library.",
   "settings.transfer": "Conversation transfer",
@@ -1006,6 +1010,80 @@ export const en = {
   "settings.compatErrInvalidUrl": "Enter a valid endpoint URL with a host.",
   "settings.compatErrMissingModel": "Enter a model ID for this endpoint.",
   "settings.compatNoModelsYet": "Save endpoint model or refresh metadata",
+  "settings.compatEndpointUnset": "Endpoint not configured",
+  "settings.customConnectionsHeading": "Custom connections",
+  "settings.customConnectionsHint":
+    "Add named OpenAI-compatible gateways in your personal config. API keys stay in the OS keyring.",
+  "settings.customConnectionsEmpty": "No custom connections yet.",
+  "settings.customConnectionsAdd": "Add connection",
+  "settings.customConnectionsReload": "Reload",
+  "settings.customConnectionsImport": "Import JSON",
+  "settings.customConnectionsImportTitle": "Import providers.json",
+  "settings.customConnectionsImportHint":
+    "Paste a declarative version 1 providers.json document. Secrets and environment variables are rejected.",
+  "settings.customConnectionsImportPh":
+    "{\"version\": 1, \"providers\": [{\"id\": \"lab-gateway\", \"name\": \"Lab gateway\", \"baseUrl\": \"https://gateway.example.com/v1\"}]}",
+  "settings.customConnectionsImportApply": "Import",
+  "settings.customConnectionsEdit": "Edit",
+  "settings.customConnectionsConfigure": "Configure",
+  "settings.customConnectionsDelete": "Delete",
+  "settings.customConnectionsDeleteConfirm": "Confirm delete",
+  "settings.customConnectionsClose": "Close",
+  "settings.connEditorCreateTitle": "New custom connection",
+  "settings.connEditorEditTitle": "Edit connection",
+  "settings.connEditorName": "Display name",
+  "settings.connEditorNamePh": "e.g. Lab gateway",
+  "settings.connEditorId": "Connection ID",
+  "settings.connEditorIdPh": "e.g. lab-gateway",
+  "settings.connEditorIdHint":
+    "Stable identifier for this connection and its OS keyring entry.",
+  "settings.connEditorIdReadOnlyHint":
+    "Immutable — renaming the display name preserves this ID and credential binding.",
+  "settings.connEditorModeLabel": "Endpoint mode",
+  "settings.connEditorModeBase": "Base URL",
+  "settings.connEditorModeFull": "Full URL",
+  "settings.connEditorModeBaseHint":
+    "Appends /chat/completions once and preserves proxy path prefixes.",
+  "settings.connEditorModeFullHint":
+    "Sends requests to this exact validated URL unchanged.",
+  "settings.connEditorModeLegacyFull":
+    "Full URL (legacy OpenAI Compatible — sent unchanged)",
+  "settings.connEditorUrlLabel": "Endpoint URL",
+  "settings.connEditorUrlBasePh": "https://gateway.example.com/v1",
+  "settings.connEditorUrlFullPh":
+    "https://gateway.example.com/v1/chat/completions",
+  "settings.connEditorPreviewLabel": "Effective destination preview",
+  "settings.connEditorPreviewChat": "Chat",
+  "settings.connEditorPreviewModels": "Discovery",
+  "settings.connEditorPreviewModelsNone":
+    "Not derived — use manual model IDs",
+  "settings.connEditorPreviewEmpty":
+    "Enter an endpoint URL to preview the exact destination.",
+  "settings.connEditorPreviewLoopback": "Loopback",
+  "settings.connEditorModelsLabel": "Model IDs",
+  "settings.connEditorModelsPh": "e.g. gpt-4o-mini, deepseek-chat",
+  "settings.connEditorModelsHint":
+    "One per line or comma-separated. Manual model IDs stay usable when /models listing is unavailable.",
+  "settings.connEditorDiscoveredModels": "Discovered models ({count})",
+  "settings.connEditorManualFallbackNote":
+    "Model listing is unavailable for this endpoint. Enter model IDs manually above.",
+  "settings.connEditorAuthLabel": "Authentication & status",
+  "settings.connEditorReconnectWarn":
+    "Endpoint destination changed — reconnect with your API key for the new destination.",
+  "settings.connEditorSaveFirstHint":
+    "Validate and save the endpoint before storing an API key.",
+  "settings.connEditorSave": "Save connection",
+  "settings.connEditorSaveAndConnect": "Save & connect key",
+  "settings.connEditorTest": "Test",
+  "settings.connEditorRefreshModels": "Refresh models",
+  "settings.connEditorErrNameRequired":
+    "Enter a display name for this connection.",
+  "settings.connEditorErrIdRequired":
+    "Enter a connection ID (lowercase letters, digits, hyphens, underscores).",
+  "settings.connEditorErrIdDuplicate":
+    "A custom connection with this ID already exists. Choose a different ID or edit the existing connection.",
+  "settings.connEditorErrJsonEmpty":
+    "Paste a JSON document before importing.",
   // settings search-entry titles (STATIC_SEARCH_ENTRIES + dynamic provider rows)
   "settings.searchTheme": "Theme",
   "settings.searchProvider": "Provider",

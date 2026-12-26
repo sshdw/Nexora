@@ -1,6 +1,14 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ConnectionDiscoveryStatus } from "../../lib/tauri";
 import { LocaleProvider } from "../../lib/useLocale";
 import type { ProvidersStore } from "../../lib/useProviders";
 import CredentialsSection from "./CredentialsSection";
@@ -66,8 +74,8 @@ function makeStore(overrides: Partial<ProvidersStore> = {}): ProvidersStore {
   };
 }
 
-describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => {
-  it("gates ChatGPT OAuth sign-in behind explicit experimental/ToS acknowledgment and gives the subscription no API-key input", () => {
+describe("CredentialsSection & ProviderSection — ChatGPT subscription (#75)", () => {
+  it("gates ChatGPT OAuth sign-in behind explicit data-transmission disclosure and opt-in acknowledgment with no API-key input", () => {
     const store = makeStore();
     render(
       <LocaleProvider>
@@ -84,10 +92,13 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
     expect(screen.getByLabelText("OpenAI API key")).toBeTruthy();
     expect(screen.queryByLabelText("ChatGPT subscription API key")).toBeNull();
 
-    // Auto-detects external CLI adapters on mount.
+    // Explicit data-transmission disclosure is visible BEFORE sign-in.
+    const disclosure = screen.getByRole("note");
+    expect(disclosure.textContent).toMatch(/Opt-in experimental feature/i);
+    expect(disclosure.textContent).toMatch(
+      /sends the conversation context.*to OpenAI/i
+    );
 
-    // Experimental/ToS notice is shown and sign-in requires opt-in acknowledgment.
-    expect(screen.getByText(/Opt-in experimental feature/i)).toBeTruthy();
     expect(
       screen.getByRole("region", {
         name: "ChatGPT Plus / Pro OAuth (Experimental)",
@@ -130,7 +141,7 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
     expect(statusNode.textContent).toBe("Waiting for browser\u2026");
   });
 
-  it("renders connected ChatGPT OAuth controls independently of API keys", () => {
+  it("keeps Disconnect visibly accessible, separates session presence from plan entitlement, and moves secondary actions into a keyboard-accessible named menu", async () => {
     const store = makeStore({
       chatgptOAuth: {
         connected: true,
@@ -154,20 +165,63 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
       </LocaleProvider>
     );
 
+    // API key Disconnect is not shown; ChatGPT Disconnect OAuth IS immediately visible.
     expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
-
     expect(screen.getByText("OAuth connected")).toBeTruthy();
     expect(
-      screen.getByRole("link", { name: "Manage usage in ChatGPT" })
+      screen.getByText(/Session stored in OS keyring.*Plan quota applies/i)
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh token" }));
+
+    // Secondary actions live inside the named actions menu (row stays compact).
+    expect(screen.queryByRole("menuitem", { name: "Refresh token" })).toBeNull();
+    const menuTrigger = screen.getByRole("button", {
+      name: "ChatGPT OAuth actions",
+    });
+    expect(menuTrigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(menuTrigger).toHaveAttribute("aria-expanded", "false");
+
+    // Open menu -> Refresh token, Manage usage link, and disclosure note are accessible.
+    fireEvent.click(menuTrigger);
+    expect(menuTrigger).toHaveAttribute("aria-expanded", "true");
+    const menu = await screen.findByRole("menu", {
+      name: "ChatGPT OAuth actions",
+    });
+    const refreshItem = within(menu).getByRole("menuitem", {
+      name: "Refresh token",
+    });
+    const manageItem = within(menu).getByRole("menuitem", {
+      name: "Manage usage in ChatGPT",
+    });
+    expect(manageItem.getAttribute("href")).toBe("https://chatgpt.com/#settings");
+    expect(within(menu).getByRole("note").textContent).toMatch(
+      /sends the conversation context/i
+    );
+
+    // Arrow key navigation moves focus between menu items, Escape closes & restores focus.
+    refreshItem.focus();
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(manageItem);
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(refreshItem);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("menu", { name: "ChatGPT OAuth actions" })).toBeNull()
+    );
+    expect(document.activeElement).toBe(menuTrigger);
+
+    // Reopen and invoke Refresh token.
+    fireEvent.click(menuTrigger);
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Refresh token" })
+    );
     expect(store.refreshChatGptOAuth).toHaveBeenCalledTimes(1);
 
+    // Disconnect OAuth remains directly accessible on the row.
     fireEvent.click(screen.getByRole("button", { name: "Disconnect OAuth" }));
     expect(store.disconnectChatGptOAuth).toHaveBeenCalledTimes(1);
   });
 
-  it("offers direct reauthorization with the preserved registration when reauthorization is required", () => {
+  it("offers direct reauthorization and Disconnect when session expired (reauthorization_required)", () => {
     const base = makeStore();
     const store = makeStore({
       chatgptOAuth: {
@@ -278,12 +332,12 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
     expect(screen.getByText(/use your ChatGPT plan allowance/)).toBeTruthy();
   });
 
-  it("renders scoped chatgptOAuthError inside the OAuth card and clears it on unmount", () => {
+  it("renders scoped chatgptOAuthError on refresh/sign-in failure inside the OAuth row and clears it on unmount", () => {
     const clearChatGptOAuthError = vi.fn();
     const store = makeStore({
       chatgptOAuthError: {
         kind: "providerError",
-        message: "ChatGPT OAuth callback timed out",
+        message: "ChatGPT OAuth token refresh failed",
       },
       clearChatGptOAuthError,
     });
@@ -301,9 +355,97 @@ describe("CredentialsSection & ProviderSection — ChatGPT subscription", () => 
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "ChatGPT OAuth callback timed out"
+      "ChatGPT OAuth token refresh failed"
     );
     unmount();
     expect(clearChatGptOAuthError).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("CredentialsSection — distinct auth & discovery status badges (#73)", () => {
+  const cases: readonly [
+    status: ConnectionDiscoveryStatus,
+    credentialed: boolean,
+    isStale: boolean,
+    expectedLabel: string,
+    expectedTone: string,
+    hasGreenDot: boolean,
+  ][] = [
+    ["no_credentials", false, false, "No key", "none", false],
+    ["saved", true, false, "Key saved", "saved", false],
+    ["checking", true, false, "Checking\u2026", "checking", false],
+    ["catalog_reachable", true, false, "Catalog reachable", "saved", false],
+    ["verified", true, false, "Verified", "verified", true],
+    ["verified", true, true, "Verified \u00b7 Stale", "warn", false],
+    ["rejected_credentials", true, false, "Invalid key", "error", false],
+    ["forbidden_scope", true, false, "Forbidden", "error", false],
+    ["rate_limited", true, false, "Rate limited", "warn", false],
+    ["offline", true, false, "Offline", "error", false],
+    ["offline", true, true, "Offline \u00b7 Stale", "warn", false],
+    [
+      "unsupported_discovery",
+      true,
+      false,
+      "Listing unavailable",
+      "saved",
+      false,
+    ],
+  ];
+
+  it.each(cases)(
+    "distinguishes %s (credentialed=%s, stale=%s) as %s without false green verified dot",
+    (status, credentialed, isStale, expectedLabel, expectedTone, hasGreenDot) => {
+      const store = makeStore({
+        providers: [
+          {
+            supported: {
+              name: "nvidia",
+              display_name: "NVIDIA NIM",
+              models: ["nvidia/nemotron-3-ultra-550b-a55b"],
+            },
+            configured: credentialed,
+            credentialed,
+            available: credentialed && status === "verified" && !isStale,
+            checking: status === "checking",
+            discovery: {
+              connection_id: "nvidia",
+              auth_kind: "remote_api_key",
+              identity: {
+                connection_id: "nvidia",
+                normalized_destination: "https://integrate.api.nvidia.com/v1",
+                credential_generation: 1,
+                protocol: "openai-chat",
+                account_scope: "default",
+              },
+              status,
+              completeness: status === "verified" ? "complete" : "none",
+              discovered_count: status === "verified" ? 12 : 0,
+              is_stale: isStale,
+              origin_requires_reconnect: false,
+            },
+          },
+        ],
+      });
+
+      render(
+        <LocaleProvider>
+          <CredentialsSection
+            store={store}
+            draftKeys={{}}
+            onDraftChange={vi.fn()}
+            onConnect={vi.fn()}
+            onDisconnect={vi.fn()}
+          />
+        </LocaleProvider>
+      );
+
+      const row = screen.getByLabelText("NVIDIA NIM API key").closest("li")!;
+      const statusEl = within(row).getByRole("status");
+      expect(statusEl).toHaveTextContent(expectedLabel);
+      expect(statusEl).toHaveAttribute("data-tone", expectedTone);
+      expect(Boolean(row.querySelector(".nex-provider-dot.is-ok"))).toBe(
+        hasGreenDot
+      );
+    }
+  );
 });
