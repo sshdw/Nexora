@@ -1115,6 +1115,27 @@
   color: var(--muted-foreground);
 }
 
+.nex-composer-model-trigger[data-selection-status="unavailable"] {
+  color: var(--state-warn);
+}
+
+.nex-composer-model-conn {
+  flex: none;
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: var(--space-0) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-surface-2);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-small);
+  font-weight: var(--type-weight-medium);
+  line-height: var(--type-line-height-normal);
+}
+
 .nex-composer-model-name {
   /* 50ch — the longest model id in the catalogs today
      (`nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, 50 characters),
@@ -1231,32 +1252,52 @@
   background: var(--muted);
 }
 
-/* Model list (R6-02): a real listbox, not the segmented primitive. Rows
-   wrap long ids instead of truncating them, so the row is always whole;
-   the selected row keeps the one light check, and the active row (the
-   keyboard cursor) gets the neutral wash. `overflow-x: hidden` is the
-   structural fix — a long id must wrap, never widen the popover. */
+/* Model list (R6-02 / Stage 16 PR 07): real listbox with grouped connection
+   dividers, full-width primary label keeping distinguishing suffixes legible,
+   and a subtle secondary row for exact model ID & capability metadata. */
 .nex-composer-model-list {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  max-height: 240px;
+  gap: var(--space-xxxs);
+  max-height: 220px;
   overflow-x: hidden;
   overflow-y: auto;
-  margin: 0;
-  padding: 2px;
+  margin: var(--space-0);
+  padding: var(--space-xxxs);
   list-style: none;
+}
+
+.nex-composer-model-unavailable {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xxs);
+  padding: var(--space-1-5) var(--space-xs);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface-1);
+}
+
+.nex-composer-model-unavailable-text {
+  font-size: var(--type-size-label-small);
+  line-height: var(--type-line-height-normal);
+  color: var(--state-warn);
+}
+
+.nex-composer-model-recovery-btn {
+  padding-inline: var(--space-1-5);
+  color: var(--foreground);
 }
 
 .nex-composer-model-option {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-xxxs);
   width: 100%;
   min-width: 0;
   min-height: 30px;
-  padding: 6px 8px;
+  padding: var(--space-1-5) var(--space-xs);
   border-radius: var(--radius-sm);
   color: var(--muted-foreground);
   font-family: var(--font-mono);
@@ -1272,7 +1313,7 @@
 
 .nex-composer-model-option:hover,
 .nex-composer-model-option[data-active="true"] {
-  background: var(--accent);
+  background: var(--muted);
   color: var(--foreground);
 }
 
@@ -1280,12 +1321,57 @@
   color: var(--foreground);
 }
 
+.nex-composer-model-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
 .nex-composer-model-option-name {
+  display: flex;
+  align-items: baseline;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.nex-composer-model-option-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nex-composer-model-option-tail {
+  flex: none;
+  white-space: nowrap;
+}
+
+.nex-composer-model-option-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-small);
+  line-height: var(--type-line-height-tight);
+  color: var(--text-3);
+}
+
+.nex-composer-model-option-id {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  color: var(--text-3);
 }
 
 .nex-composer-model-option-meta {
@@ -1298,6 +1384,89 @@
 .nex-composer-model-option-check {
   flex-shrink: 0;
   color: var(--tick);
+}
+
+/* Pinned Effort selector row outside the scrolling model list (#78, #89). */
+.nex-composer-model-effort {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-xs) var(--space-xxxs) var(--space-xxxs);
+  border-top: 1px solid var(--border);
+}
+
+.nex-composer-model-effort-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  padding-inline: var(--space-xxxs);
+}
+
+.nex-composer-model-effort-label {
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-small);
+  font-weight: var(--type-weight-semibold);
+  color: var(--foreground);
+}
+
+.nex-composer-model-effort-source {
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-small);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.nex-composer-model-effort-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xxxs);
+  padding: var(--space-xxxs);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface-1);
+}
+
+.nex-composer-model-effort-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 24px;
+  padding: var(--space-xxxs) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-small);
+  font-weight: var(--type-weight-medium);
+  text-align: center;
+  white-space: nowrap;
+  transition:
+    background-color var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard),
+    border-color var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard),
+    color var(--nex-sys-motion-duration-fast)
+      var(--nex-sys-motion-easing-standard);
+}
+
+.nex-composer-model-effort-btn:hover {
+  color: var(--foreground);
+}
+
+.nex-composer-model-effort-btn[aria-checked="true"] {
+  background: var(--popover);
+  border-color: var(--border);
+  color: var(--foreground);
+}
+
+.nex-composer-model-effort-fallback {
+  padding-inline: var(--space-xxxs);
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-small);
+  line-height: var(--type-line-height-normal);
+  color: var(--state-warn);
 }
 
 .nex-composer-model-empty {
@@ -1875,10 +2044,26 @@
 }
 
 .nex-composer-model-group-header {
-  padding: var(--space-xs) var(--space-xs) var(--space-xxs);
-  font-size: var(--type-size-label-medium);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  padding: var(--space-1-5) var(--space-xs) var(--space-xxs);
+  font-family: var(--font-sans);
+  font-size: var(--type-size-label-small);
+  font-weight: var(--type-weight-semibold);
+  color: var(--foreground);
+}
+
+.nex-composer-model-group-header:not(:first-child) {
+  margin-top: var(--space-1-5);
+  padding-top: var(--space-xs);
+  border-top: 1px solid var(--border);
+}
+
+.nex-composer-model-group-stale {
   font-weight: var(--type-weight-medium);
-  color: var(--text-3);
+  color: var(--state-warn);
 }
 
 /* ---- Quiet Plan indicator + borderless skill/context tokens (Stage 14 PR 5) ---- */

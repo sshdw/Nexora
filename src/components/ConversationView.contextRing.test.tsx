@@ -29,10 +29,11 @@ import type { WorkspaceStore } from "../lib/useWorkspace";
 import { LOCALE_KEY, LocaleProvider } from "../lib/useLocale";
 import ConversationView from "./ConversationView";
 
-const { store, mockStats, mockCompact } = vi.hoisted(() => ({
+const { store, mockStats, mockCompact, mockStartAgentRun } = vi.hoisted(() => ({
   store: { messages: [] as Message[], runs: [] as AgentRunView[] },
   mockStats: vi.fn(),
   mockCompact: vi.fn(),
+  mockStartAgentRun: vi.fn(),
 }));
 
 vi.mock("../lib/tauri", async (importOriginal) => {
@@ -41,6 +42,7 @@ vi.mock("../lib/tauri", async (importOriginal) => {
     ...actual,
     conversationContextStats: mockStats,
     compactConversationContext: mockCompact,
+    startAgentRun: mockStartAgentRun,
   };
 });
 
@@ -208,6 +210,8 @@ beforeEach(() => {
   store.runs = [];
   mockStats.mockReset();
   mockCompact.mockReset();
+  mockStartAgentRun.mockReset();
+  mockStartAgentRun.mockResolvedValue({ run_id: 99, status: "running" });
   mockStats.mockImplementation(async () => stats(store.messages.length > 0));
   mockCompact.mockResolvedValue({
     status: "compacted",
@@ -333,5 +337,95 @@ describe("context ring — Chat-mode revision", () => {
       await screen.findByText("Context compacted (2 folded, 1 kept).")
     ).toBeInTheDocument();
     await waitFor(() => expect(mockStats).toHaveBeenCalledTimes(2));
+  });
+
+  it("omits unadvertised effort overrides on send when capabilities are unknown or do not support the saved level", async () => {
+    const view = render(
+      <LocaleProvider>
+        <ConversationView
+          conversationId={1}
+          selectedProvider="gateway-a"
+          selectedModel="example-chat"
+          models={["example-chat"]}
+          selectedCapabilities={{
+            connection_id: "gateway-a",
+            model_id: "example-chat",
+            context_window: 128_000,
+            max_output_tokens: 16_000,
+            supported_efforts: ["low", "high"],
+            supports_thinking: true,
+            supports_attachments: false,
+            supports_tools: true,
+            provenance: "api_metadata",
+            has_manual_override: false,
+          }}
+          selectedEffort="high"
+          onSelectModel={() => {}}
+          modelError={null}
+          autonomy={autonomyStub()}
+          onOpenSettings={() => {}}
+          draft="hello gateway a"
+          setDraft={() => {}}
+          workspace={workspaceStub()}
+        />
+      </LocaleProvider>
+    );
+    await waitFor(() =>
+      expect(mockStats).toHaveBeenCalledWith(1, {
+        connectionId: "gateway-a",
+        modelId: "example-chat",
+      })
+    );
+
+    // 1. Supported level on gateway-a::example-chat is sent faithfully.
+    fireEvent.keyDown(screen.getByLabelText("Message"), {
+      key: "Enter",
+      shiftKey: false,
+    });
+    await waitFor(() => expect(mockStartAgentRun).toHaveBeenCalledTimes(1));
+    expect(mockStartAgentRun.mock.calls[0]!.slice(2, 5)).toEqual([
+      "gateway-a",
+      "example-chat",
+      "high",
+    ]);
+
+    // 2. Switching to gateway-b::example-chat with unknown capabilities (null)
+    //    must NEVER send the unadvertised "high" effort override AND refetches ContextRing.
+    view.rerender(
+      <LocaleProvider>
+        <ConversationView
+          conversationId={1}
+          selectedProvider="gateway-b"
+          selectedModel="example-chat"
+          models={["example-chat"]}
+          selectedCapabilities={null}
+          selectedEffort="high"
+          onSelectModel={() => {}}
+          modelError={null}
+          autonomy={autonomyStub()}
+          onOpenSettings={() => {}}
+          draft="hello gateway b"
+          setDraft={() => {}}
+          workspace={workspaceStub()}
+        />
+      </LocaleProvider>
+    );
+    await waitFor(() =>
+      expect(mockStats).toHaveBeenCalledWith(1, {
+        connectionId: "gateway-b",
+        modelId: "example-chat",
+      })
+    );
+
+    fireEvent.keyDown(screen.getByLabelText("Message"), {
+      key: "Enter",
+      shiftKey: false,
+    });
+    await waitFor(() => expect(mockStartAgentRun).toHaveBeenCalledTimes(2));
+    expect(mockStartAgentRun.mock.calls[1]!.slice(2, 5)).toEqual([
+      "gateway-b",
+      "example-chat",
+      null,
+    ]);
   });
 });

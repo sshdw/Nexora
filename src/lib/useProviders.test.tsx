@@ -2691,4 +2691,88 @@ describe("Stage 16 PR 06 — personal providers, endpoint preview & status tones
       result.current.providers.some((p) => p.supported.name === "lab-a")
     ).toBe(false);
   });
+
+  it("switches between identical model IDs across two connections, resets unsupported saved effort, and discards stale out-of-order switches", async () => {
+    state.supported = [
+      { name: "gateway-a", display_name: "Gateway A", models: ["example-chat"] },
+      { name: "gateway-b", display_name: "Gateway B", models: ["example-chat"] },
+    ];
+    state.configured = [
+      { id: 1, name: "gateway-a", display_name: "Gateway A" },
+      { id: 2, name: "gateway-b", display_name: "Gateway B" },
+    ];
+    state.credentialed = new Set(["gateway-a", "gateway-b"]);
+    state.settings.set("provider.selected", "gateway-a");
+    state.settings.set("provider.model", "example-chat");
+    state.settings.set("provider.effort", "max");
+    state.capabilities = [
+      {
+        connection_id: "gateway-a",
+        model_id: "example-chat",
+        context_window: 128_000,
+        max_output_tokens: 16_000,
+        supported_efforts: ["low", "high", "max"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+      {
+        connection_id: "gateway-b",
+        model_id: "example-chat",
+        context_window: null,
+        max_output_tokens: null,
+        supported_efforts: ["low", "medium"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+    ];
+
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.selectedProvider).toBe("gateway-a");
+    expect(result.current.selectedModel).toBe("example-chat");
+    expect(result.current.selectedEffort).toBe("max");
+    expect(result.current.selectedCapabilities?.context_window).toBe(128_000);
+
+    // Switching to gateway-b::example-chat updates connection + capabilities atomically
+    // and cleanly resets unsupported saved effort ("max") to Default (null).
+    await act(async () => {
+      await result.current.selectProviderAndModel("gateway-b", "example-chat");
+    });
+    expect(result.current.selectedProvider).toBe("gateway-b");
+    expect(result.current.selectedModel).toBe("example-chat");
+    expect(result.current.selectedCapabilities?.connection_id).toBe("gateway-b");
+    expect(result.current.selectedCapabilities?.context_window).toBeNull();
+    expect(result.current.selectedEffort).toBeNull();
+    expect(state.settings.get("provider.effort")).toBeUndefined();
+
+    // Out-of-order slow switch back to gateway-a superseded by immediate gateway-b pick:
+    // the late gateway-a write must NOT overwrite gateway-b.
+    let releaseSlowSwitch!: () => void;
+    state.nextSelectedProviderWrite = new Promise<void>((resolve) => {
+      releaseSlowSwitch = resolve;
+    });
+    let slowSwitch!: Promise<void>;
+    act(() => {
+      slowSwitch = result.current.selectProviderAndModel("gateway-a", "example-chat");
+    });
+    await waitFor(() => expect(state.nextSelectedProviderWrite).toBeNull());
+
+    await act(async () => {
+      await result.current.selectProviderAndModel("gateway-b", "example-chat");
+    });
+    await act(async () => {
+      releaseSlowSwitch();
+      await slowSwitch;
+    });
+
+    expect(result.current.selectedProvider).toBe("gateway-b");
+    expect(result.current.selectedModel).toBe("example-chat");
+    expect(result.current.selectedCapabilities?.connection_id).toBe("gateway-b");
+  });
 });
