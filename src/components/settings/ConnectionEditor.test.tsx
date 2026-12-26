@@ -552,4 +552,85 @@ describe("Unified ConnectionEditor (#70, #72, #73)", () => {
       within(localRuntimes).getByText("Local OpenAI Compatible")
     ).toBeInTheDocument();
   });
+
+  it("rejects a duplicate connection ID in create mode without overwriting the existing connection or writing to the keyring", async () => {
+    const existing = makePersonalView({
+      id: "corp-gateway",
+      name: "Corp Gateway",
+      base_url: "https://corp.example.com/v1",
+      models: [{ id: "corp-model" }],
+      has_credential: true,
+    });
+    const store = makeStore({
+      personalProviders: [existing],
+      providers: [
+        {
+          supported: {
+            name: "corp-gateway",
+            display_name: "Corp Gateway",
+            models: ["corp-model"],
+          },
+          configured: true,
+          credentialed: true,
+          available: true,
+          personalProvider: existing,
+        },
+      ],
+    });
+
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    render(
+      <LocaleProvider>
+        <CredentialsSection
+          store={store}
+          draftKeys={{}}
+          onDraftChange={vi.fn()}
+          onConnect={vi.fn()}
+          onDisconnect={vi.fn()}
+        />
+      </LocaleProvider>
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
+    const editor = await screen.findByRole("region", {
+      name: "New custom connection",
+    });
+
+    // Opening the editor brings it into view.
+    expect(scrollSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ block: "nearest" })
+    );
+
+    // Display name auto-slugifies to the existing `corp-gateway` ID.
+    fireEvent.change(within(editor).getByLabelText("Display name"), {
+      target: { value: "Corp Gateway" },
+    });
+    expect(within(editor).getByLabelText("Connection ID")).toHaveValue(
+      "corp-gateway"
+    );
+    fireEvent.change(within(editor).getByLabelText("Endpoint URL"), {
+      target: { value: "https://other.example.com/v1" },
+    });
+    fireEvent.change(within(editor).getByLabelText("Corp Gateway API key"), {
+      target: { value: "sk-duplicate-attempt" },
+    });
+
+    fireEvent.click(
+      within(editor).getByRole("button", { name: "Save & connect key" })
+    );
+
+    await waitFor(() =>
+      expect(within(editor).getByRole("alert")).toHaveTextContent(
+        /A custom connection with this ID already exists/i
+      )
+    );
+    expect(store.upsertPersonalProvider).not.toHaveBeenCalled();
+    expect(store.connect).not.toHaveBeenCalled();
+    // Drafts stay preserved so the user can change the ID without retyping.
+    expect(within(editor).getByLabelText("Endpoint URL")).toHaveValue(
+      "https://other.example.com/v1"
+    );
+  });
 });

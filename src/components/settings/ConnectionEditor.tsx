@@ -234,6 +234,18 @@ function DestinationPreviewBox({
   );
 }
 
+function scrollEditorIntoView(element: HTMLElement | null) {
+  if (!element || typeof element.scrollIntoView !== "function") return;
+  const prefersReduced =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  element.scrollIntoView({
+    block: "nearest",
+    behavior: prefersReduced ? "auto" : "smooth",
+  });
+}
+
 function PersonalConnectionEditor({
   store,
   initialConnection = null,
@@ -243,7 +255,12 @@ function PersonalConnectionEditor({
 }: PersonalConnectionEditorProps) {
   const { t } = useStrings();
   const uid = useId();
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const isEditing = Boolean(initialConnection);
+
+  useEffect(() => {
+    scrollEditorIntoView(rootRef.current);
+  }, []);
 
   const [name, setName] = useState(initialConnection?.name ?? "");
   const [id, setId] = useState(initialConnection?.id ?? "");
@@ -371,6 +388,11 @@ function PersonalConnectionEditor({
     }
     if (!isEditing && !CONNECTION_ID_RE.test(trimmedId)) {
       nextErrors.id = t("settings.connEditorErrIdRequired");
+    } else if (
+      !isEditing &&
+      (store.personalProviders?.some((item) => item.id === trimmedId) ?? false)
+    ) {
+      nextErrors.id = t("settings.connEditorErrIdDuplicate");
     }
 
     // Validate destination via authoritative preview BEFORE any save or credential write.
@@ -498,6 +520,7 @@ function PersonalConnectionEditor({
 
   return (
     <div
+      ref={rootRef}
       className="nex-conn-editor"
       role="region"
       aria-label={
@@ -857,6 +880,7 @@ function LegacyCompatConnectionEditor({
   onClose,
 }: LegacyCompatEditorProps) {
   const { t } = useStrings();
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [compatDraft, setCompatDraft] = useState<{
     baseUrl?: string;
     model?: string;
@@ -864,6 +888,12 @@ function LegacyCompatConnectionEditor({
     supportsTools?: boolean;
   }>({});
   const [compatSubmitted, setCompatSubmitted] = useState(false);
+
+  useEffect(() => {
+    if (onClose) {
+      scrollEditorIntoView(rootRef.current);
+    }
+  }, [onClose]);
 
   // A newly loaded config fills only pristine fields. Never copy it into
   // input state after the user has started editing.
@@ -951,6 +981,7 @@ function LegacyCompatConnectionEditor({
 
   return (
     <div
+      ref={rootRef}
       className="nex-settings-details nex-conn-editor-legacy"
       role="region"
       aria-label={t("settings.compatHeading")}

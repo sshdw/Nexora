@@ -1080,6 +1080,8 @@ export const en = {
     "Enter a display name for this connection.",
   "settings.connEditorErrIdRequired":
     "Enter a connection ID (lowercase letters, digits, hyphens, underscores).",
+  "settings.connEditorErrIdDuplicate":
+    "A custom connection with this ID already exists. Choose a different ID or edit the existing connection.",
   "settings.connEditorErrJsonEmpty":
     "Paste a JSON document before importing.",
   // settings search-entry titles (STATIC_SEARCH_ENTRIES + dynamic provider rows)

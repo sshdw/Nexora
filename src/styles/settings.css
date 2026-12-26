@@ -1291,13 +1291,18 @@
 
 .nex-local-runtime-row {
   display: grid;
-  grid-template-columns: 150px 1fr auto;
+  grid-template-columns: 172px minmax(180px, 1fr) auto;
   align-items: center;
   column-gap: var(--space-sm);
   row-gap: var(--space-xxs);
   min-height: 44px;
   padding: var(--space-1-5) 0;
   border-bottom: 1px solid var(--hairline-soft);
+}
+
+.nex-local-runtime-row .nex-provider-name {
+  white-space: normal;
+  line-height: 1.3;
 }
 
 .nex-local-runtime-row:last-child {

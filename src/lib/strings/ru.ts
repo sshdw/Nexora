@@ -1037,6 +1037,8 @@ export const ru: Record<StringKey, string> = {
     "Укажите отображаемое имя подключения.",
   "settings.connEditorErrIdRequired":
     "Укажите ID подключения (строчные буквы, цифры, дефис, подчёркивание).",
+  "settings.connEditorErrIdDuplicate":
+    "Пользовательское подключение с таким ID уже существует. Выберите другой ID или отредактируйте существующее.",
   "settings.connEditorErrJsonEmpty":
     "Вставьте JSON-документ перед импортом.",
   "settings.searchTheme": "Тема",
