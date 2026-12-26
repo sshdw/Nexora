@@ -43,6 +43,7 @@ pub(crate) type Result<T> = std::result::Result<T, ProviderError>;
 /// in the module docs; validation belongs to higher layers.
 pub(crate) struct ProviderService<'a> {
     repo: ProviderRepository<'a>,
+    db: &'a Database,
 }
 
 impl<'a> ProviderService<'a> {
@@ -50,6 +51,7 @@ impl<'a> ProviderService<'a> {
     pub(crate) fn new(db: &'a Database) -> Self {
         Self {
             repo: ProviderRepository::new(db),
+            db,
         }
     }
 
@@ -160,12 +162,23 @@ impl<'a> ProviderService<'a> {
     /// or [`ProviderError::Credential`] when the OS keyring cannot be reached
     /// to determine credential presence.
     pub(crate) fn health(&self, name: &str) -> Result<ProviderHealth> {
-        let known = crate::infrastructure::providers::supported_providers()
-            .iter()
-            .any(|entry| entry.name == name);
-        let configured = self.read_by_name(name)?.is_some();
-        let credentialed = Self::has_credentials(name)?;
-        let executable = name == COMPAT_NAME || super::execution::resolve_executor(name).is_some();
+        let personal_spec = crate::infrastructure::providers::personal::find_active_provider(name);
+        let known = personal_spec.is_some()
+            || crate::infrastructure::providers::supported_providers()
+                .iter()
+                .any(|entry| entry.name == name);
+        let configured = personal_spec.is_some() || self.read_by_name(name)?.is_some();
+        let has_raw_credential = Self::has_credentials(name)?;
+        let credentialed = match &personal_spec {
+            Some(spec) => {
+                has_raw_credential
+                    && super::personal_providers::is_credential_binding_valid(self.db, spec)
+            }
+            None => has_raw_credential,
+        };
+        let executable = name == COMPAT_NAME
+            || personal_spec.is_some()
+            || super::execution::resolve_executor(name).is_some();
         Ok(ProviderHealth {
             provider: name.to_string(),
             status: classify_health(HealthSignals {
@@ -192,6 +205,10 @@ impl<'a> ProviderService<'a> {
     /// [`ProviderError::Credential`] when the OS keyring cannot be reached to
     /// determine credential presence.
     pub(crate) fn is_available(&self, name: &str) -> Result<bool> {
+        if let Some(spec) = crate::infrastructure::providers::personal::find_active_provider(name) {
+            return Ok(Self::has_credentials(name)?
+                && super::personal_providers::is_credential_binding_valid(self.db, &spec));
+        }
         if self.repo.read_by_name(name)?.is_none() {
             return Ok(false);
         }
@@ -210,7 +227,15 @@ impl<'a> ProviderService<'a> {
     pub(crate) fn available(&self) -> Result<Vec<Provider>> {
         let mut available = Vec::new();
         for provider in self.repo.list()? {
-            if Self::has_credentials(&provider.name)? {
+            if let Some(spec) =
+                crate::infrastructure::providers::personal::find_active_provider(&provider.name)
+            {
+                if Self::has_credentials(&provider.name)?
+                    && super::personal_providers::is_credential_binding_valid(self.db, &spec)
+                {
+                    available.push(provider);
+                }
+            } else if Self::has_credentials(&provider.name)? {
                 available.push(provider);
             }
         }

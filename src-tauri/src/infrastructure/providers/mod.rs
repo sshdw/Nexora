@@ -20,6 +20,7 @@ pub mod gemini;
 pub mod local;
 pub mod metadata;
 pub mod openai;
+pub mod personal;
 pub mod registry;
 pub mod transport;
 
@@ -59,6 +60,30 @@ pub(crate) fn supported_providers() -> Vec<SupportedProvider> {
             models: models.iter().copied().map(ToString::to_string).collect(),
         })
         .collect()
+}
+
+/// Return all built-in providers followed by active personal declarative custom
+/// providers from `<app_data>/providers.json`.
+///
+/// Built-in entries come first in canonical order; personal entries never shadow
+/// a built-in provider ID (enforced by [`personal::validate_provider_id`]).
+pub(crate) fn all_supported_providers() -> Vec<SupportedProvider> {
+    let mut list = supported_providers();
+    for custom in personal::list_active_providers() {
+        list.push(SupportedProvider {
+            name: custom.id,
+            display_name: custom.name,
+            models: custom.models.into_iter().map(|m| m.id).collect(),
+        });
+    }
+    list
+}
+
+/// True when `name` matches either a built-in supported provider or an active
+/// personal custom provider connection.
+#[must_use]
+pub(crate) fn is_known_provider(name: &str) -> bool {
+    supported_providers().iter().any(|p| p.name == name) || personal::is_personal_provider(name)
 }
 
 /// Look up the estimated cost rate for (`provider`, `model`): input/output

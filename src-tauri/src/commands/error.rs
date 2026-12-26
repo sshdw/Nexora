@@ -50,6 +50,7 @@ use crate::application::version_control::{CommitMessageError, VersionControlErro
 use crate::application::web::search::SearchError as WebSearchError;
 use crate::application::web::WebError;
 use crate::infrastructure::providers::chatgpt_oauth::ChatGptOAuthError;
+use crate::infrastructure::providers::personal::PersonalStoreError;
 
 /// Stable, secret-free error categories the frontend can branch on.
 ///
@@ -81,6 +82,28 @@ impl From<CompatError> for CommandError {
             // was rejected. The reason is already a secret-free category.
             CompatError::InvalidStoredData { reason } => Self::new(ErrorKind::InvalidInput, reason),
             CompatError::Database(inner) => Self::from(inner),
+        }
+    }
+}
+
+impl From<PersonalStoreError> for CommandError {
+    fn from(err: PersonalStoreError) -> Self {
+        match err {
+            PersonalStoreError::Validation(info) => {
+                Self::new(ErrorKind::InvalidInput, info.to_string())
+            }
+            PersonalStoreError::NotFound { id } => Self::new(
+                ErrorKind::NotFound,
+                format!("personal provider '{id}' was not found"),
+            ),
+            PersonalStoreError::Conflict => Self::new(
+                ErrorKind::Conflict,
+                "personal provider configuration changed on disk; reload before saving",
+            ),
+            PersonalStoreError::Io => Self::new(
+                ErrorKind::Io,
+                "could not read or write the personal provider configuration file",
+            ),
         }
     }
 }

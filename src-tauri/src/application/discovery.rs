@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::infrastructure::database::Database;
+use crate::infrastructure::providers::all_supported_providers;
 use crate::infrastructure::providers::catalog::local::{
     is_local_provider, LLAMACPP_NAME, LMSTUDIO_NAME, LOCAL_OPENAI_COMPAT_NAME, OLLAMA_NAME,
 };
@@ -44,7 +45,7 @@ use crate::infrastructure::providers::metadata::{
     MetadataProbeError, METADATA_TIMEOUT,
 };
 use crate::infrastructure::providers::openai::CompatConfig;
-use crate::infrastructure::providers::supported_providers;
+use crate::infrastructure::providers::personal;
 
 use super::capabilities::{
     classify_probe_error, read_effective_overrides, resolve_model_capabilities_with_overrides,
@@ -179,6 +180,9 @@ pub(crate) fn connection_auth_kind(connection_id: &str) -> ConnectionAuthKind {
 
 #[must_use]
 pub(crate) fn connection_protocol(connection_id: &str) -> &'static str {
+    if let Some(spec) = personal::find_active_provider(connection_id) {
+        return spec.protocol.as_str();
+    }
     match connection_id {
         "anthropic" => "anthropic",
         "gemini" => "gemini",
@@ -485,6 +489,18 @@ fn identity(db: Option<&Database>, id: &str, generation: u64) -> ConnectionIdent
                 account_scope = format!("{:x}", hash.finalize());
                 resolve_remote_discovery_url(id, Some(&cfg.normalized_endpoint()))
             })
+    } else if let Some(spec) = personal::find_active_provider(id) {
+        if personal::validate_personal_endpoint_url(&spec.base_url, None).is_ok() {
+            let scope_bytes =
+                serde_json::to_vec(&(&spec.organization, spec.endpoint_mode)).unwrap_or_default();
+            let mut hash = Sha256::new();
+            hash.update(process_salt());
+            hash.update(scope_bytes);
+            account_scope = format!("{:x}", hash.finalize());
+            Some(spec.effective_chat_url())
+        } else {
+            None
+        }
     } else {
         resolve_remote_discovery_url(id, None)
     };
@@ -645,7 +661,7 @@ fn list_discovery_snapshots_with_source(
 ) -> Vec<ConnectionDiscoverySnapshot> {
     let _guard = mutation_guard();
     let oauth = oauth_reader();
-    supported_providers()
+    all_supported_providers()
         .into_iter()
         .map(|provider| {
             let id = &provider.name;
@@ -702,9 +718,13 @@ fn list_discovery_snapshots_with_source(
                 };
                 present
             };
-            let reconnect = has_key
-                && (id == OPENAI_COMPAT_NAME || is_local_provider(id))
-                && (current.normalized_destination.is_empty() || !configured(db, id));
+            let personal_reconnect = personal::find_active_provider(id).is_some_and(|spec| {
+                super::personal_providers::requires_reconnect(db, &spec, has_key)
+            });
+            let reconnect = personal_reconnect
+                || (has_key
+                    && (id == OPENAI_COMPAT_NAME || is_local_provider(id))
+                    && (current.normalized_destination.is_empty() || !configured(db, id)));
             let mut snapshot = registry()
                 .entry(id.clone())
                 .or_default()
@@ -735,6 +755,11 @@ pub(crate) fn guard_credential_save(
     id: &str,
 ) -> Result<std::sync::MutexGuard<'static, ()>, &'static str> {
     let guard = mutation_guard();
+    if let Some(spec) = personal::find_active_provider(id) {
+        personal::validate_personal_endpoint_url(&spec.base_url, None)
+            .map_err(|_| "Save a valid provider endpoint before connecting an API key.")?;
+        return Ok(guard);
+    }
     if id == OPENAI_COMPAT_NAME || is_local_provider(id) {
         prepare(db, id, None)
             .map_err(|_| "Save a valid provider endpoint before connecting an API key.")?;
@@ -791,6 +816,21 @@ fn prepare(
             if let Some(org) = cfg.organization.filter(|org| !org.trim().is_empty()) {
                 target.headers.push(("OpenAI-Organization".to_owned(), org));
             }
+        }
+    } else if let Some(spec) = personal::find_active_provider(id) {
+        if requested.is_some() {
+            return Err(MetadataProbeError::InvalidConfig);
+        }
+        personal::validate_personal_endpoint_url(&spec.base_url, None)
+            .map_err(|_| MetadataProbeError::InvalidConfig)?;
+        let models_url = spec
+            .effective_models_url()
+            .ok_or(MetadataProbeError::UnsupportedDiscovery)?;
+        personal::validate_personal_endpoint_url(&models_url, None)
+            .map_err(|_| MetadataProbeError::InvalidConfig)?;
+        target.url = Some(models_url);
+        if let Some(org) = spec.organization.filter(|org| !org.trim().is_empty()) {
+            target.headers.push(("OpenAI-Organization".to_owned(), org));
         }
     } else if resolve_remote_discovery_url(id, None).is_none() || requested.is_some() {
         return Err(MetadataProbeError::InvalidConfig);
@@ -871,7 +911,7 @@ fn resolved_capabilities_for_connection(
     for model in rows.ids() {
         model_ids.insert(model);
     }
-    if let Some(definition) = supported_providers()
+    if let Some(definition) = all_supported_providers()
         .into_iter()
         .find(|p| p.name == connection_id)
     {
@@ -1049,6 +1089,15 @@ fn discovery_key(
     if target.anonymous {
         return Ok(None);
     }
+    if let Some(spec) = personal::find_active_provider(id) {
+        if !super::personal_providers::is_credential_binding_valid(db, &spec) {
+            return Err(MetadataProbeError::InvalidConfig);
+        }
+        return source
+            .read(id)
+            .map(|key| key.filter(|s| !s.is_empty()))
+            .map_err(|_| MetadataProbeError::CredentialUnavailable);
+    }
     if (is_local_provider(id) || id == OPENAI_COMPAT_NAME) && !configured(db, id) {
         return Err(MetadataProbeError::InvalidConfig);
     }
@@ -1070,13 +1119,19 @@ fn discover_connection_with_execution(
     let mutation = mutation_guard();
     let generation = registry().get(id).map_or(0, |slot| slot.generation);
     let mut current = identity(Some(db), id, generation);
-    let Ok(target) = prepare(db, id, url_override) else {
-        let mut receipt = unsuccessful(current, started, MetadataProbeError::InvalidConfig, false);
-        receipt.outcome.snapshot.origin_requires_reconnect =
-            id == OPENAI_COMPAT_NAME || is_local_provider(id);
-        receipt.outcome.capabilities =
-            resolved_capabilities_for_connection(db, id, &MetadataRows::default());
-        return receipt;
+    let target = match prepare(db, id, url_override) {
+        Ok(target) => target,
+        Err(err) => {
+            let mut receipt = unsuccessful(current, started, err, false);
+            receipt.outcome.snapshot.origin_requires_reconnect = err
+                == MetadataProbeError::InvalidConfig
+                && (id == OPENAI_COMPAT_NAME
+                    || is_local_provider(id)
+                    || personal::is_personal_provider(id));
+            receipt.outcome.capabilities =
+                resolved_capabilities_for_connection(db, id, &MetadataRows::default());
+            return receipt;
+        }
     };
     drop(mutation);
     if target.draft {

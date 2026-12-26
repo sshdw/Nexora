@@ -37,7 +37,7 @@ use crate::application::routing::{self, RoutingProfile};
 pub(crate) use crate::application::workspace::configured_workspace_root;
 use crate::application::workspace::{parse_recent, parse_registry};
 use crate::infrastructure::database::{Database, DatabaseError};
-use crate::infrastructure::providers::supported_providers;
+use crate::infrastructure::providers::{all_supported_providers, is_known_provider};
 use crate::infrastructure::repository::settings::{SettingValue, SettingsRepository};
 use crate::infrastructure::repository::Result;
 use nexora_core::config::{
@@ -333,9 +333,9 @@ impl From<ProjectDirError> for ScopedSaveError {
 #[must_use]
 pub(crate) fn desktop_config_registry() -> ConfigRegistry<'static> {
     ConfigRegistry {
-        is_provider: &|name| supported_providers().iter().any(|p| p.name == name),
+        is_provider: &is_known_provider,
         is_listed_model: &|model| {
-            supported_providers()
+            all_supported_providers()
                 .iter()
                 .any(|p| p.models.iter().any(|m| m == model))
         },
@@ -830,6 +830,32 @@ fn filter_full_access_project_escalation(
     false
 }
 
+fn is_project_provider_injection_key(key_lower: &str) -> bool {
+    matches!(
+        key_lower,
+        "providers"
+            | "personal_providers"
+            | "custom_providers"
+            | "provider_destinations"
+            | "provider_origins"
+            | "key_alias"
+            | "key_aliases"
+            | "credential_alias"
+            | "credential_aliases"
+            | "credential_routing"
+            | "endpoint_mode"
+            | "provider.endpoint_mode"
+            | "provider.origin"
+    ) || key_lower.starts_with("providers.")
+        || key_lower.starts_with("personal_providers.")
+        || key_lower.starts_with("custom_providers.")
+        || key_lower.starts_with("openai_compat.")
+        || key_lower.starts_with("local.")
+        || key_lower.contains("key_alias")
+        || key_lower.contains("credential_routing")
+        || key_lower.contains("credential_alias")
+}
+
 fn filter_security_policy(
     key: &str,
     k_low: &str,
@@ -883,6 +909,20 @@ fn filter_security_policy(
                 &mut out.blocked,
             );
         }
+        return true;
+    }
+
+    // Locked Stage 16 PR 05 invariant: project configs may NEVER supply or
+    // override custom provider destinations, origins, or credential routing/key aliases.
+    if is_project_provider_injection_key(k_low) && !value.is_null() {
+        record_blocked(
+            key,
+            "cannot_configure_project_providers",
+            "project config cannot supply custom provider destinations or route saved credentials",
+            &mut out.values,
+            &mut out.blocked_by_key,
+            &mut out.blocked,
+        );
         return true;
     }
 

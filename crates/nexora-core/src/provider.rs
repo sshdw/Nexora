@@ -781,6 +781,26 @@ pub struct LocalEndpoint {
     pub timeout: Option<std::time::Duration>,
 }
 
+/// Endpoint settings for a user-owned personal custom OpenAI-compatible
+/// connection, reduced to the non-secret values an executor needs to send
+/// one request.
+///
+/// Deliberately carries **no secret**: the API key is keyed by the connection's
+/// stable ID in the OS keyring and travels only as the call-scoped `credential`
+/// argument. Redirects are disabled and non-loopback DNS answers are pinned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalEndpoint {
+    /// Fully-qualified chat completions endpoint URL (resolved according to
+    /// the connection's explicit `endpoint_mode`).
+    pub endpoint: String,
+    /// Optional organization identifier (`OpenAI-Organization`).
+    pub organization: Option<String>,
+    /// Whether the endpoint accepts function-calling tools.
+    pub supports_tools: bool,
+    /// Verified DNS pin `(domain, addrs)` for non-loopback `https://` targets.
+    pub pinned_host: Option<(String, Vec<std::net::SocketAddr>)>,
+}
+
 /// Knownness-preserving usable input token capacity for one model request.
 ///
 /// Distinguishes an unknown context window (`Unknown`) from an exhausted
@@ -1072,6 +1092,21 @@ pub trait ProviderExecutorResolver: Send + Sync {
         &self,
         name: &str,
         endpoint: &LocalEndpoint,
+        policy: &PreparedConnectionPolicy,
+    ) -> Option<SharedExecutor> {
+        let _ = endpoint;
+        self.resolve_with_policy(name, policy)
+    }
+
+    /// Build or resolve an executor for a personal custom provider connection
+    /// using validated `endpoint` settings and `policy`.
+    ///
+    /// Default delegates to [`Self::resolve_with_policy`] so stub registries
+    /// without concrete provider wiring never fabricate a live HTTP executor.
+    fn personal_executor_with_policy(
+        &self,
+        name: &str,
+        endpoint: &PersonalEndpoint,
         policy: &PreparedConnectionPolicy,
     ) -> Option<SharedExecutor> {
         let _ = endpoint;

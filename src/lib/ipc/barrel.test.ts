@@ -55,6 +55,7 @@ const SNAPSHOT: readonly string[] = [
   "decideRunPlan",
   "deleteConversationPermanently",
   "deleteDebtItem",
+  "deletePersonalProvider",
   "deletePrompt",
   "deleteSetting",
   "deleteTask",
@@ -112,6 +113,7 @@ const SNAPSHOT: readonly string[] = [
   "importConversation",
   "importDebtFromAudit",
   "importMcpServers",
+  "importPersonalProvidersJson",
   "importSetup",
   "importVscodeSettings",
   "inspectRun",
@@ -124,6 +126,7 @@ const SNAPSHOT: readonly string[] = [
   "listConnectionDiscoveryStates",
   "listConversations",
   "listPromptSkills",
+  "previewPersonalProviderEndpoint",
   "previewPromptContext",
   "updatePromptSkill",
   "viewPromptSkill",
@@ -131,6 +134,7 @@ const SNAPSHOT: readonly string[] = [
   "listDebtItems",
   "listModelCapabilities",
   "listPermissionRules",
+  "listPersonalProviders",
   "listPrompts",
   "listProviders",
   "listReadyLocalProviders",
@@ -166,6 +170,7 @@ const SNAPSHOT: readonly string[] = [
   "onTerminalPtyExit",
   "onTerminalPtyOutput",
   "refreshProviderModelMetadata",
+  "reloadPersonalProviders",
   "releaseStatus",
   "releaseTaskLock",
   "removeAttachment",
@@ -219,6 +224,7 @@ const SNAPSHOT: readonly string[] = [
   "updateProviderCredential",
   "updateTask",
   "updateWorkQueueItem",
+  "upsertPersonalProvider",
 ];
 
 describe("tauri barrel parity (AC-205)", () => {
@@ -482,5 +488,50 @@ it("keeps legacy prompt previews unchanged and scopes inspector previews by iden
     conversationId: 1,
     selector,
     workspaceRoot: "/workspace/source",
+  });
+});
+
+it("routes personal custom provider IPC wrappers with camelCase arguments", async () => {
+  await barrel.listPersonalProviders();
+  expect(invoke).toHaveBeenLastCalledWith("list_personal_providers");
+
+  const provider: barrel.PersonalProviderInput = {
+    id: "personal-lab",
+    name: "Lab gateway",
+    protocol: "openai-chat",
+    endpoint_mode: "base_url",
+    base_url: "https://gateway.example.com/v1",
+    models: [{ id: "example-chat", name: "Lab chat" }],
+    supports_tools: true,
+    organization: null,
+  };
+  await barrel.upsertPersonalProvider(provider, "rev-1");
+  expect(invoke).toHaveBeenLastCalledWith("upsert_personal_provider", {
+    provider,
+    expectedRevision: "rev-1",
+  });
+
+  await barrel.deletePersonalProvider("personal-lab");
+  expect(invoke).toHaveBeenLastCalledWith("delete_personal_provider", {
+    providerId: "personal-lab",
+    expectedRevision: null,
+  });
+
+  await barrel.reloadPersonalProviders();
+  expect(invoke).toHaveBeenLastCalledWith("reload_personal_providers");
+
+  await barrel.importPersonalProvidersJson('{"version":1,"providers":[]}', "rev-2");
+  expect(invoke).toHaveBeenLastCalledWith("import_personal_providers_json", {
+    rawJson: '{"version":1,"providers":[]}',
+    expectedRevision: "rev-2",
+  });
+
+  await barrel.previewPersonalProviderEndpoint(
+    "https://gateway.example.com/v1",
+    "base_url"
+  );
+  expect(invoke).toHaveBeenLastCalledWith("preview_personal_provider_endpoint", {
+    baseUrl: "https://gateway.example.com/v1",
+    endpointMode: "base_url",
   });
 });

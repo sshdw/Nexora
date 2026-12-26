@@ -416,3 +416,130 @@ export function testProviderConnection(
     compatUrl: compatUrl ?? null,
   });
 }
+
+// ---- Personal Declarative Multi-Provider Connections (Stage 16 PR 05) --
+// Non-secret declarative configuration persisted in `<app_data>/providers.json`.
+// API keys remain exclusively in the OS keyring keyed by stable connection ID.
+
+/** Wire protocol supported by personal declarative custom connections. */
+export type PersonalProviderProtocol = "openai-chat";
+
+/** Explicit URL resolution mode for personal custom provider endpoints. */
+export type EndpointMode = "base_url" | "full_url";
+
+/** One manually declared model on a personal custom connection. */
+export interface PersonalModelSpec {
+  id: string;
+  name?: string | null;
+}
+
+/** Input payload for creating or updating one personal custom connection. */
+export interface PersonalProviderInput {
+  id: string;
+  name: string;
+  protocol?: PersonalProviderProtocol;
+  endpoint_mode?: EndpointMode;
+  base_url: string;
+  models?: PersonalModelSpec[];
+  supports_tools?: boolean;
+  organization?: string | null;
+}
+
+/** Secret-free view of one personal custom connection. */
+export interface PersonalProviderView {
+  id: string;
+  name: string;
+  protocol: PersonalProviderProtocol;
+  endpoint_mode: EndpointMode;
+  base_url: string;
+  effective_chat_url: string;
+  effective_models_url?: string | null;
+  models: PersonalModelSpec[];
+  supports_tools: boolean;
+  organization?: string | null;
+  has_credential: boolean;
+  requires_reconnect: boolean;
+}
+
+/** Secret-free field-level validation or reload diagnostic. */
+export interface PersonalConfigErrorInfo {
+  code: string;
+  field?: string | null;
+  message: string;
+}
+
+/** Secret-free snapshot of the active personal custom provider registry. */
+export interface PersonalProvidersSnapshot {
+  version: number;
+  revision: string;
+  providers: PersonalProviderView[];
+  load_error?: PersonalConfigErrorInfo | null;
+}
+
+/** Secret-free preview of the effective chat and discovery endpoints. */
+export interface PersonalEndpointPreview {
+  valid: boolean;
+  endpoint_mode: EndpointMode;
+  normalized_origin?: string | null;
+  effective_chat_url?: string | null;
+  effective_models_url?: string | null;
+  is_loopback: boolean;
+  error?: PersonalConfigErrorInfo | null;
+}
+
+/** List all active personal custom provider connections and any load diagnostic. */
+export function listPersonalProviders(): Promise<PersonalProvidersSnapshot> {
+  return invoke<PersonalProvidersSnapshot>("list_personal_providers");
+}
+
+/** Validate and atomically create or update a personal custom provider connection. */
+export function upsertPersonalProvider(
+  provider: PersonalProviderInput,
+  expectedRevision?: string | null
+): Promise<PersonalProvidersSnapshot> {
+  return invoke<PersonalProvidersSnapshot>("upsert_personal_provider", {
+    provider,
+    expectedRevision: expectedRevision ?? null,
+  });
+}
+
+/** Atomically delete a personal custom provider connection by stable ID. */
+export function deletePersonalProvider(
+  providerId: string,
+  expectedRevision?: string | null
+): Promise<PersonalProvidersSnapshot> {
+  return invoke<PersonalProvidersSnapshot>("delete_personal_provider", {
+    providerId,
+    expectedRevision: expectedRevision ?? null,
+  });
+}
+
+/** Safely reload `providers.json` from disk, preserving last-known-good on error. */
+export function reloadPersonalProviders(): Promise<PersonalProvidersSnapshot> {
+  return invoke<PersonalProvidersSnapshot>("reload_personal_providers");
+}
+
+/** Validate and atomically import a complete declarative `providers.json` document. */
+export function importPersonalProvidersJson(
+  rawJson: string,
+  expectedRevision?: string | null
+): Promise<PersonalProvidersSnapshot> {
+  return invoke<PersonalProvidersSnapshot>("import_personal_providers_json", {
+    rawJson,
+    expectedRevision: expectedRevision ?? null,
+  });
+}
+
+/** Preview the effective chat and discovery URLs for a candidate endpoint without network I/O. */
+export function previewPersonalProviderEndpoint(
+  baseUrl: string,
+  endpointMode: EndpointMode
+): Promise<PersonalEndpointPreview> {
+  return invoke<PersonalEndpointPreview>(
+    "preview_personal_provider_endpoint",
+    {
+      baseUrl,
+      endpointMode,
+    }
+  );
+}

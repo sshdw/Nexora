@@ -83,6 +83,12 @@ pub fn run() {
             commands::attachments::save_clipboard_image,
             commands::providers::list_providers,
             commands::providers::supported_providers,
+            commands::providers::list_personal_providers,
+            commands::providers::upsert_personal_provider,
+            commands::providers::delete_personal_provider,
+            commands::providers::reload_personal_providers,
+            commands::providers::import_personal_providers_json,
+            commands::providers::preview_personal_provider_endpoint,
             commands::providers::list_available_providers,
             commands::providers::is_provider_available,
             commands::providers::provider_health,
@@ -296,6 +302,10 @@ pub fn run() {
             let fallback = application::workspace::ensure_workspace_dir(&app_data)?;
             let workspace = application::workspace::resolve_workspace_root(&db, &fallback);
             application::agent::sandbox::refresh(&workspace);
+            infrastructure::providers::personal::initialize_default_store(
+                db_dir.join(infrastructure::providers::personal::PERSONAL_PROVIDERS_FILE_NAME),
+            );
+            application::personal_providers::sync_active_providers_to_db(&db);
             app.manage(db);
             // Keep the shared lease alive for the whole process lifetime.
             app.manage(lease);

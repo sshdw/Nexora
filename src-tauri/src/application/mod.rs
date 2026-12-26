@@ -41,6 +41,7 @@ pub mod local_models;
 pub mod managed_attachments;
 pub mod mcp;
 pub mod model_catalog;
+pub mod personal_providers;
 pub mod privacy;
 pub mod project_dir;
 pub mod prompt_context;

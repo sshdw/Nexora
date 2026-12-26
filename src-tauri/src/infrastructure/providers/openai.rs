@@ -498,6 +498,9 @@ pub(crate) struct OpenAiExecutor {
     /// When `Some`, serialization consumes this snapshot directly without
     /// re-reading settings or global metadata caches.
     policy: Option<PreparedConnectionPolicy>,
+    /// Enforce strict personal custom URL rules (no query/fragment/userinfo,
+    /// HTTPS or explicit loopback, SSRF IP block) fail-closed before every send.
+    strict_personal_url: bool,
 }
 
 impl OpenAiExecutor {
@@ -528,6 +531,7 @@ impl OpenAiExecutor {
             default_timeout: None,
             stream_idle_timeout: None,
             policy: None,
+            strict_personal_url: false,
         }
     }
 
@@ -550,6 +554,7 @@ impl OpenAiExecutor {
             default_timeout: None,
             stream_idle_timeout: None,
             policy: None,
+            strict_personal_url: false,
         }
     }
 
@@ -573,6 +578,36 @@ impl OpenAiExecutor {
             default_timeout: None,
             stream_idle_timeout: None,
             policy: None,
+            strict_personal_url: false,
+        }
+    }
+
+    /// Create a hardened executor for a user-owned personal custom OpenAI-compatible
+    /// connection (`providers.json`).
+    ///
+    /// Redirects are strictly disabled (`Policy::none()`), non-loopback DNS
+    /// answers are pinned to prevent DNS rebinding, keyless execution is
+    /// disabled, and strict personal URL validation runs fail-closed before
+    /// every send.
+    pub(crate) fn personal_custom_with_policy(
+        endpoint: String,
+        organization: Option<String>,
+        supports_tools: bool,
+        pinned_host: Option<(String, Vec<SocketAddr>)>,
+    ) -> Self {
+        Self {
+            client: HttpClient::with_local_policy(Duration::from_secs(10), pinned_host),
+            endpoint,
+            name: "personal_custom",
+            extra_headers: Vec::new(),
+            owned_headers: Vec::new(),
+            organization,
+            tools_supported: Some(supports_tools),
+            allow_keyless: false,
+            default_timeout: None,
+            stream_idle_timeout: None,
+            policy: None,
+            strict_personal_url: true,
         }
     }
 
@@ -618,6 +653,7 @@ impl OpenAiExecutor {
             default_timeout: Some(super::local::clamp_local_inference_timeout(timeout)),
             stream_idle_timeout: Some(super::local::LOCAL_STREAM_IDLE_TIMEOUT),
             policy: None,
+            strict_personal_url: false,
         }
     }
 
@@ -701,7 +737,10 @@ impl OpenAiExecutor {
         // activity: the error is category-only (never the URL or credential).
         // The diagnostic log carries only the sanitized endpoint (no userinfo,
         // query, or fragment) so a secret-bearing URL can never leak.
-        if validate_base_url(&self.endpoint).is_err() {
+        if validate_base_url(&self.endpoint).is_err()
+            || (self.strict_personal_url
+                && super::personal::validate_personal_endpoint_url(&self.endpoint, None).is_err())
+        {
             let safe_endpoint = super::transport::sanitize_url(&self.endpoint);
             log::warn!(
                 "{name} request failed: invalid endpoint {safe_endpoint}",
@@ -768,7 +807,10 @@ impl OpenAiExecutor {
         token: &CancellationToken,
         on_event: &dyn Fn(StreamEvent),
     ) -> Result<AiResponse, OpenAiError> {
-        if validate_base_url(&self.endpoint).is_err() {
+        if validate_base_url(&self.endpoint).is_err()
+            || (self.strict_personal_url
+                && super::personal::validate_personal_endpoint_url(&self.endpoint, None).is_err())
+        {
             let safe_endpoint = super::transport::sanitize_url(&self.endpoint);
             log::warn!(
                 "{name} request failed: invalid endpoint {safe_endpoint}",
@@ -1757,6 +1799,7 @@ mod tests {
             default_timeout: None,
             stream_idle_timeout: None,
             policy: None,
+            strict_personal_url: false,
         };
         // The boundary surfaces the classified category (here: network), never an
         // OpenAI-specific or secret-bearing type.

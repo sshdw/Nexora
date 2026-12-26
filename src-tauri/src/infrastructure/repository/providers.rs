@@ -159,6 +159,23 @@ impl ProviderRepository<'_> {
         Ok(providers)
     }
 
+    /// Update the user-facing `display_name` for an existing provider identified
+    /// by its stable unique `name` (preserving the row `id`, foreign-key
+    /// references from `messages.provider_id`, and keyring identity).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DatabaseError`] if the update violates the `display_name`
+    /// CHECK constraint or fails to execute.
+    pub(crate) fn update_display_name(&self, name: &str, display_name: &str) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE providers SET display_name = ?1 WHERE name = ?2",
+            params![display_name, name],
+        )?;
+        Ok(())
+    }
+
     /// Delete a provider by `id`.
     ///
     /// Deleting a non-existent `id` is a no-op. The `SET NULL` on linked

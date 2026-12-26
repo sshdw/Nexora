@@ -58,8 +58,8 @@ pub(crate) use nexora_core::provider::{
     ToolCall, ToolDefinition,
 };
 use nexora_core::provider::{
-    CompatEndpoint, CredentialError, CredentialSource, ProviderExecutorResolver, SharedExecutor,
-    OPENAI_COMPAT_NAME,
+    CompatEndpoint, CredentialError, CredentialSource, PersonalEndpoint, ProviderExecutorResolver,
+    SharedExecutor, OPENAI_COMPAT_NAME,
 };
 
 /// Application-layer result shared by request execution operations, unifying
@@ -224,6 +224,58 @@ impl<'a> RequestExecutionService<'a> {
     ///
     /// Same classification as [`Self::execute`] steps 1–3.
     pub(crate) fn resolve_credential(&self, provider: &str) -> Result<String> {
+        // 0. Personal declarative custom provider: validate URL and credential
+        //    destination binding STRICTLY BEFORE any keyring lookup so an old
+        //    API key can never be read or sent after a destination change.
+        if let Some(personal_spec) =
+            crate::infrastructure::providers::personal::find_active_provider(provider)
+        {
+            crate::infrastructure::providers::personal::validate_personal_endpoint_url(
+                &personal_spec.base_url,
+                None,
+            )
+            .map_err(|err| RequestError::InvalidCompatEndpoint {
+                reason: err.message,
+            })?;
+            if !super::personal_providers::is_credential_binding_valid(self.db, &personal_spec) {
+                super::discovery::on_connection_invalidated(provider);
+                return Err(RequestError::InvalidCompatEndpoint {
+                    reason: "provider destination changed; reconnect API key before sending"
+                        .to_string(),
+                });
+            }
+            match self.sources.credentials.exists(provider) {
+                Err(CredentialError::StorageUnavailable) => {
+                    return Err(RequestError::ProviderUnavailable {
+                        name: provider.to_string(),
+                    });
+                }
+                Err(err) => return Err(RequestError::Credential(err)),
+                Ok(false) => {
+                    super::discovery::check_execution_credential(self.db, provider, None);
+                    return Err(RequestError::MissingCredentials {
+                        name: provider.to_string(),
+                    });
+                }
+                Ok(true) => {}
+            }
+            return match self.sources.credentials.read(provider) {
+                Ok(Some(secret)) => {
+                    super::discovery::check_execution_credential(self.db, provider, Some(&secret));
+                    Ok(secret)
+                }
+                Ok(None) => Err(RequestError::MissingCredentials {
+                    name: provider.to_string(),
+                }),
+                Err(CredentialError::StorageUnavailable) => {
+                    Err(RequestError::ProviderUnavailable {
+                        name: provider.to_string(),
+                    })
+                }
+                Err(err) => Err(RequestError::Credential(err)),
+            };
+        }
+
         // 1. Resolve the requested provider through the Provider Metadata
         //    Service (ARCHITECTURE.md §7: provider selection).
         let provider = self
@@ -372,6 +424,47 @@ impl<'a> RequestExecutionService<'a> {
                     name: provider.to_string(),
                 });
         }
+        if let Some(personal_spec) =
+            crate::infrastructure::providers::personal::find_active_provider(provider)
+        {
+            // Verify destination credential binding on the exact spec snapshot
+            // used to construct this executor so separate resolve_credential() +
+            // resolve_executor_for() callers (agent runs, tasks, context) fail
+            // closed if the destination changed concurrently between calls.
+            if !super::personal_providers::is_credential_binding_valid(self.db, &personal_spec) {
+                super::discovery::on_connection_invalidated(provider);
+                return Err(RequestError::InvalidCompatEndpoint {
+                    reason: "provider destination changed; reconnect API key before sending"
+                        .to_string(),
+                });
+            }
+            let chat_url = personal_spec.effective_chat_url();
+            let (_, pinned_host) =
+                crate::infrastructure::providers::personal::validate_and_pin_personal_endpoint(
+                    &chat_url,
+                )
+                .map_err(|err| RequestError::InvalidCompatEndpoint {
+                    reason: err.message,
+                })?;
+            let endpoint = PersonalEndpoint {
+                endpoint: chat_url,
+                organization: personal_spec.organization.clone(),
+                supports_tools: personal_spec.supports_tools,
+                pinned_host,
+            };
+            let policy = crate::application::capabilities::prepare_connection_policy(
+                self.db,
+                provider,
+                Some(personal_spec.supports_tools),
+            );
+            return self
+                .sources
+                .executors
+                .personal_executor_with_policy(provider, &endpoint, &policy)
+                .ok_or_else(|| RequestError::ExecutorUnavailable {
+                    name: provider.to_string(),
+                });
+        }
         let policy =
             crate::application::capabilities::prepare_connection_policy(self.db, provider, None);
         self.sources
@@ -390,13 +483,38 @@ impl<'a> RequestExecutionService<'a> {
             &CancellationToken,
         ) -> std::result::Result<AiResponse, ExecutorError>,
     {
+        // Snapshot personal custom destination fingerprint before credential
+        // lookup so a concurrent edit/reload cannot pair an old credential
+        // with a newly changed destination.
+        let initial_personal_fp =
+            crate::infrastructure::providers::personal::find_active_provider(&request.provider)
+                .map(|spec| spec.destination_fingerprint());
+
         // 1–3. Provider row, availability, and credential (shared with the
         //     Task 5.1 agent-run bridge through `resolve_credential`).
         let credential = self.resolve_credential(&request.provider)?;
 
         // 4. Resolve the concrete executor for this provider through the
-        //    injected registry (or validated `openai_compat` endpoint config).
+        //    injected registry (or validated `openai_compat` / personal config).
         let executor = self.resolve_executor_for(&request.provider)?;
+
+        if let Some(expected_fp) = initial_personal_fp {
+            let still_matches =
+                crate::infrastructure::providers::personal::find_active_provider(&request.provider)
+                    .is_some_and(|spec| {
+                        spec.destination_fingerprint() == expected_fp
+                            && super::personal_providers::is_credential_binding_valid(
+                                self.db, &spec,
+                            )
+                    });
+            if !still_matches {
+                return Err(RequestError::InvalidCompatEndpoint {
+                    reason:
+                        "provider destination changed during request preparation; reconnect API key"
+                            .to_string(),
+                });
+            }
+        }
 
         // 5. Delegate to the provider-independent boundary. The credential is
         //    moved only into this call and dropped when it returns. Plain
