@@ -479,11 +479,29 @@ export function useProviders(): ProvidersStore {
     revisions.current.set(id, revision);
     return revision;
   }, []);
-  const invalidateDiscovery = useCallback((id: string) => {
+  const invalidateDiscovery = useCallback((id: string, preserveDenial = false) => {
     advance(id);
     pendingDiscovery.current.delete(id);
     setChecking(new Set(pendingDiscovery.current));
     setDiscovery((old) => {
+      const current = old[id];
+      const denial = preserveDenial ? authorizationFailure(current) : null;
+      if (current && denial) {
+        return {
+          ...old,
+          [id]: {
+            ...current,
+            status: denial,
+            authorization_failure: denial,
+            completeness: "none",
+            authoritative_models: null,
+            discovered_count: 0,
+            fetched_at: null,
+            is_stale: false,
+            retry_after_secs: null,
+          },
+        };
+      }
       const next = { ...old };
       delete next[id];
       return next;
@@ -1318,7 +1336,9 @@ export function useProviders(): ProvidersStore {
       setError(null);
       try {
         await persistCompatConfig(config);
-        invalidateDiscovery(OPENAI_COMPAT_PROVIDER);
+        // Model/tool-support edits keep the same endpoint identity natively, so
+        // retain any active authorization denial until a coherent snapshot arrives.
+        invalidateDiscovery(OPENAI_COMPAT_PROVIDER, true);
         const revision = revisions.current.get(OPENAI_COMPAT_PROVIDER);
         const savedCfg = await getCompatConfig().catch(() => config);
         // A model pick does not replace the open Settings form. Publish

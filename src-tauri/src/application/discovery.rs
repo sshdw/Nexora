@@ -294,18 +294,24 @@ impl ConnectionCacheSlot {
         let now = unix_now_seconds();
         self.fetched_at = Some(now);
         self.retry_at = None;
-        self.status = if result.is_public_catalog || !has_key {
-            ConnectionDiscoveryStatus::CatalogReachable
-        } else {
-            ConnectionDiscoveryStatus::Verified
-        };
-        if result.completeness == DiscoveryCompleteness::Complete
-            && !self.binding.as_ref().is_some_and(|b| {
+        let non_verifying = result.is_public_catalog
+            || !has_key
+            || self.binding.as_ref().is_some_and(|b| {
                 crate::infrastructure::providers::metadata::is_public_listing(
                     &b.identity.connection_id,
                     &b.identity.normalized_destination,
                 )
-            })
+            });
+        self.status = if non_verifying {
+            ConnectionDiscoveryStatus::CatalogReachable
+        } else {
+            ConnectionDiscoveryStatus::Verified
+        };
+        // A reachable catalog can ignore the credential, including at an
+        // arbitrary compatible endpoint. Only a definitive check can lift denial.
+        if self.status == ConnectionDiscoveryStatus::Verified
+            && result.completeness == DiscoveryCompleteness::Complete
+            && result.truncated_error.is_none()
         {
             self.authorization_failure = None;
         }
@@ -1806,7 +1812,59 @@ mod tests {
     }
 
     #[test]
-    fn authorization_denials_survive_inconclusive_retries_until_success_or_rotation() {
+    fn authenticated_fixed_provider_success_clears_denial_but_keyless_or_partial_does_not() {
+        use ConnectionDiscoveryStatus as Status;
+        let mut slot = ConnectionCacheSlot {
+            binding: Some(CacheBindingKey {
+                identity: identity(None, "openai", 0),
+                secret_epoch: compute_secret_epoch(Some("fixture-key")),
+            }),
+            ..ConnectionCacheSlot::default()
+        };
+        slot.record_error(MetadataProbeError::AuthFailed);
+        slot.merge(complete(&[]), false);
+        assert_eq!(slot.status, Status::CatalogReachable);
+        assert_eq!(
+            slot.authorization_failure,
+            Some(Status::RejectedCredentials)
+        );
+        let mut public = complete(&["example"]);
+        public.is_public_catalog = true;
+        slot.merge(public, true);
+        assert_eq!(slot.status, Status::CatalogReachable);
+        assert_eq!(
+            slot.authorization_failure,
+            Some(Status::RejectedCredentials)
+        );
+        let mut partial = complete(&["example"]);
+        partial.completeness = DiscoveryCompleteness::Partial;
+        slot.merge(partial, true);
+        assert_eq!(
+            slot.authorization_failure,
+            Some(Status::RejectedCredentials)
+        );
+        slot.merge(complete(&["example"]), true);
+        assert_eq!(slot.status, Status::Verified);
+        assert_eq!(slot.authorization_failure, None);
+
+        let mut public_slot = ConnectionCacheSlot {
+            binding: Some(CacheBindingKey {
+                identity: identity(None, "nvidia", 0),
+                secret_epoch: compute_secret_epoch(Some("fixture-key")),
+            }),
+            ..ConnectionCacheSlot::default()
+        };
+        public_slot.record_error(MetadataProbeError::AuthFailed);
+        public_slot.merge(complete(&["example"]), true);
+        assert_eq!(public_slot.status, Status::CatalogReachable);
+        assert_eq!(
+            public_slot.authorization_failure,
+            Some(Status::RejectedCredentials)
+        );
+    }
+
+    #[test]
+    fn compatible_denials_survive_inconclusive_retries_and_public_success_until_rotation() {
         use ConnectionDiscoveryStatus as Status;
         let _guard = lock();
         let db = in_memory_database();
@@ -1833,6 +1891,7 @@ mod tests {
             Status::RejectedCredentials,
             Status::Offline,
             Status::UnsupportedDiscovery,
+            Status::CatalogReachable,
         ] {
             let result = test("fixture-a");
             assert_eq!(result.status, expected);
@@ -1842,8 +1901,19 @@ mod tests {
             );
             assert!(!compat.status(true).unwrap().ready);
         }
-        assert_eq!(test("fixture-a").authorization_failure, None);
-        assert!(compat.status(true).unwrap().ready);
+        let mut config = compat.read_config().unwrap();
+        "different-model".clone_into(&mut config.model);
+        config.supports_tools = !config.supports_tools;
+        compat.write_config(&config).unwrap();
+        assert!(!compat.status(true).unwrap().ready);
+        let retained = list_discovery_snapshots_with_source(&db, &Keys(Some("fixture-a")), || None)
+            .into_iter()
+            .find(|s| s.connection_id == OPENAI_COMPAT_NAME)
+            .unwrap();
+        assert_eq!(
+            retained.authorization_failure,
+            Some(Status::RejectedCredentials)
+        );
         for expected in [Status::ForbiddenScope, Status::RateLimited] {
             let result = test("fixture-a");
             assert_eq!(result.status, expected);
@@ -1851,6 +1921,7 @@ mod tests {
             assert!(!compat.status(true).unwrap().ready);
         }
         assert_eq!(test("fixture-b").authorization_failure, None);
+        assert!(compat.status(true).unwrap().ready);
         server.join().unwrap();
     }
 
