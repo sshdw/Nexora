@@ -184,6 +184,129 @@ const supported = [
 const MOCK_DEFAULT_PROVIDER = supported[2].name;
 const MOCK_DEFAULT_MODEL = supported[2].models[0];
 
+interface MockPersonalProvider {
+  id: string;
+  name: string;
+  protocol: "openai-chat";
+  endpoint_mode: "base_url" | "full_url";
+  base_url: string;
+  models: { id: string; name?: string | null }[];
+  supports_tools: boolean;
+  organization?: string | null;
+  requires_reconnect: boolean;
+}
+const mockPersonalProviders: MockPersonalProvider[] = [];
+let mockPersonalRevision = 1;
+
+function mockPreviewPersonalUrl(
+  rawUrl: string,
+  endpointMode: "base_url" | "full_url"
+) {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      endpoint_mode: endpointMode,
+      normalized_origin: null,
+      effective_chat_url: null,
+      effective_models_url: null,
+      is_loopback: false,
+      error: {
+        code: "invalid_url",
+        field: "baseUrl",
+        message: "Enter an HTTPS endpoint URL (or http://localhost).",
+      },
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      valid: false,
+      endpoint_mode: endpointMode,
+      normalized_origin: null,
+      effective_chat_url: null,
+      effective_models_url: null,
+      is_loopback: false,
+      error: {
+        code: "invalid_url",
+        field: "baseUrl",
+        message: "Enter a valid endpoint URL with a host.",
+      },
+    };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback =
+    host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback))
+  ) {
+    return {
+      valid: false,
+      endpoint_mode: endpointMode,
+      normalized_origin: null,
+      effective_chat_url: null,
+      effective_models_url: null,
+      is_loopback: false,
+      error: {
+        code: "invalid_url",
+        field: "baseUrl",
+        message:
+          parsed.username || parsed.password
+            ? "URL must not embed credentials."
+            : "Remote endpoints must use https:// (plain http:// is allowed only for localhost).",
+      },
+    };
+  }
+  const noSlash = trimmed.replace(/\/+$/, "");
+  const effectiveChatUrl =
+    endpointMode === "full_url"
+      ? trimmed
+      : noSlash.endsWith("/chat/completions")
+        ? noSlash
+        : `${noSlash}/chat/completions`;
+  const effectiveModelsUrl =
+    endpointMode === "base_url"
+      ? `${(noSlash.endsWith("/chat/completions")
+          ? noSlash.slice(0, -"/chat/completions".length)
+          : noSlash
+        ).replace(/\/+$/, "")}/models`
+      : noSlash.endsWith("/chat/completions")
+        ? `${noSlash.slice(0, -"/chat/completions".length).replace(/\/+$/, "")}/models`
+        : null;
+  return {
+    valid: true,
+    endpoint_mode: endpointMode,
+    normalized_origin: `${parsed.protocol}//${parsed.host}`.toLowerCase(),
+    effective_chat_url: effectiveChatUrl,
+    effective_models_url: effectiveModelsUrl,
+    is_loopback: isLoopback,
+    error: null,
+  };
+}
+
+function buildMockPersonalSnapshot() {
+  return {
+    version: 1,
+    revision: `mock-rev-${mockPersonalRevision}`,
+    providers: mockPersonalProviders.map((entry) => {
+      const preview = mockPreviewPersonalUrl(entry.base_url, entry.endpoint_mode);
+      return {
+        ...entry,
+        effective_chat_url: preview.effective_chat_url ?? entry.base_url,
+        effective_models_url: preview.effective_models_url,
+        has_credential: credentialed.has(entry.id),
+      };
+    }),
+    load_error: null,
+  };
+}
+
 const conversations = [
   {
     id: 1,
@@ -998,7 +1121,138 @@ async function invoke(
     case "list_providers":
       return providers;
     case "supported_providers":
-      return supported;
+      return [
+        ...supported,
+        ...mockPersonalProviders.map((entry) => ({
+          name: entry.id,
+          display_name: entry.name,
+          models: entry.models.map((m) => m.id),
+        })),
+      ];
+    case "list_personal_providers":
+    case "reload_personal_providers":
+      return buildMockPersonalSnapshot();
+    case "preview_personal_provider_endpoint": {
+      const baseUrl = String(args.baseUrl ?? args.base_url ?? "");
+      const endpointMode =
+        (args.endpointMode ?? args.endpoint_mode) === "full_url"
+          ? "full_url"
+          : "base_url";
+      return mockPreviewPersonalUrl(baseUrl, endpointMode);
+    }
+    case "upsert_personal_provider": {
+      const input = (args.provider ?? {}) as Partial<MockPersonalProvider>;
+      const id = String(input.id ?? "").trim();
+      const name = String(input.name ?? "").trim();
+      const endpointMode =
+        input.endpoint_mode === "full_url" ? "full_url" : "base_url";
+      const baseUrl = String(input.base_url ?? "").trim();
+      const preview = mockPreviewPersonalUrl(baseUrl, endpointMode);
+      if (!id || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(id)) {
+        throw { kind: "invalidInput", message: "id: invalid connection id" };
+      }
+      if (supported.some((p) => p.name === id)) {
+        throw {
+          kind: "invalidInput",
+          message: "id: conflicts with a built-in provider",
+        };
+      }
+      if (!name) {
+        throw { kind: "invalidInput", message: "name: display name is required" };
+      }
+      if (!preview.valid) {
+        throw {
+          kind: "invalidInput",
+          message: preview.error?.message ?? "invalid endpoint URL",
+        };
+      }
+      const existingIdx = mockPersonalProviders.findIndex((p) => p.id === id);
+      const existing = existingIdx >= 0 ? mockPersonalProviders[existingIdx] : null;
+      const destChanged =
+        existing !== null &&
+        (existing.base_url !== baseUrl ||
+          existing.endpoint_mode !== endpointMode);
+      if (destChanged) {
+        credentialed.delete(id);
+      }
+      const next: MockPersonalProvider = {
+        id,
+        name,
+        protocol: "openai-chat",
+        endpoint_mode: endpointMode,
+        base_url: baseUrl,
+        models: Array.isArray(input.models) ? input.models : [],
+        supports_tools: input.supports_tools !== false,
+        organization: input.organization ?? null,
+        requires_reconnect: false,
+      };
+      if (existingIdx >= 0) mockPersonalProviders[existingIdx] = next;
+      else mockPersonalProviders.push(next);
+      if (!providers.some((p) => p.name === id)) {
+        providers.push({ id: nextProviderId++, name: id, display_name: name });
+      }
+      mockPersonalRevision += 1;
+      return buildMockPersonalSnapshot();
+    }
+    case "delete_personal_provider": {
+      const id = String(args.providerId ?? args.provider_id ?? "").trim();
+      const idx = mockPersonalProviders.findIndex((p) => p.id === id);
+      if (idx < 0) {
+        throw { kind: "notFound", message: `personal provider '${id}' was not found` };
+      }
+      mockPersonalProviders.splice(idx, 1);
+      credentialed.delete(id);
+      mockPersonalRevision += 1;
+      return buildMockPersonalSnapshot();
+    }
+    case "import_personal_providers_json": {
+      const rawJson = String(args.rawJson ?? args.raw_json ?? "");
+      let doc: { version?: unknown; providers?: unknown };
+      try {
+        doc = JSON.parse(rawJson) as { version?: unknown; providers?: unknown };
+      } catch {
+        throw { kind: "invalidInput", message: "invalid JSON document" };
+      }
+      if (doc.version !== 1 || !Array.isArray(doc.providers)) {
+        throw {
+          kind: "invalidInput",
+          message: "providers.json must have version 1 and a providers array",
+        };
+      }
+      mockPersonalProviders.length = 0;
+      for (const raw of doc.providers as Record<string, unknown>[]) {
+        const id = String(raw.id ?? "").trim();
+        const name = String(raw.name ?? "").trim();
+        const baseUrl = String(raw.baseUrl ?? raw.base_url ?? "").trim();
+        const endpointMode =
+          (raw.endpointMode ?? raw.endpoint_mode) === "full_url"
+            ? "full_url"
+            : "base_url";
+        const preview = mockPreviewPersonalUrl(baseUrl, endpointMode);
+        if (!id || !name || !preview.valid) {
+          throw {
+            kind: "invalidInput",
+            message: preview.error?.message ?? "invalid provider entry",
+          };
+        }
+        mockPersonalProviders.push({
+          id,
+          name,
+          protocol: "openai-chat",
+          endpoint_mode: endpointMode,
+          base_url: baseUrl,
+          models: Array.isArray(raw.models)
+            ? (raw.models as { id: string; name?: string | null }[])
+            : [],
+          supports_tools: raw.supportsTools !== false && raw.supports_tools !== false,
+          organization:
+            typeof raw.organization === "string" ? raw.organization : null,
+          requires_reconnect: false,
+        });
+      }
+      mockPersonalRevision += 1;
+      return buildMockPersonalSnapshot();
+    }
     case "create_provider": {
       const id = nextProviderId++;
       providers.push({

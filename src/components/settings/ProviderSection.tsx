@@ -29,9 +29,12 @@ import {
 import { useStrings } from "../../lib/useLocale";
 import Button from "../Button";
 import IconButton from "../IconButton";
-import { RefreshIcon } from "../icons";
+import { PlusIcon, RefreshIcon } from "../icons";
 import { Checkbox } from "../ui/checkbox";
 import { Select } from "../ui/select";
+import ConnectionEditor, {
+  ConnectionStatusIndicator,
+} from "./ConnectionEditor";
 import SettingSourceBadge from "./SettingSourceBadge";
 
 export interface ProviderSectionProps {
@@ -61,6 +64,10 @@ export interface ProviderSectionProps {
   resolvedEntries?: Record<string, ResolvedSettingEntry> | null;
   onCapabilitySaved?: () => void;
   onScopeBlockedError?: (message: string) => void;
+  draftKeys?: Record<string, string>;
+  onDraftChange?: (name: string, value: string) => void;
+  onConnect?: (definition: SupportedProvider) => void;
+  onDisconnect?: (definition: SupportedProvider) => void;
 }
 
 export default function ProviderSection({
@@ -88,6 +95,10 @@ export default function ProviderSection({
   resolvedEntries,
   onCapabilitySaved,
   onScopeBlockedError,
+  draftKeys,
+  onDraftChange,
+  onConnect,
+  onDisconnect,
 }: ProviderSectionProps) {
   const { t } = useStrings();
   const selectedEntry = store.providers.find((p) => p.supported.name === selectedDefinition?.name);
@@ -116,6 +127,14 @@ export default function ProviderSection({
   const isCompat = selectedDefinition?.name === "openai_compat";
   const isPlan = selectedDefinition?.name === CHATGPT_PLAN_PROVIDER;
   const isLocalSelected = isLocalProvider(selectedDefinition?.name);
+  const selectedPersonalConnection = selectedDefinition
+    ? (store.personalProviders?.find(
+        (item) => item.id === selectedDefinition.name
+      ) ?? null)
+    : null;
+  const [personalEditorMode, setPersonalEditorMode] = useState<
+    null | "new" | "selected"
+  >(null);
   const retainedLocalKeys = useLocalCredentialPresence(store.providers, store.working);
   const localProviders = store.providers.filter(
     (entry): entry is typeof entry & { supported: SupportedProvider & { name: LocalProviderId } } =>
@@ -452,8 +471,9 @@ export default function ProviderSection({
 
       {isCompat && (
         // Only the scope-bound editor should reset when its ownership changes.
-        <CompatEndpointEditor
+        <ConnectionEditor
           key={compatContextKey ?? undefined}
+          mode="legacy_compat"
           store={store}
           compatFormConfig={compatFormConfig}
           compatFormStatus={compatFormStatus}
@@ -461,6 +481,110 @@ export default function ProviderSection({
           compatConfigLoadProblem={compatConfigLoadProblem}
           onRetryCompatConfig={onRetryCompatConfig}
           providerScopeReadFailed={providerScopeReadFailed}
+          draftKey={
+            selectedDefinition ? (draftKeys?.[selectedDefinition.name] ?? "") : ""
+          }
+          onDraftKeyChange={
+            selectedDefinition && onDraftChange
+              ? (val) => onDraftChange(selectedDefinition.name, val)
+              : undefined
+          }
+          onConnectKey={
+            selectedDefinition && onConnect
+              ? () => onConnect(selectedDefinition)
+              : undefined
+          }
+          onDisconnectKey={
+            selectedDefinition && onDisconnect
+              ? () => onDisconnect(selectedDefinition)
+              : undefined
+          }
+          showKeyControls={Boolean(onDraftChange && onConnect)}
+        />
+      )}
+
+      {(selectedPersonalConnection || store.upsertPersonalProvider) && (
+        <div className="nex-provider-custom-bar">
+          {selectedPersonalConnection && (
+            <div className="nex-provider-custom-summary">
+              <div className="nex-provider-meta">
+                <span className="nex-provider-name">
+                  {selectedPersonalConnection.name}
+                </span>
+                {selectedEntry && (
+                  <ConnectionStatusIndicator
+                    entry={selectedEntry}
+                    asStatusRole={false}
+                  />
+                )}
+              </div>
+              <span
+                className="nex-conn-row-url"
+                title={selectedPersonalConnection.effective_chat_url}
+              >
+                {selectedPersonalConnection.effective_chat_url}
+              </span>
+            </div>
+          )}
+          <div className="nex-custom-conn-toolbar">
+            {selectedPersonalConnection && (
+              <Button
+                variant={
+                  personalEditorMode === "selected" ? "secondary" : "quiet"
+                }
+                size="sm"
+                aria-expanded={personalEditorMode === "selected"}
+                onClick={() =>
+                  setPersonalEditorMode((cur) =>
+                    cur === "selected" ? null : "selected"
+                  )
+                }
+              >
+                {personalEditorMode === "selected"
+                  ? t("settings.customConnectionsClose")
+                  : t("settings.customConnectionsEdit")}
+              </Button>
+            )}
+            {store.upsertPersonalProvider && (
+              <Button
+                variant={personalEditorMode === "new" ? "secondary" : "quiet"}
+                size="sm"
+                aria-expanded={personalEditorMode === "new"}
+                onClick={() =>
+                  setPersonalEditorMode((cur) => (cur === "new" ? null : "new"))
+                }
+              >
+                <PlusIcon size={16} />
+                {t("settings.customConnectionsAdd")}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {personalEditorMode === "selected" && selectedPersonalConnection && (
+        <ConnectionEditor
+          key={selectedPersonalConnection.id}
+          mode="personal"
+          store={store}
+          initialConnection={selectedPersonalConnection}
+          onSaved={() => setPersonalEditorMode(null)}
+          onDeleted={() => setPersonalEditorMode(null)}
+          onClose={() => setPersonalEditorMode(null)}
+        />
+      )}
+
+      {personalEditorMode === "new" && (
+        <ConnectionEditor
+          key="new-from-provider"
+          mode="personal"
+          store={store}
+          initialConnection={null}
+          onSaved={(savedId) => {
+            setPersonalEditorMode(null);
+            onProviderChange(savedId);
+          }}
+          onClose={() => setPersonalEditorMode(null)}
         />
       )}
 
@@ -733,199 +857,5 @@ export default function ProviderSection({
         </section>
       )}
     </section>
-  );
-}
-
-type CompatEndpointEditorProps = Pick<
-  ProviderSectionProps,
-  | "store"
-  | "compatFormConfig"
-  | "compatFormStatus"
-  | "compatScopePending"
-  | "compatConfigLoadProblem"
-  | "onRetryCompatConfig"
-  | "providerScopeReadFailed"
->;
-
-function CompatEndpointEditor({
-  store,
-  compatFormConfig = store.compatConfig,
-  compatFormStatus = store.compatStatus,
-  compatScopePending = false,
-  compatConfigLoadProblem,
-  onRetryCompatConfig,
-  providerScopeReadFailed,
-}: CompatEndpointEditorProps) {
-  const { t } = useStrings();
-  const [compatDraft, setCompatDraft] = useState<{
-    baseUrl?: string;
-    model?: string;
-    organization?: string;
-    supportsTools?: boolean;
-  }>({});
-  const [compatSubmitted, setCompatSubmitted] = useState(false);
-
-  // A newly loaded config fills only pristine fields. Never copy it into
-  // input state after the user has started editing.
-  const compatBaseUrl = compatDraft.baseUrl ?? compatFormConfig?.base_url ?? "";
-  const compatModel = compatDraft.model ?? compatFormConfig?.model ?? "";
-  const compatOrg = compatDraft.organization ?? compatFormConfig?.organization ?? "";
-  const compatSupportsTools = compatDraft.supportsTools ?? compatFormConfig?.supports_tools ?? true;
-
-  const compatUrlError = validateCompatBaseUrl(compatBaseUrl);
-  const compatModelError =
-    compatModel.trim() === ""
-      ? ("settings.compatErrMissingModel" as const)
-      : null;
-  const showCompatUrlError =
-    compatUrlError !== null && (compatSubmitted || compatBaseUrl.trim() !== "");
-
-  const updateCompatDraft = (update: typeof compatDraft) => {
-    if (!compatScopePending) {
-      setCompatDraft((current) => ({ ...current, ...update }));
-    }
-  };
-
-  const handleSaveCompat = () => {
-    const currentConfig = compatFormConfig;
-    if (compatScopePending || !currentConfig || store.compatSaving) return;
-    setCompatSubmitted(true);
-    if (compatUrlError || compatModelError || !store.saveCompatConfig) {
-      return;
-    }
-    const submittedDraft = compatDraft;
-    void store.saveCompatConfig({
-      ...currentConfig,
-      base_url: compatBaseUrl.trim(),
-      model: compatModel.trim(),
-      organization: compatDraft.organization === undefined
-        ? currentConfig.organization
-        : compatOrg.trim() || null,
-      supports_tools: compatSupportsTools,
-    }).then((saved) => {
-      if (!saved) return;
-      setCompatDraft((current) => current === submittedDraft ? {} : current);
-      setCompatSubmitted(false);
-    });
-  };
-
-  return (
-    <div className="nex-settings-details">
-      <div className="nex-capabilities-panel">
-        <h4 className="nex-settings-label">
-          {t("settings.compatHeading")}
-        </h4>
-        {((compatScopePending && !providerScopeReadFailed) ||
-          (onRetryCompatConfig && !compatFormConfig && !compatConfigLoadProblem)) && (
-          <p className="nex-settings-hint" role="status">{t("common.loading")}</p>
-        )}
-        {compatConfigLoadProblem && (
-          <>
-            <p className="nex-settings-error" role="alert">
-              {t(compatConfigLoadProblem === "invalidStoredData"
-                ? "settings.compatLoadInvalid"
-                : "settings.compatLoadFailed")}
-            </p>
-            {onRetryCompatConfig && (
-              <Button variant="secondary" onClick={onRetryCompatConfig}>
-                {t("common.retry")}
-              </Button>
-            )}
-          </>
-        )}
-        {compatFormStatus && (
-          <p className="nex-settings-hint">
-            {compatFormStatus.ready
-              ? t("settings.compatReady")
-              : t("settings.compatNotReady")}
-          </p>
-        )}
-        <div className="nex-settings-field">
-          <label className="nex-settings-label" htmlFor="compat-base-url">
-            {t("settings.compatBaseUrl")}
-          </label>
-          <input
-            id="compat-base-url"
-            className="nex-input"
-            type="url"
-            value={compatBaseUrl}
-            placeholder={t("settings.compatBaseUrlPh")}
-            disabled={compatScopePending}
-            onChange={(event) => updateCompatDraft({ baseUrl: event.target.value })}
-          />
-          {showCompatUrlError ? (
-            <p className="nex-settings-error" role="alert">
-              {t(compatUrlError)}
-            </p>
-          ) : (
-            <p className="nex-settings-hint">
-              {t("settings.compatBaseUrlHint")}
-            </p>
-          )}
-        </div>
-
-        <div className="nex-settings-field">
-          <label className="nex-settings-label" htmlFor="compat-model">
-            {t("settings.compatModel")}
-          </label>
-          <input
-            id="compat-model"
-            className="nex-input"
-            type="text"
-            value={compatModel}
-            placeholder={t("settings.compatModelPh")}
-            disabled={compatScopePending}
-            onChange={(event) => updateCompatDraft({ model: event.target.value })}
-          />
-          {compatSubmitted && compatModelError && (
-            <p className="nex-settings-error" role="alert">
-              {t(compatModelError)}
-            </p>
-          )}
-        </div>
-
-        <div className="nex-settings-field">
-          <label
-            className="nex-settings-label"
-            htmlFor="compat-organization"
-          >
-            {t("settings.compatOrganization")}
-          </label>
-          <input
-            id="compat-organization"
-            className="nex-input"
-            type="text"
-            value={compatOrg}
-            placeholder={t("settings.compatOrganizationPh")}
-            disabled={compatScopePending}
-            onChange={(event) => updateCompatDraft({ organization: event.target.value })}
-          />
-        </div>
-
-        <div className="nex-settings-field">
-          <label className="nex-capabilities-check">
-            <Checkbox
-              id="compat-supports-tools"
-              checked={compatSupportsTools}
-              disabled={compatScopePending}
-              onCheckedChange={(supportsTools) => updateCompatDraft({ supportsTools })}
-            />
-            <span>{t("settings.compatSupportsTools")}</span>
-          </label>
-        </div>
-
-        <div className="nex-capabilities-actions">
-          <Button
-            variant="secondary"
-            disabled={compatScopePending || store.compatSaving || !compatFormConfig}
-            onClick={handleSaveCompat}
-          >
-            {store.compatSaving
-              ? t("settings.compatSaving")
-              : t("settings.compatSave")}
-          </Button>
-        </div>
-      </div>
-    </div>
   );
 }

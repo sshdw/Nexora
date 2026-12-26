@@ -18,7 +18,13 @@ import {
   type ConnectionDiscoverySnapshot,
   type ConnectionModelCapabilities,
   type ConnectionTestResult,
+  type EndpointMode,
   type ModelCapabilityOverride,
+  type PersonalConfigErrorInfo,
+  type PersonalEndpointPreview,
+  type PersonalProviderInput,
+  type PersonalProvidersSnapshot,
+  type PersonalProviderView,
   type ProviderDef,
   type SettingScope,
   type SupportedProvider,
@@ -30,15 +36,20 @@ import {
   clearModelCapabilityOverride,
   compatStatus as fetchCompatStatus,
   createProvider,
+  deletePersonalProvider as deletePersonalProviderIpc,
   getCompatConfig,
   getModelCapabilities,
   getSetting,
   hasProviderCredential,
+  importPersonalProvidersJson as importPersonalProvidersJsonIpc,
   listModelCapabilities,
+  listPersonalProviders,
   listProviders,
   listReadyLocalProviders,
   discoverProviderModels,
   listConnectionDiscoveryStates,
+  previewPersonalProviderEndpoint as previewPersonalProviderEndpointIpc,
+  reloadPersonalProviders as reloadPersonalProvidersIpc,
   removeProvider,
   removeProviderCredential,
   setCompatConfig as persistCompatConfig,
@@ -47,6 +58,7 @@ import {
   supportedProviders,
   testProviderConnection,
   updateProviderCredential,
+  upsertPersonalProvider as upsertPersonalProviderIpc,
 } from "./tauri";
 import { getLocale, tr } from "./strings";
 
@@ -170,6 +182,102 @@ function isValidPort(port: string): boolean {
   return parsed >= 1 && parsed <= 65535;
 }
 
+/** Pure local preview matching Rust `personal::preview_endpoint` semantics:
+ *  - `base_url`: appends `/chat/completions` exactly once, preserves proxy
+ *    prefixes, and derives `/models` on the same prefix.
+ *  - `full_url`: sends to the validated URL unchanged and derives `/models`
+ *    ONLY when the URL ends with `/chat/completions` (never invents a host). */
+export function computeLocalEndpointPreview(
+  baseUrl: string,
+  endpointMode: EndpointMode
+): PersonalEndpointPreview {
+  const trimmed = baseUrl.trim();
+  const errKey = validateCompatBaseUrl(trimmed);
+  if (errKey !== null) {
+    return {
+      valid: false,
+      endpoint_mode: endpointMode,
+      normalized_origin: null,
+      effective_chat_url: null,
+      effective_models_url: null,
+      is_loopback: false,
+      error: {
+        code: errKey,
+        field: "baseUrl",
+        message: tr(getLocale(), errKey),
+      },
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      valid: false,
+      endpoint_mode: endpointMode,
+      normalized_origin: null,
+      effective_chat_url: null,
+      effective_models_url: null,
+      is_loopback: false,
+      error: {
+        code: "settings.compatErrInvalidUrl",
+        field: "baseUrl",
+        message: tr(getLocale(), "settings.compatErrInvalidUrl"),
+      },
+    };
+  }
+  if (parsed.search || parsed.hash) {
+    return {
+      valid: false,
+      endpoint_mode: endpointMode,
+      normalized_origin: null,
+      effective_chat_url: null,
+      effective_models_url: null,
+      is_loopback: false,
+      error: {
+        code: "invalid_url",
+        field: "baseUrl",
+        message: tr(getLocale(), "settings.compatErrInvalidUrl"),
+      },
+    };
+  }
+  const hostLower = parsed.hostname.toLowerCase();
+  const isLoopback =
+    hostLower === "localhost" ||
+    hostLower === "127.0.0.1" ||
+    hostLower === "::1" ||
+    hostLower === "[::1]";
+  const normalizedOrigin = `${parsed.protocol}//${parsed.host}`.toLowerCase();
+  const noSlash = trimmed.replace(/\/+$/, "");
+  const effectiveChatUrl =
+    endpointMode === "full_url"
+      ? trimmed
+      : noSlash.endsWith("/chat/completions")
+        ? noSlash
+        : `${noSlash}/chat/completions`;
+  const effectiveModelsUrl =
+    endpointMode === "base_url"
+      ? `${(noSlash.endsWith("/chat/completions")
+          ? noSlash.slice(0, -"/chat/completions".length)
+          : noSlash
+        ).replace(/\/+$/, "")}/models`
+      : noSlash.endsWith("/chat/completions")
+        ? `${noSlash
+            .slice(0, -"/chat/completions".length)
+            .replace(/\/+$/, "")}/models`
+        : null;
+
+  return {
+    valid: true,
+    endpoint_mode: endpointMode,
+    normalized_origin: normalizedOrigin,
+    effective_chat_url: effectiveChatUrl,
+    effective_models_url: effectiveModelsUrl,
+    is_loopback: isLoopback,
+    error: null,
+  };
+}
+
 /** Merge static provider models with metadata-discovered capability models.
  *  For `chatgpt_subscription`, the visible account catalog returned by the
  *  backend is the single source of truth — stale or capability-only slugs are
@@ -232,6 +340,53 @@ export interface ProviderStatus {
   available: boolean;
   discovery?: ConnectionDiscoverySnapshot;
   checking?: boolean;
+  /** Non-secret metadata when this connection comes from personal `providers.json`. */
+  personalProvider?: PersonalProviderView;
+}
+
+/** Visual tone for connection auth/discovery status (never shows `verified`
+ *  green dot for a merely saved key, public catalog, or stale snapshot). */
+export type ConnectionStatusTone =
+  | "verified"
+  | "checking"
+  | "saved"
+  | "warn"
+  | "error"
+  | "none";
+
+export function providerStatusTone(entry: ProviderStatus): ConnectionStatusTone {
+  const snapshot = entry.discovery;
+  if (entry.checking || snapshot?.status === "checking") return "checking";
+  if (entry.supported.name === CHATGPT_PLAN_PROVIDER) {
+    return entry.credentialed ? "verified" : "none";
+  }
+  const requiresReconnect = Boolean(
+    entry.personalProvider?.requires_reconnect ||
+      snapshot?.origin_requires_reconnect
+  );
+  if (requiresReconnect && entry.credentialed) return "warn";
+  const denial = authorizationFailure(snapshot);
+  if (denial === "rejected_credentials" || denial === "forbidden_scope") {
+    return "error";
+  }
+  const status =
+    snapshot?.status ?? (entry.credentialed ? "saved" : "no_credentials");
+  if (status === "verified") {
+    if (snapshot?.is_stale) return "warn";
+    return entry.credentialed || isLocalProvider(entry.supported.name)
+      ? "verified"
+      : "saved";
+  }
+  if (status === "rate_limited") return "warn";
+  if (status === "offline") return snapshot?.is_stale ? "warn" : "error";
+  if (
+    status === "saved" ||
+    status === "catalog_reachable" ||
+    status === "unsupported_discovery"
+  ) {
+    return snapshot?.is_stale ? "warn" : "saved";
+  }
+  return "none";
 }
 
 function authorizationFailure(snapshot?: ConnectionDiscoverySnapshot) {
@@ -277,7 +432,12 @@ export function providerStatusLabel(entry: ProviderStatus, t: import("./useLocal
   if (entry.supported.name === CHATGPT_PLAN_PROVIDER) {
     return t(entry.credentialed ? "settings.chatgptOAuthConnected" : "settings.chatgptOAuthNotConnected");
   }
-  if (snapshot?.origin_requires_reconnect && entry.credentialed) return t("settings.statusReconnectRequired");
+  if (
+    (entry.personalProvider?.requires_reconnect || snapshot?.origin_requires_reconnect) &&
+    entry.credentialed
+  ) {
+    return t("settings.statusReconnectRequired");
+  }
   const status = authorizationFailure(snapshot) ?? snapshot?.status ?? (entry.credentialed ? "saved" : "no_credentials");
   const labels = {
     no_credentials: "settings.statusNoCredentials",
@@ -399,7 +559,45 @@ export interface ProvidersStore {
   refreshChatGptOAuth?: () => Promise<boolean>;
   /** Disconnect opt-in ChatGPT OAuth (removes OS keyring tokens). */
   disconnectChatGptOAuth?: () => Promise<void>;
-  /** Detected external CLI adapters (`codex` / `claude`) & opt-in state (`S11-11b`). */
+  /** Active personal declarative custom connections (`providers.json`, Stage 16 PR 05). */
+  personalProviders?: PersonalProviderView[];
+  /** Optimistic revision token for `providers.json` writes. */
+  personalProvidersRevision?: string | null;
+  /** Secret-free load diagnostic if `providers.json` had a malformed edit. */
+  personalProvidersLoadError?: PersonalConfigErrorInfo | null;
+  /** True while writing/importing/deleting personal custom providers. */
+  personalProvidersSaving?: boolean;
+  /** Create or update one personal custom connection atomically. */
+  upsertPersonalProvider?: (
+    input: PersonalProviderInput
+  ) => Promise<{
+    ok: boolean;
+    snapshot?: PersonalProvidersSnapshot;
+    error?: CommandError;
+  }>;
+  /** Delete one personal custom connection by stable ID. */
+  deletePersonalProvider?: (
+    providerId: string
+  ) => Promise<{
+    ok: boolean;
+    snapshot?: PersonalProvidersSnapshot;
+    error?: CommandError;
+  }>;
+  /** Safely reload `providers.json` from disk without discarding last-known-good. */
+  reloadPersonalProviders?: () => Promise<PersonalProvidersSnapshot | null>;
+  /** Validate and atomically import a complete declarative `providers.json` document. */
+  importPersonalProvidersJson?: (
+    rawJson: string
+  ) => Promise<{
+    ok: boolean;
+    snapshot?: PersonalProvidersSnapshot;
+    error?: CommandError;
+  }>;
+  /** Preview effective chat and discovery URLs without network I/O or secrets. */
+  previewPersonalProviderEndpoint?: (
+    baseUrl: string,
+    endpointMode: EndpointMode
+  ) => Promise<PersonalEndpointPreview>;
 }
 
 const OAUTH_DISCONNECTED: ChatGptOAuthStatus = {
@@ -586,6 +784,31 @@ export function useProviders(): ProvidersStore {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<CommandError | null>(null);
   const [working, setWorking] = useState<boolean>(false);
+  const [personalProviders, setPersonalProviders] = useState<
+    PersonalProviderView[]
+  >([]);
+  const [personalProvidersRevision, setPersonalProvidersRevision] = useState<
+    string | null
+  >(null);
+  const personalRevisionRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    personalRevisionRef.current = personalProvidersRevision;
+  }, [personalProvidersRevision]);
+  const [personalProvidersLoadError, setPersonalProvidersLoadError] =
+    useState<PersonalConfigErrorInfo | null>(null);
+  const [personalProvidersSaving, setPersonalProvidersSaving] =
+    useState<boolean>(false);
+
+  const publishPersonalSnapshot = useCallback(
+    (snapshot: PersonalProvidersSnapshot | null | undefined) => {
+      if (!snapshot || !Array.isArray(snapshot.providers)) return;
+      setPersonalProviders(snapshot.providers);
+      setPersonalProvidersRevision(snapshot.revision ?? null);
+      personalRevisionRef.current = snapshot.revision ?? null;
+      setPersonalProvidersLoadError(snapshot.load_error ?? null);
+    },
+    []
+  );
 
   const refreshLocalSetup = useCallback(async (): Promise<void> => {
     if (setupWrites.current !== 0) return;
@@ -728,6 +951,7 @@ export function useProviders(): ProvidersStore {
         capList,
         snapshots,
         oauthRead,
+        personalSnapshot,
       ] = await Promise.all([
         supportedProviders(),
         listProviders(),
@@ -742,6 +966,7 @@ export function useProviders(): ProvidersStore {
           (status) => ({ status, failed: false }),
           () => ({ status: null, failed: true }),
         ),
+        listPersonalProviders().catch(() => null),
       ]);
       if (!isCurrent()) return;
       const observedOAuth = typeof oauthRead.status?.connected === "boolean" ? oauthRead.status : null;
@@ -833,6 +1058,7 @@ export function useProviders(): ProvidersStore {
       if (!isCurrent()) return;
       setSupported(defs);
       setConfiguredProviders(configured);
+      publishPersonalSnapshot(personalSnapshot);
       if (observedOAuth) oauthCommandStatus.current = null;
       publishChatGptOAuthStatus(oauthStatus);
       const ownsSavedSelection = !readinessOnly &&
@@ -1533,19 +1759,194 @@ export function useProviders(): ProvidersStore {
     }
   }, [clearDisconnectedSelection, beginOAuthAction, publishOAuthAction, finishOAuthAction]);
 
+  const upsertPersonalProvider = useCallback(
+    async (
+      input: PersonalProviderInput
+    ): Promise<{
+      ok: boolean;
+      snapshot?: PersonalProvidersSnapshot;
+      error?: CommandError;
+    }> => {
+      beginSetupWrite();
+      setPersonalProvidersSaving(true);
+      setError(null);
+      const previous = personalProviders.find((p) => p.id === input.id);
+      try {
+        const snapshot = await upsertPersonalProviderIpc(
+          input,
+          personalRevisionRef.current
+        );
+        publishPersonalSnapshot(snapshot);
+        const updated = snapshot.providers.find((p) => p.id === input.id);
+        if (
+          !previous ||
+          previous.effective_chat_url !== updated?.effective_chat_url ||
+          previous.endpoint_mode !== updated?.endpoint_mode
+        ) {
+          invalidateDiscovery(input.id);
+        }
+        return { ok: true, snapshot };
+      } catch (e) {
+        return { ok: false, error: toCommandError(e) };
+      } finally {
+        await finishSetupWrite();
+        setPersonalProvidersSaving(false);
+      }
+    },
+    [
+      beginSetupWrite,
+      finishSetupWrite,
+      invalidateDiscovery,
+      personalProviders,
+      publishPersonalSnapshot,
+    ]
+  );
+
+  const deletePersonalProvider = useCallback(
+    async (
+      providerId: string
+    ): Promise<{
+      ok: boolean;
+      snapshot?: PersonalProvidersSnapshot;
+      error?: CommandError;
+    }> => {
+      beginSetupWrite();
+      setPersonalProvidersSaving(true);
+      setError(null);
+      try {
+        await clearDisconnectedSelection(
+          providerId,
+          providerSelectionSequence.current
+        );
+        const snapshot = await deletePersonalProviderIpc(
+          providerId,
+          personalRevisionRef.current
+        );
+        publishPersonalSnapshot(snapshot);
+        invalidateDiscovery(providerId);
+        return { ok: true, snapshot };
+      } catch (e) {
+        return { ok: false, error: toCommandError(e) };
+      } finally {
+        await finishSetupWrite();
+        setPersonalProvidersSaving(false);
+      }
+    },
+    [
+      beginSetupWrite,
+      clearDisconnectedSelection,
+      finishSetupWrite,
+      invalidateDiscovery,
+      publishPersonalSnapshot,
+    ]
+  );
+
+  const reloadPersonalProviders =
+    useCallback(async (): Promise<PersonalProvidersSnapshot | null> => {
+      beginSetupWrite();
+      setPersonalProvidersSaving(true);
+      setError(null);
+      try {
+        const snapshot = await reloadPersonalProvidersIpc();
+        publishPersonalSnapshot(snapshot);
+        return snapshot;
+      } catch (e) {
+        setError(toCommandError(e));
+        return null;
+      } finally {
+        await finishSetupWrite();
+        setPersonalProvidersSaving(false);
+      }
+    }, [beginSetupWrite, finishSetupWrite, publishPersonalSnapshot]);
+
+  const importPersonalProvidersJson = useCallback(
+    async (
+      rawJson: string
+    ): Promise<{
+      ok: boolean;
+      snapshot?: PersonalProvidersSnapshot;
+      error?: CommandError;
+    }> => {
+      beginSetupWrite();
+      setPersonalProvidersSaving(true);
+      setError(null);
+      const previousById = new Map(
+        personalProviders.map((p) => [p.id, p.effective_chat_url])
+      );
+      try {
+        const snapshot = await importPersonalProvidersJsonIpc(
+          rawJson,
+          personalRevisionRef.current
+        );
+        publishPersonalSnapshot(snapshot);
+        const nextById = new Map(
+          snapshot.providers.map((p) => [p.id, p.effective_chat_url])
+        );
+        for (const [id, url] of previousById) {
+          if (!nextById.has(id) || nextById.get(id) !== url) {
+            invalidateDiscovery(id);
+          }
+        }
+        return { ok: true, snapshot };
+      } catch (e) {
+        return { ok: false, error: toCommandError(e) };
+      } finally {
+        await finishSetupWrite();
+        setPersonalProvidersSaving(false);
+      }
+    },
+    [
+      beginSetupWrite,
+      finishSetupWrite,
+      invalidateDiscovery,
+      personalProviders,
+      publishPersonalSnapshot,
+    ]
+  );
+
+  const previewPersonalProviderEndpoint = useCallback(
+    async (
+      baseUrl: string,
+      endpointMode: EndpointMode
+    ): Promise<PersonalEndpointPreview> => {
+      try {
+        const preview = await previewPersonalProviderEndpointIpc(
+          baseUrl,
+          endpointMode
+        );
+        if (preview && typeof preview.valid === "boolean") {
+          return preview;
+        }
+      } catch {
+        // Graceful fallback when running against minimal unit-test mocks.
+      }
+      return computeLocalEndpointPreview(baseUrl, endpointMode);
+    },
+    []
+  );
+
+  const personalById = useMemo(
+    () => new Map(personalProviders.map((item) => [item.id, item])),
+    [personalProviders]
+  );
+
   // Memoized derivation (NEX-FE-002 audit): without this the `providers`
   // array — and therefore the whole store — is a fresh reference every
   // render, defeating the store memo below.
   const providers: ProviderStatus[] = useMemo(
     () =>
       supported.map((definition) => {
+        const personalProvider = personalById.get(definition.name);
         const isConfigured = configuredProviders.some(
           (provider) => provider.name === definition.name
         );
         const credentialed =
           definition.name === CHATGPT_PLAN_PROVIDER
             ? Boolean(chatgptOAuth?.connected)
-            : credentialedNames.has(definition.name);
+            : personalProvider
+              ? personalProvider.has_credential ||
+                credentialedNames.has(definition.name)
+              : credentialedNames.has(definition.name);
         const effectivePlanModels =
           definition.name === CHATGPT_PLAN_PROVIDER ? visiblePlanModels(chatgptOAuth) : [];
         const models =
@@ -1561,7 +1962,13 @@ export function useProviders(): ProvidersStore {
                   model.display_name,
                 ])
               )
-            : undefined;
+            : personalProvider && personalProvider.models.length > 0
+              ? Object.fromEntries(
+                  personalProvider.models
+                    .filter((m) => m.name)
+                    .map((m) => [m.id, m.name!])
+                )
+              : undefined;
         const local = isLocalProvider(definition.name);
         const listed = discovery[definition.name]?.authoritative_models;
         const hasLocalModels =
@@ -1570,6 +1977,7 @@ export function useProviders(): ProvidersStore {
         const hasLocalEndpoint =
           isLocalProvider(definition.name) &&
           Boolean((localEndpoints[definition.name] ?? "").trim());
+        const requiresReconnect = Boolean(personalProvider?.requires_reconnect);
         return {
           supported:
             definition.name === CHATGPT_PLAN_PROVIDER
@@ -1582,16 +1990,21 @@ export function useProviders(): ProvidersStore {
           checking: checking.has(definition.name),
           configured: isConfigured,
           credentialed,
-          available: connectionBlocked(discovery[definition.name])
-            ? false : local
-            ? hasLocalModels || (isConfigured && hasLocalEndpoint)
-            : isConfigured &&
-              credentialed &&
-              (definition.name !== CHATGPT_PLAN_PROVIDER || models.length > 0),
+          personalProvider,
+          available:
+            requiresReconnect || connectionBlocked(discovery[definition.name])
+              ? false
+              : local
+                ? hasLocalModels || (isConfigured && hasLocalEndpoint)
+                : isConfigured &&
+                  credentialed &&
+                  (definition.name !== CHATGPT_PLAN_PROVIDER ||
+                    models.length > 0),
         };
       }),
     [
       supported,
+      personalById,
       discovery,
       checking,
       configuredProviders,
@@ -1635,6 +2048,10 @@ export function useProviders(): ProvidersStore {
       chatgptOAuthWorking,
       chatgptOAuthError,
       clearChatGptOAuthError,
+      personalProviders,
+      personalProvidersRevision,
+      personalProvidersLoadError,
+      personalProvidersSaving,
       loading,
       error,
       working,
@@ -1654,6 +2071,11 @@ export function useProviders(): ProvidersStore {
       startChatGptOAuth,
       refreshChatGptOAuth,
       disconnectChatGptOAuth,
+      upsertPersonalProvider,
+      deletePersonalProvider,
+      reloadPersonalProviders,
+      importPersonalProvidersJson,
+      previewPersonalProviderEndpoint,
     }),
     [
       providers,
@@ -1676,6 +2098,10 @@ export function useProviders(): ProvidersStore {
       chatgptOAuthWorking,
       chatgptOAuthError,
       clearChatGptOAuthError,
+      personalProviders,
+      personalProvidersRevision,
+      personalProvidersLoadError,
+      personalProvidersSaving,
       loading,
       error,
       working,
@@ -1695,6 +2121,11 @@ export function useProviders(): ProvidersStore {
       startChatGptOAuth,
       refreshChatGptOAuth,
       disconnectChatGptOAuth,
+      upsertPersonalProvider,
+      deletePersonalProvider,
+      reloadPersonalProviders,
+      importPersonalProvidersJson,
+      previewPersonalProviderEndpoint,
     ]
   );
 }
