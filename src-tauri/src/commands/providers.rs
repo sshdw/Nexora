@@ -23,10 +23,16 @@ use crate::application::discovery::{
     discover_connection, list_discovery_snapshots, on_connection_invalidated,
     ConnectionDiscoveryOutcome, ConnectionDiscoverySnapshot,
 };
+use crate::application::personal_providers::{
+    self, PersonalProviderInput, PersonalProvidersSnapshot,
+};
 use crate::application::providers::ProviderHealth;
 use crate::application::providers::ProviderService;
 use crate::application::settings::SettingScope;
 use crate::infrastructure::database::Database;
+use crate::infrastructure::providers::personal::{
+    self as personal_store, EndpointMode, PersonalEndpointPreview,
+};
 use crate::infrastructure::providers::{is_retired_cli_provider, SupportedProvider};
 use crate::infrastructure::repository::providers::Provider;
 
@@ -38,7 +44,85 @@ use super::error::{CommandError, ErrorKind};
 /// providers or models. Carries metadata only вЂ” never a credential.
 #[tauri::command]
 pub(crate) fn supported_providers() -> Vec<SupportedProvider> {
-    crate::infrastructure::providers::supported_providers()
+    crate::infrastructure::providers::all_supported_providers()
+}
+
+/// List all active personal declarative custom providers from `<app_data>/providers.json`,
+/// including credential presence, reconnect status, effective endpoint previews,
+/// and any secret-free load diagnostic while preserving last-known-good state.
+#[tauri::command]
+pub(crate) fn list_personal_providers(db: State<'_, Database>) -> PersonalProvidersSnapshot {
+    personal_providers::list_personal_providers(db.inner())
+}
+
+/// Validate and atomically create or update one personal custom provider connection.
+///
+/// Renaming the display label preserves the stable ID and credential binding;
+/// changing the destination clears credential binding and invalidates discovery.
+#[tauri::command]
+pub(crate) fn upsert_personal_provider(
+    provider: PersonalProviderInput,
+    expected_revision: Option<String>,
+    db: State<'_, Database>,
+) -> Result<PersonalProvidersSnapshot, CommandError> {
+    personal_providers::upsert_personal_provider(db.inner(), provider, expected_revision.as_deref())
+        .map_err(Into::into)
+}
+
+/// Atomically delete one personal custom provider connection by stable ID,
+/// removing its credential binding, keyring entry, and discovery cache.
+#[tauri::command]
+pub(crate) fn delete_personal_provider(
+    provider_id: String,
+    expected_revision: Option<String>,
+    db: State<'_, Database>,
+) -> Result<PersonalProvidersSnapshot, CommandError> {
+    if provider_id.trim().is_empty() {
+        return Err(CommandError::new(
+            ErrorKind::InvalidInput,
+            "provider_id is required",
+        ));
+    }
+    personal_providers::delete_personal_provider(
+        db.inner(),
+        provider_id.trim(),
+        expected_revision.as_deref(),
+    )
+    .map_err(Into::into)
+}
+
+/// Safely reload `<app_data>/providers.json` from disk.
+///
+/// A malformed file preserves the last-known-good configuration and surfaces a
+/// secret-free field diagnostic in `snapshot.load_error`.
+#[tauri::command]
+pub(crate) fn reload_personal_providers(db: State<'_, Database>) -> PersonalProvidersSnapshot {
+    personal_providers::reload_personal_providers(db.inner())
+}
+
+/// Explicitly validate and atomically import a complete declarative `providers.json` document.
+#[tauri::command]
+pub(crate) fn import_personal_providers_json(
+    raw_json: String,
+    expected_revision: Option<String>,
+    db: State<'_, Database>,
+) -> Result<PersonalProvidersSnapshot, CommandError> {
+    personal_providers::import_personal_providers_json(
+        db.inner(),
+        &raw_json,
+        expected_revision.as_deref(),
+    )
+    .map_err(Into::into)
+}
+
+/// Preview the exact effective chat and discovery destinations for a candidate
+/// personal provider URL and endpoint mode without performing any network I/O.
+#[tauri::command]
+pub(crate) fn preview_personal_provider_endpoint(
+    base_url: String,
+    endpoint_mode: EndpointMode,
+) -> PersonalEndpointPreview {
+    personal_store::preview_endpoint(&base_url, endpoint_mode)
 }
 
 /// List all configured providers (metadata only, ordered by `id`).

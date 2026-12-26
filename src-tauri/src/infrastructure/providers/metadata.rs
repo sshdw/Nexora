@@ -266,7 +266,12 @@ pub(crate) fn resolve_remote_discovery_url(
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .map(openai_models_url),
-        other => find_preset(other).map(|preset| openai_models_url(preset.endpoint)),
+        other => find_preset(other)
+            .map(|preset| openai_models_url(preset.endpoint))
+            .or_else(|| {
+                super::personal::find_active_provider(other)
+                    .and_then(|spec| spec.effective_models_url())
+            }),
     }
 }
 
@@ -441,11 +446,21 @@ pub(crate) fn discover_connection_metadata_cancellable(
             )
         }
         _ => {
+            let is_personal = super::personal::is_personal_provider(connection_id);
             let (endpoint, preset_headers): (String, &[(&str, &str)]) = match connection_id {
                 "openai" => ("https://api.openai.com/v1/models".to_string(), &[]),
                 "openai_compat" => match compat_chat_url {
                     Some(url) if !url.trim().is_empty() => (openai_models_url(url), &[]),
                     _ => return Err(MetadataProbeError::InvalidConfig),
+                },
+                other if is_personal => match compat_chat_url {
+                    Some(url) if !url.trim().is_empty() => (url.trim().to_string(), &[]),
+                    _ => match super::personal::find_active_provider(other)
+                        .and_then(|spec| spec.effective_models_url())
+                    {
+                        Some(url) => (url, &[]),
+                        None => return Err(MetadataProbeError::UnsupportedDiscovery),
+                    },
                 },
                 other => match find_preset(other) {
                     Some(preset) => (openai_models_url(preset.endpoint), preset.extra_headers),
@@ -472,6 +487,15 @@ pub(crate) fn discover_connection_metadata_cancellable(
         return Err(MetadataProbeError::InvalidConfig);
     }
 
+    let is_personal_conn = super::personal::is_personal_provider(connection_id);
+    let pinned_host = if is_personal_conn {
+        let (_, pinned) = super::personal::validate_and_pin_personal_endpoint(&base_endpoint)
+            .map_err(|_| MetadataProbeError::InvalidConfig)?;
+        pinned
+    } else {
+        None
+    };
+
     let is_public_catalog = is_public_listing(connection_id, &base_endpoint);
 
     // Public listings require no bearer token. An arbitrary compatible server
@@ -481,8 +505,13 @@ pub(crate) fn discover_connection_metadata_cancellable(
     } else {
         cred_placement
     };
-    let is_public_catalog = is_public_catalog || connection_id == "openai_compat";
-    let client = HttpClient::new();
+    let is_public_catalog =
+        is_public_catalog || connection_id == "openai_compat" || is_personal_conn;
+    let client = if is_personal_conn {
+        HttpClient::with_local_policy(METADATA_TIMEOUT, pinned_host)
+    } else {
+        HttpClient::new()
+    };
     let mut collected: Vec<ApiModelMetadata> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut seen_cursors: HashSet<String> = HashSet::new();

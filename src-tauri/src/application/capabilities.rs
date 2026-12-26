@@ -17,10 +17,11 @@ use nexora_core::provider::{
 use serde::{Deserialize, Serialize};
 
 use crate::infrastructure::database::Database;
+use crate::infrastructure::providers::all_supported_providers;
 use crate::infrastructure::providers::metadata::{
     sanitize_effort_evidence, ContextWindowSemantics, EffortSupport, MetadataProbeError,
 };
-use crate::infrastructure::providers::supported_providers;
+use crate::infrastructure::providers::personal;
 
 use super::agent::compaction;
 use super::compat::CompatEndpointService;
@@ -476,7 +477,8 @@ fn effective_tools_for_resolved(
     caps: &ConnectionModelCapabilities,
     compat_endpoint_tools: Option<bool>,
 ) -> bool {
-    if caps.connection_id == OPENAI_COMPAT_NAME
+    if (caps.connection_id == OPENAI_COMPAT_NAME
+        || personal::is_personal_provider(&caps.connection_id))
         && caps.field_provenance.supports_tools != CapabilityProvenance::ManualOverride
     {
         return compat_endpoint_tools.unwrap_or(caps.supports_tools);
@@ -514,6 +516,9 @@ fn build_prepared_model_policy(
 }
 
 fn read_compat_endpoint_tools(db: Option<&Database>, connection_id: &str) -> Option<bool> {
+    if let Some(spec) = personal::find_active_provider(connection_id) {
+        return Some(spec.supports_tools);
+    }
     if connection_id != OPENAI_COMPAT_NAME {
         return None;
     }
@@ -600,7 +605,7 @@ pub(crate) fn prepare_connection_policy(
         compat_endpoint_tools.or_else(|| read_compat_endpoint_tools(Some(db), connection_id));
     let mut candidate_models: BTreeSet<String> = BTreeSet::new();
 
-    for provider in supported_providers() {
+    for provider in all_supported_providers() {
         if provider.name == connection_id {
             for model in provider.models {
                 candidate_models.insert(model);
@@ -1224,7 +1229,7 @@ pub(crate) fn list_all_model_capabilities(db: &Database) -> Vec<ConnectionModelC
     let overrides = read_effective_overrides(db);
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
 
-    for provider in supported_providers() {
+    for provider in all_supported_providers() {
         for model in &provider.models {
             seen.insert((provider.name.clone(), model.clone()));
         }

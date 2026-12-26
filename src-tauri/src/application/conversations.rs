@@ -1365,6 +1365,7 @@ fn provider_supports(provider: &str, family: AttachmentFamily) -> bool {
     if provider == crate::infrastructure::providers::catalog::openai::PROVIDER_NAME
         || provider == crate::infrastructure::providers::catalog::openai::COMPAT_NAME
         || crate::infrastructure::providers::catalog::openai::find_preset(provider).is_some()
+        || crate::infrastructure::providers::personal::is_personal_provider(provider)
     {
         // Chat Completions carries text, base64 image URLs and PDF file parts.
         return true;

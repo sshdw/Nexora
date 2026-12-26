@@ -67,6 +67,7 @@ pub(crate) fn add_provider_credential(
     let _mutation = discovery::guard_credential_save(db.inner(), &provider)
         .map_err(|message| CommandError::new(ErrorKind::InvalidInput, message))?;
     CredentialStore::add(&provider, &credential)?;
+    crate::application::personal_providers::record_credential_binding(db.inner(), &provider);
     discovery::on_connection_invalidated(&provider);
     Ok(())
 }
@@ -82,15 +83,20 @@ pub(crate) fn update_provider_credential(
     let _mutation = discovery::guard_credential_save(db.inner(), &provider)
         .map_err(|message| CommandError::new(ErrorKind::InvalidInput, message))?;
     CredentialStore::update(&provider, &credential)?;
+    crate::application::personal_providers::record_credential_binding(db.inner(), &provider);
     discovery::on_connection_invalidated(&provider);
     Ok(())
 }
 
 /// Remove the stored credential for `provider` (no-op when none exists).
 #[tauri::command]
-pub(crate) fn remove_provider_credential(provider: String) -> Result<(), CommandError> {
+pub(crate) fn remove_provider_credential(
+    provider: String,
+    db: State<'_, Database>,
+) -> Result<(), CommandError> {
     let _mutation = discovery::mutation_guard();
     CredentialStore::remove(&provider)?;
+    crate::application::personal_providers::clear_credential_binding(db.inner(), &provider);
     discovery::on_connection_invalidated(&provider);
     Ok(())
 }

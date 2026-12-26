@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use nexora_core::provider::{
-    CompatEndpoint, CredentialSource, ExecutorRegistry, LocalEndpoint, PreparedConnectionPolicy,
-    ProviderExecutorResolver, SharedExecutor,
+    CompatEndpoint, CredentialSource, ExecutorRegistry, LocalEndpoint, PersonalEndpoint,
+    PreparedConnectionPolicy, ProviderExecutorResolver, SharedExecutor,
 };
 
 use super::anthropic::{AnthropicExecutor, PROVIDER_NAME as ANTHROPIC_PROVIDER_NAME};
@@ -164,6 +164,18 @@ impl ProviderExecutorResolver for NexoraProviderExecutors {
     ) -> Option<SharedExecutor> {
         build_local_executor_with_policy(name, endpoint, policy.clone())
     }
+
+    fn personal_executor_with_policy(
+        &self,
+        _name: &str,
+        endpoint: &PersonalEndpoint,
+        policy: &PreparedConnectionPolicy,
+    ) -> Option<SharedExecutor> {
+        Some(build_personal_executor_with_policy(
+            endpoint,
+            policy.clone(),
+        ))
+    }
 }
 
 /// The concrete provider-executor resolver as a trait object (production
@@ -239,6 +251,23 @@ pub(crate) fn build_compat_executor_with_policy(
         Some(p) => exec.with_execution_policy(p),
         None => exec,
     };
+    Arc::new(exec)
+}
+
+/// Construct a hardened executor for a personal custom OpenAI-compatible
+/// connection configured with an immutable [`PreparedConnectionPolicy`].
+#[must_use]
+pub(crate) fn build_personal_executor_with_policy(
+    endpoint: &PersonalEndpoint,
+    policy: PreparedConnectionPolicy,
+) -> SharedExecutor {
+    let exec = OpenAiExecutor::personal_custom_with_policy(
+        endpoint.endpoint.clone(),
+        endpoint.organization.clone(),
+        endpoint.supports_tools,
+        endpoint.pinned_host.clone(),
+    )
+    .with_execution_policy(policy);
     Arc::new(exec)
 }
 
