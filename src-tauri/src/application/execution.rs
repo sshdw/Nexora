@@ -253,7 +253,7 @@ impl<'a> RequestExecutionService<'a> {
             Err(err) => return Err(RequestError::Credential(err)),
             Ok(false) if keyless_local => return Ok(String::new()),
             Ok(false) => {
-                super::discovery::check_execution_credential(&provider.name, None);
+                super::discovery::check_execution_credential(self.db, &provider.name, None);
                 return Err(RequestError::MissingCredentials {
                     name: provider.name,
                 });
@@ -266,7 +266,11 @@ impl<'a> RequestExecutionService<'a> {
         //    never persisted, logged, or placed in any returned metadata.
         match self.sources.credentials.read(&provider.name) {
             Ok(Some(secret)) => {
-                super::discovery::check_execution_credential(&provider.name, Some(&secret));
+                super::discovery::check_execution_credential(
+                    self.db,
+                    &provider.name,
+                    Some(&secret),
+                );
                 Ok(secret)
             }
             Ok(None) | Err(CredentialError::StorageUnavailable) if keyless_local => {

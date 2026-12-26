@@ -579,12 +579,15 @@ pub(crate) fn verified_rows(db: Option<&Database>, id: &str) -> MetadataRows {
 
 /// Invalidate even when an execution service has a different injected source
 /// from the one used for discovery.
-pub(crate) fn check_execution_credential(id: &str, key: Option<&str>) {
+pub(crate) fn check_execution_credential(db: &Database, id: &str, key: Option<&str>) {
+    let owner = db_owner(db);
     let mut guard = registry();
     if let Some(slot) = guard.get_mut(id) {
-        if slot.binding.as_ref().is_some_and(|binding| {
-            binding.secret_epoch.is_some() && binding.secret_epoch != compute_secret_epoch(key)
-        }) {
+        if slot.owner == owner
+            && slot.binding.as_ref().is_some_and(|binding| {
+                binding.secret_epoch.is_some() && binding.secret_epoch != compute_secret_epoch(key)
+            })
+        {
             slot.invalidate();
         }
     }
