@@ -14,6 +14,8 @@ import type { ModelConnectionGroup } from "./ModelPicker";
 export interface ConversationPaneProps {
   conversation: Conversation;
   selectedProvider: string | null;
+  persistedProvider?: string | null;
+  selectionUnavailableReason?: string | null;
   selectedModel: string | null;
   /** Models the selected provider offers (#220) — the composer's
    * model list. Passed down, never re-fetched here: the provider
@@ -62,6 +64,8 @@ export interface ConversationPaneProps {
 export type PaneSlot = Pick<
   ConversationPaneProps,
   | "selectedProvider"
+  | "persistedProvider"
+  | "selectionUnavailableReason"
   | "selectedModel"
   | "models"
   | "onSelectModel"
@@ -85,6 +89,8 @@ export type PaneSlot = Pick<
 export default function ConversationPane({
   conversation,
   selectedProvider,
+  persistedProvider = null,
+  selectionUnavailableReason = null,
   selectedModel,
   models,
   onSelectModel,
@@ -151,6 +157,8 @@ export default function ConversationPane({
             conversationId={conversation.id}
             isActive={!secondary}
             selectedProvider={selectedProvider}
+            persistedProvider={persistedProvider}
+            selectionUnavailableReason={selectionUnavailableReason}
             selectedModel={selectedModel}
             models={models}
             onSelectModel={onSelectModel}

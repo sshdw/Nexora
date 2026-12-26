@@ -318,12 +318,28 @@ export const ru: Record<StringKey, string> = {
   "conv.modelNoMatch": "Ни одна модель не подходит",
   "conv.modelSwitchFailed": "Не удалось сохранить выбор модели",
   "conv.modelOpenSettings": "Настройки провайдера",
+  "conv.modelUnavailableBanner":
+    "Сохранённая модель «{model}» недоступна для этого подключения.",
+  "conv.modelUnavailableConnection":
+    "Сохранённая модель «{model}» недоступна: {reason}",
+  "conv.modelSwitchAvailable": "Переключиться на {model}",
+  "conv.modelGroupStale": "Устарело",
   "conv.effortLabel": "Уровень размышлений",
+  "conv.effortLevel.default": "По умолчанию",
   "conv.effortLevel.low": "Низкий",
   "conv.effortLevel.medium": "Средний",
   "conv.effortLevel.high": "Высокий",
-  "conv.effortLevel.xhigh": "Макс",
+  "conv.effortLevel.xhigh": "Очень высокий",
+  "conv.effortLevel.max": "Макс",
+  "conv.effortDefaultHint":
+    "По умолчанию провайдера (без переопределения уровня)",
+  "conv.effortSource": "Источник: {source}",
+  "conv.effortSourceStale": "Источник: {source} (устарело)",
   "conv.effortUnsupported": "Уровни размышлений не поддерживаются этой моделью",
+  "conv.effortUnsupportedFallback":
+    "Сохранённый уровень «{level}» не поддерживается этой моделью — используется «По умолчанию».",
+  "conv.effortPerRequestNote":
+    "Выбор только для запроса. Переопределения возможностей — в настройках провайдера.",
   "conv.effortOverrideHint": "Ручное переопределение",
   "conv.streamingThinking": "Размышление",
   "conv.thinkingTitle": "Размышление",

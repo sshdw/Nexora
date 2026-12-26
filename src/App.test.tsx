@@ -21,7 +21,13 @@ import {
 import App, { buildConnectionGroups, mergeConnectionModels } from "./App";
 import { rememberSession } from "./lib/lastSession";
 import { SETUP_READY_SHOWN_KEY } from "./lib/useSetupChecklist";
-import type { CompatStatus, ConnectionModelCapabilities, ContextSelector, PromptSkill } from "./lib/tauri";
+import type {
+  CompatStatus,
+  ConnectionModelCapabilities,
+  ContextSelector,
+  PersonalProviderView,
+  PromptSkill,
+} from "./lib/tauri";
 import type { ProviderStatus } from "./lib/useProviders";
 
 const { mockInvoke, mockListen, state } = vi.hoisted(() => {
@@ -54,6 +60,7 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
       ["provider.model", "gpt-5.2"],
     ]),
     capabilities: [] as ConnectionModelCapabilities[],
+    personalProviders: [] as PersonalProviderView[],
     promptSkills: [] as PromptSkill[],
     pendingTurn: null as Promise<void> | null,
     denied: false,
@@ -148,6 +155,13 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
           else state.settings.set(key, value);
           return null;
         }
+        case "list_personal_providers":
+          return {
+            version: 1,
+            revision: "rev-0",
+            providers: JSON.parse(JSON.stringify(state.personalProviders)),
+            load_error: null,
+          };
         case "list_connection_discovery_states":
           return state.denied ? [{
             connection_id: "openai", auth_kind: "remote_api_key", status: "offline",
@@ -388,6 +402,18 @@ beforeEach(() => {
   window.localStorage.removeItem("nexora.setup.skillsViewed");
   window.localStorage.removeItem(SETUP_READY_SHOWN_KEY);
   rememberSession(1);
+  state.supported = [
+    { name: "openai", display_name: "OpenAI", models: ["gpt-5.2", "gpt-5.2-mini"] },
+    { name: "anthropic", display_name: "Anthropic", models: ["claude-sonnet-4"] },
+    { name: "openai_compat", display_name: "OpenAI-Compatible", models: [] },
+  ];
+  state.configured = [
+    { id: 1, name: "openai", display_name: "OpenAI" },
+    { id: 2, name: "anthropic", display_name: "Anthropic" },
+    { id: 3, name: "openai_compat", display_name: "OpenAI-Compatible" },
+  ];
+  state.credentialed = new Set<string>(["openai", "anthropic", "openai_compat"]);
+  state.personalProviders = [];
   state.settings = new Map<string, string | null>([
     ["provider.selected", "openai"],
     ["provider.model", "gpt-5.2"],
@@ -681,6 +707,52 @@ describe("App — ModelPicker connectionGroups & selectConnectionModel integrati
       connectionId: "openai",
       modelId: "claude-sonnet-4",
     });
+  });
+
+  it("blocks flat fallback models and broken Switch-to cue when the sole personal connection requires reconnect without discovery snapshot", async () => {
+    state.supported = [
+      { name: "personal-lab", display_name: "Lab gateway", models: ["example-chat"] },
+    ];
+    state.configured = [
+      { id: 10, name: "personal-lab", display_name: "Lab gateway" },
+    ];
+    state.credentialed = new Set(["personal-lab"]);
+    state.personalProviders = [
+      {
+        id: "personal-lab",
+        name: "Lab gateway",
+        protocol: "openai-chat",
+        endpoint_mode: "base_url",
+        base_url: "https://gateway.example.com/v1",
+        effective_chat_url: "https://gateway.example.com/v1/chat/completions",
+        effective_models_url: "https://gateway.example.com/v1/models",
+        models: [{ id: "example-chat", name: "Lab chat" }],
+        supports_tools: true,
+        organization: null,
+        has_credential: true,
+        requires_reconnect: true,
+      },
+    ];
+    state.settings = new Map<string, string | null>([
+      ["provider.selected", "personal-lab"],
+      ["provider.model", "example-chat"],
+    ]);
+    state.capabilities = [];
+
+    render(<App />);
+    const picker = await screen.findByRole("button", {
+      name: "Agent mode and model",
+    });
+    expect(picker).toHaveTextContent("example-chat");
+    expect(picker).toHaveAttribute("data-selection-status", "unavailable");
+
+    fireEvent.click(picker);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Saved model “example-chat” is unavailable: Reconnect required"
+    );
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("option", { name: "example-chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Switch to/ })).toBeNull();
   });
 });
 

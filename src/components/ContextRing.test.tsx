@@ -361,6 +361,79 @@ describe("context ring — unknown / zero window handling", () => {
       posControl.container.querySelector('[data-slot="tooltip-bubble"]')
     ).toHaveTextContent("Context · 1.5K / 15K (10%)");
   });
+
+  it("updates atomically when switching identical model IDs across connections and discards late responses", async () => {
+    let resolveGatewayA!: (value: ConversationContextStats) => void;
+    const gatewayAPromise = new Promise<ConversationContextStats>((resolve) => {
+      resolveGatewayA = resolve;
+    });
+    mockStats.mockImplementationOnce(() => gatewayAPromise);
+    mockStats.mockResolvedValueOnce(
+      stats({
+        provider: "gateway-b",
+        provider_display: "Gateway B",
+        model: "example-chat",
+        context_window: null,
+        context_limit: 0,
+        safe_input_capacity: null,
+        total_tokens: 12_000,
+        usage_percent: 0,
+        has_token_data: true,
+      })
+    );
+
+    const { rerender, container } = renderRing({
+      selectedConnectionId: "gateway-a",
+      selectedModel: "example-chat",
+    });
+
+    // Switch to gateway-b::example-chat while gateway-a's response is still in flight.
+    rerender(
+      <LocaleProvider>
+        <ContextRing
+          conversationId={7}
+          revision="0"
+          selectedConnectionId="gateway-b"
+          selectedModel="example-chat"
+        />
+      </LocaleProvider>
+    );
+
+    const unknownTrigger = await screen.findByRole("button", {
+      name: "Context window: Unknown",
+    });
+    expect(unknownTrigger).toHaveAttribute("data-context", "unknown");
+    expect(mockStats).toHaveBeenNthCalledWith(1, 7, {
+      connectionId: "gateway-a",
+      modelId: "example-chat",
+    });
+    expect(mockStats).toHaveBeenNthCalledWith(2, 7, {
+      connectionId: "gateway-b",
+      modelId: "example-chat",
+    });
+
+    // Late gateway-a response arrives after gateway-b settled — must be discarded.
+    resolveGatewayA(
+      stats({
+        provider: "gateway-a",
+        provider_display: "Gateway A",
+        model: "example-chat",
+        context_window: 128_000,
+        context_limit: 128_000,
+        safe_input_capacity: 100_000,
+        total_tokens: 12_000,
+        usage_percent: 12,
+        has_token_data: true,
+      })
+    );
+    await Promise.resolve();
+    expect(
+      screen.getByRole("button", { name: "Context window: Unknown" })
+    ).toBeInTheDocument();
+    expect(
+      container.querySelector('[data-slot="tooltip-bubble"]')
+    ).toHaveTextContent("Context · 12K / Unknown");
+  });
 });
 
 describe("formatCompactTokens & formatUsagePercent", () => {

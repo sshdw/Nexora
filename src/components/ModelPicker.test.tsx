@@ -18,8 +18,8 @@ import {
 } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { LocaleProvider } from "../lib/useLocale";
-import ModelPicker from "./ModelPicker";
+import { LOCALE_KEY, LocaleProvider } from "../lib/useLocale";
+import ModelPicker, { splitDistinguishingLabel } from "./ModelPicker";
 
 beforeAll(() => {
   vi.stubGlobal(
@@ -38,6 +38,7 @@ afterAll(() => {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.removeItem(LOCALE_KEY);
 });
 
 type PickerProps = Parameters<typeof ModelPicker>[0];
@@ -178,43 +179,135 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   });
 
-  it("omits Effort slider, Low/Medium/High buttons, and effort pill for a clean model list (#31)", () => {
+  it("pins a clean Effort row outside the scrolling list with Default + supported levels only (#78, #89)", () => {
+    const onSelectEffort = vi.fn();
     renderPicker({
       selectedConnectionId: "gemini",
       selectedModel: "gemini-3.6-flash",
+      models: ["gemini-3.6-flash", "gemini-3.1-pro-preview"],
       capabilities: {
         connection_id: "gemini",
         model_id: "gemini-3.6-flash",
-        context_window: 1000000,
-        max_output_tokens: 65536,
-        supported_efforts: ["low", "medium", "high"],
+        context_window: 1_000_000,
+        max_output_tokens: 65_536,
+        supported_efforts: ["low", "high", "max"],
         supports_thinking: true,
         supports_attachments: true,
         supports_tools: true,
-        provenance: "manual_override",
-        has_manual_override: true,
+        provenance: "api_metadata",
+        field_provenance: {
+          context_window: "api_metadata",
+          max_output_tokens: "api_metadata",
+          supported_efforts: "api_metadata",
+          supports_thinking: "api_metadata",
+          supports_attachments: "api_metadata",
+          supports_tools: "api_metadata",
+        },
+        has_manual_override: false,
       },
       selectedEffort: "high",
-      onSelectEffort: vi.fn(),
+      onSelectEffort,
     });
 
-    // Trigger carries static PopoverAnchor wrapper and no effort pill.
+    // Trigger carries static PopoverAnchor wrapper and no noisy effort pill.
     const btn = trigger();
     expect(btn.closest('[data-slot="popover-anchor"]')).not.toBeNull();
     expect(btn.querySelector(".nex-composer-model-effort-pill")).toBeNull();
 
     openPicker();
 
+    // Never a slider, and the Effort radiogroup lives outside the scrolling listbox.
     expect(screen.queryByRole("slider", { name: "Effort" })).toBeNull();
-    expect(screen.queryByRole("group", { name: "Effort" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Low" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Medium" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "High" })).toBeNull();
-    expect(screen.queryByTestId("effort-unsupported")).toBeNull();
-    expect(screen.queryByText("Manual override")).toBeNull();
+    const listbox = list();
+    const effortGroup = screen.getByRole("radiogroup", { name: "Effort" });
+    expect(listbox.contains(effortGroup)).toBe(false);
+    expect(
+      listbox.compareDocumentPosition(effortGroup) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    // Shows ONLY Default + advertised levels (no fabricated Medium or Extra high).
+    const radios = within(effortGroup).getAllByRole("radio");
+    expect(radios.map((r) => r.textContent)).toEqual([
+      "Default",
+      "Low",
+      "High",
+      "Max",
+    ]);
+    expect(within(effortGroup).queryByRole("radio", { name: "Medium" })).toBeNull();
+    expect(within(effortGroup).queryByRole("radio", { name: "Extra high" })).toBeNull();
+    expect(within(effortGroup).getByRole("radio", { name: "High" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(screen.getByText("Source: API")).toBeInTheDocument();
+
+    // Clicking Default omits effort override (`null`); clicking Max sets `"max"`.
+    fireEvent.click(within(effortGroup).getByRole("radio", { name: "Default" }));
+    expect(onSelectEffort).toHaveBeenCalledWith(null);
+    fireEvent.click(within(effortGroup).getByRole("radio", { name: "Max" }));
+    expect(onSelectEffort).toHaveBeenCalledWith("max");
   });
 
-  it("groups models across multiple preset connections cleanly without effort controls", () => {
+  it("hides the Effort row cleanly when a model supports thinking but has no configurable effort levels (#89)", () => {
+    renderPicker({
+      selectedConnectionId: "nvidia",
+      selectedModel: "nvidia/nemotron-3-ultra-550b-a55b",
+      models: ["nvidia/nemotron-3-ultra-550b-a55b"],
+      capabilities: {
+        connection_id: "nvidia",
+        model_id: "nvidia/nemotron-3-ultra-550b-a55b",
+        context_window: 1_000_000,
+        max_output_tokens: 32_768,
+        supported_efforts: [],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+      selectedEffort: "high",
+      onSelectEffort: vi.fn(),
+    });
+
+    openPicker();
+    expect(screen.queryByRole("radiogroup", { name: "Effort" })).toBeNull();
+    expect(screen.queryByRole("slider", { name: "Effort" })).toBeNull();
+  });
+
+  it("falls back visibly to Default when a previously saved effort is unsupported on the active model", () => {
+    const onSelectEffort = vi.fn();
+    renderPicker({
+      selectedConnectionId: "openai",
+      selectedModel: "gpt-5.2",
+      models: ["gpt-5.2"],
+      capabilities: {
+        connection_id: "openai",
+        model_id: "gpt-5.2",
+        context_window: 400_000,
+        max_output_tokens: 128_000,
+        supported_efforts: ["low", "high"],
+        supports_thinking: true,
+        supports_attachments: true,
+        supports_tools: true,
+        provenance: "built_in_catalog",
+        has_manual_override: false,
+      },
+      selectedEffort: "max",
+      onSelectEffort,
+    });
+
+    openPicker();
+    const effortGroup = screen.getByRole("radiogroup", { name: "Effort" });
+    expect(
+      within(effortGroup).getByRole("radio", { name: "Default" })
+    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saved effort “Max” isn’t supported on this model — using Default."
+    );
+  });
+
+  it("groups models across multiple preset connections with distinct headers and pinned effort controls", () => {
     const onSelectConnectionModel = vi.fn();
     renderPicker({
       selectedConnectionId: "deepseek",
@@ -258,7 +351,7 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
     expect(screen.getByText("xAI")).toBeInTheDocument();
     expect(screen.getByText("Mistral")).toBeInTheDocument();
     expect(screen.queryByRole("slider", { name: "Effort" })).toBeNull();
-    expect(screen.queryByRole("group", { name: "Effort" })).toBeNull();
+    expect(screen.getByRole("radiogroup", { name: "Effort" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("option", { name: "grok-3-mini" }));
     expect(onSelectConnectionModel).toHaveBeenCalledWith("xai", "grok-3-mini");
@@ -370,5 +463,433 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
       "local_openai_compatible",
       "thin-local"
     );
+  });
+
+  it("distinguishes identical model IDs across two custom connections and updates effort options per (connectionId, modelId)", async () => {
+    const onSelectConnectionModel = vi.fn();
+    const onSelectEffort = vi.fn();
+    const capabilitiesByKey = new Map([
+      [
+        "gateway-a::example-chat",
+        {
+          connection_id: "gateway-a",
+          model_id: "example-chat",
+          context_window: 128_000,
+          max_output_tokens: 16_384,
+          supported_efforts: ["low", "high", "max"],
+          supports_thinking: true,
+          supports_attachments: false,
+          supports_tools: true,
+          provenance: "api_metadata" as const,
+          has_manual_override: false,
+        },
+      ],
+      [
+        "gateway-b::example-chat",
+        {
+          connection_id: "gateway-b",
+          model_id: "example-chat",
+          context_window: null,
+          max_output_tokens: null,
+          supported_efforts: [],
+          supports_thinking: false,
+          supports_attachments: false,
+          supports_tools: true,
+          provenance: "unknown" as const,
+          has_manual_override: false,
+        },
+      ],
+    ]);
+
+    const connectionGroups = [
+      {
+        connectionId: "gateway-a",
+        connectionName: "Gateway A",
+        models: ["example-chat"],
+        modelLabels: { "example-chat": "Lab Chat" },
+      },
+      {
+        connectionId: "gateway-b",
+        connectionName: "Gateway B",
+        models: ["example-chat"],
+        modelLabels: { "example-chat": "Staging Chat" },
+      },
+    ];
+
+    const { rerender } = renderPicker({
+      selectedConnectionId: "gateway-a",
+      selectedModel: "example-chat",
+      models: ["example-chat"],
+      connectionGroups,
+      capabilities: capabilitiesByKey.get("gateway-a::example-chat")!,
+      capabilitiesByKey,
+      selectedEffort: "high",
+      onSelectEffort,
+      onSelectConnectionModel,
+    });
+
+    // Trigger disambiguates the active connection for duplicate model IDs.
+    expect(trigger().querySelector(".nex-composer-model-conn")).toHaveTextContent(
+      "Gateway A"
+    );
+    expect(trigger()).toHaveTextContent("Lab Chat");
+
+    openPicker();
+    expect(within(list()).getByText("Gateway A")).toBeInTheDocument();
+    expect(within(list()).getByText("Gateway B")).toBeInTheDocument();
+
+    // Both options expose exact wire ID subtly and carry distinct connection IDs.
+    const options = within(list()).getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]).toHaveAttribute("data-connection-id", "gateway-a");
+    expect(options[0]).toHaveAttribute("data-model-id", "example-chat");
+    expect(options[0]).toHaveAttribute("aria-selected", "true");
+    expect(options[0]!.querySelector(".nex-composer-model-option-id")).toHaveTextContent(
+      "example-chat"
+    );
+    expect(options[1]).toHaveAttribute("data-connection-id", "gateway-b");
+    expect(options[1]).toHaveAttribute("aria-selected", "false");
+
+    // Searchable by exact wire ID AND by connection name/ID.
+    fireEvent.change(search(), { target: { value: "gateway-b" } });
+    expect(within(list()).getAllByRole("option")).toHaveLength(1);
+    fireEvent.change(search(), { target: { value: "example-chat" } });
+    expect(within(list()).getAllByRole("option")).toHaveLength(2);
+
+    // Effort row reflects gateway-a::example-chat.
+    expect(screen.getByRole("radiogroup", { name: "Effort" })).toBeInTheDocument();
+
+    // Clicking gateway-b dispatches exact (connectionId, modelId).
+    fireEvent.click(within(list()).getAllByRole("option")[1]!);
+    expect(onSelectConnectionModel).toHaveBeenCalledWith(
+      "gateway-b",
+      "example-chat"
+    );
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+
+    // Rerendering with gateway-b::example-chat updates trigger and hides Effort row.
+    rerender(
+      <LocaleProvider>
+        <ModelPicker
+          selectedConnectionId="gateway-b"
+          selectedModel="example-chat"
+          models={["example-chat"]}
+          connectionGroups={connectionGroups}
+          capabilities={capabilitiesByKey.get("gateway-b::example-chat")!}
+          capabilitiesByKey={capabilitiesByKey}
+          selectedEffort={null}
+          onSelectEffort={onSelectEffort}
+          onSelectModel={() => {}}
+          onSelectConnectionModel={onSelectConnectionModel}
+          onOpenSettings={() => {}}
+        />
+      </LocaleProvider>
+    );
+    expect(trigger().querySelector(".nex-composer-model-conn")).toHaveTextContent(
+      "Gateway B"
+    );
+    openPicker();
+    expect(screen.queryByRole("radiogroup", { name: "Effort" })).toBeNull();
+  });
+
+  it("keeps distinguishing suffixes (Super / Ultra / Pro) intact in a non-truncating tail alongside metadata", () => {
+    expect(splitDistinguishingLabel("nvidia/nemotron-3-super-120b-a12b")).toEqual({
+      head: "nvidia/nemotron-3",
+      tail: "-super-120b-a12b",
+    });
+    expect(splitDistinguishingLabel("nvidia/nemotron-3-ultra-550b-a55b")).toEqual({
+      head: "nvidia/nemotron-3",
+      tail: "-ultra-550b-a55b",
+    });
+
+    const capabilitiesByKey = new Map([
+      [
+        "nvidia::nvidia/nemotron-3-super-120b-a12b",
+        {
+          connection_id: "nvidia",
+          model_id: "nvidia/nemotron-3-super-120b-a12b",
+          context_window: 1_000_000,
+          max_output_tokens: 32_768,
+          supported_efforts: [],
+          supports_thinking: true,
+          supports_attachments: false,
+          supports_tools: true,
+          provenance: "api_metadata" as const,
+          has_manual_override: false,
+        },
+      ],
+      [
+        "nvidia::nvidia/nemotron-3-ultra-550b-a55b",
+        {
+          connection_id: "nvidia",
+          model_id: "nvidia/nemotron-3-ultra-550b-a55b",
+          context_window: 1_000_000,
+          max_output_tokens: 32_768,
+          supported_efforts: [],
+          supports_thinking: true,
+          supports_attachments: false,
+          supports_tools: true,
+          provenance: "api_metadata" as const,
+          has_manual_override: false,
+        },
+      ],
+    ]);
+
+    renderPicker({
+      selectedConnectionId: "nvidia",
+      selectedModel: "nvidia/nemotron-3-ultra-550b-a55b",
+      connectionGroups: [
+        {
+          connectionId: "nvidia",
+          connectionName: "NVIDIA NIM",
+          models: [
+            "nvidia/nemotron-3-super-120b-a12b",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+          ],
+        },
+      ],
+      capabilitiesByKey,
+    });
+
+    openPicker();
+    const superOpt = screen.getByRole("option", {
+      name: "nvidia/nemotron-3-super-120b-a12b",
+    });
+    const ultraOpt = screen.getByRole("option", {
+      name: "nvidia/nemotron-3-ultra-550b-a55b",
+    });
+    expect(superOpt.querySelector(".nex-composer-model-option-tail")).toHaveTextContent(
+      "-super-120b-a12b"
+    );
+    expect(ultraOpt.querySelector(".nex-composer-model-option-tail")).toHaveTextContent(
+      "-ultra-550b-a55b"
+    );
+    // Metadata sits on the secondary sub-row, never competing with the model name row.
+    expect(
+      ultraOpt.querySelector(".nex-composer-model-option-row .nex-composer-model-option-meta")
+    ).toBeNull();
+    expect(
+      ultraOpt.querySelector(".nex-composer-model-option-sub .nex-composer-model-option-meta")
+    ).toHaveTextContent("1M · Tools · Thinking");
+  });
+
+  it("surfaces unavailable / stale saved selections with explicit recovery cue without silent substitution", () => {
+    const onSelectConnectionModel = vi.fn();
+    renderPicker({
+      selectedConnectionId: "nvidia",
+      selectedModel: "nvidia/removed-model-v1",
+      models: ["nvidia/nemotron-3-ultra-550b-a55b"],
+      connectionGroups: [
+        {
+          connectionId: "nvidia",
+          connectionName: "NVIDIA NIM",
+          models: ["nvidia/nemotron-3-ultra-550b-a55b"],
+          isStale: true,
+        },
+      ],
+      capabilities: {
+        connection_id: "nvidia",
+        model_id: "nvidia/removed-model-v1",
+        context_window: 128_000,
+        max_output_tokens: 16_000,
+        supported_efforts: ["low", "high"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+      onSelectEffort: vi.fn(),
+      onSelectConnectionModel,
+    });
+
+    // Trigger keeps the saved model name honestly and marks it unavailable.
+    expect(trigger()).toHaveTextContent("nvidia/removed-model-v1");
+    expect(trigger()).toHaveAttribute("data-selection-status", "unavailable");
+    expect(onSelectConnectionModel).not.toHaveBeenCalled();
+
+    openPicker();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saved model “nvidia/removed-model-v1” is unavailable on this connection."
+    );
+    expect(screen.getByText("Stale")).toBeInTheDocument();
+    // Effort row stays hidden while the saved selection is unavailable.
+    expect(screen.queryByRole("radiogroup", { name: "Effort" })).toBeNull();
+
+    // Explicit recovery button switches only when clicked.
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Switch to nvidia/nemotron-3-ultra-550b-a55b",
+      })
+    );
+    expect(onSelectConnectionModel).toHaveBeenCalledWith(
+      "nvidia",
+      "nvidia/nemotron-3-ultra-550b-a55b"
+    );
+  });
+
+  it("supports keyboard navigation across Effort radio options and returns focus to trigger on Escape", async () => {
+    const onSelectEffort = vi.fn();
+    renderPicker({
+      selectedConnectionId: "openai",
+      selectedModel: "gpt-5.2",
+      models: ["gpt-5.2", "gpt-5.2-mini"],
+      capabilities: {
+        connection_id: "openai",
+        model_id: "gpt-5.2",
+        context_window: 400_000,
+        max_output_tokens: 128_000,
+        supported_efforts: ["low", "medium", "high"],
+        supports_thinking: true,
+        supports_attachments: true,
+        supports_tools: true,
+        provenance: "built_in_catalog",
+        has_manual_override: false,
+      },
+      selectedEffort: null,
+      onSelectEffort,
+    });
+
+    openPicker();
+    const effortGroup = screen.getByRole("radiogroup", { name: "Effort" });
+    const defaultRadio = within(effortGroup).getByRole("radio", {
+      name: "Default",
+    });
+    defaultRadio.focus();
+    fireEvent.keyDown(defaultRadio, { key: "ArrowRight" });
+    expect(onSelectEffort).toHaveBeenLastCalledWith("low");
+
+    const lowRadio = within(effortGroup).getByRole("radio", { name: "Low" });
+    fireEvent.keyDown(lowRadio, { key: "End" });
+    expect(onSelectEffort).toHaveBeenLastCalledWith("high");
+
+    const highRadio = within(effortGroup).getByRole("radio", { name: "High" });
+    fireEvent.keyDown(highRadio, { key: "Home" });
+    expect(onSelectEffort).toHaveBeenLastCalledWith(null);
+
+    fireEvent.keyDown(defaultRadio, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    await waitFor(() => expect(trigger()).toHaveFocus());
+  });
+
+  it("renders Russian localization cleanly for Effort levels, provenance, and unavailable recovery", () => {
+    window.localStorage.setItem(LOCALE_KEY, "ru");
+    renderPicker({
+      selectedConnectionId: "openai",
+      selectedModel: "gpt-5.2",
+      models: ["gpt-5.2"],
+      capabilities: {
+        connection_id: "openai",
+        model_id: "gpt-5.2",
+        context_window: 400_000,
+        max_output_tokens: 128_000,
+        supported_efforts: ["low", "high", "max"],
+        supports_thinking: true,
+        supports_attachments: true,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+        is_stale: true,
+      },
+      selectedEffort: "medium",
+      onSelectEffort: vi.fn(),
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Режим агента и модель" })
+    );
+    const effortGroup = screen.getByRole("radiogroup", {
+      name: "Уровень размышлений",
+    });
+    expect(
+      within(effortGroup)
+        .getAllByRole("radio")
+        .map((r) => r.textContent)
+    ).toEqual(["По умолчанию", "Низкий", "Высокий", "Макс"]);
+    expect(screen.getByText("Источник: API (устарело)")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Сохранённый уровень «Средний» не поддерживается этой моделью — используется «По умолчанию»."
+    );
+  });
+
+  it("never silently substitutes a connection or marks multiple rows selected when selectedConnectionId is null in groupedMode", () => {
+    renderPicker({
+      selectedConnectionId: null,
+      selectedModel: "example-chat",
+      models: ["example-chat"],
+      connectionGroups: [
+        {
+          connectionId: "gateway-a",
+          connectionName: "Gateway A",
+          models: ["example-chat"],
+          modelLabels: { "example-chat": "Lab Chat" },
+        },
+        {
+          connectionId: "gateway-b",
+          connectionName: "Gateway B",
+          models: ["example-chat"],
+          modelLabels: { "example-chat": "Staging Chat" },
+        },
+      ],
+      capabilities: {
+        connection_id: "gateway-a",
+        model_id: "example-chat",
+        context_window: 128_000,
+        max_output_tokens: 16_000,
+        supported_efforts: ["low", "high"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+      selectedEffort: "high",
+      onSelectEffort: vi.fn(),
+    });
+
+    // Trigger must NOT substitute Gateway A's display label or connection badge.
+    expect(trigger()).toHaveTextContent("example-chat");
+    expect(trigger()).not.toHaveTextContent("Lab Chat");
+    expect(trigger().querySelector(".nex-composer-model-conn")).toBeNull();
+    expect(trigger()).toHaveAttribute("data-selection-status", "unavailable");
+
+    openPicker();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saved model “example-chat” is unavailable on this connection."
+    );
+    // Neither gateway's row may be marked selected or carry a checkmark.
+    const options = within(list()).getAllByRole("option");
+    expect(options).toHaveLength(2);
+    for (const opt of options) {
+      expect(opt).toHaveAttribute("aria-selected", "false");
+      expect(opt.querySelector(".nex-composer-model-option-check")).toBeNull();
+    }
+    // Effort row stays hidden because active connection is unknown/unavailable.
+    expect(screen.queryByRole("radiogroup", { name: "Effort" })).toBeNull();
+  });
+
+  it("omits the Switch-to recovery button when selectionUnavailableReason reports a blocked connection", () => {
+    renderPicker({
+      selectedConnectionId: "personal-lab",
+      selectedModel: "example-chat",
+      models: [],
+      connectionGroups: [
+        {
+          connectionId: "personal-lab",
+          connectionName: "Lab gateway",
+          models: ["example-chat"],
+        },
+      ],
+      selectionUnavailableReason: "Reconnect required",
+      onSelectConnectionModel: vi.fn(),
+    });
+
+    openPicker();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saved model “example-chat” is unavailable: Reconnect required"
+    );
+    expect(
+      screen.queryByRole("button", { name: /Switch to/ })
+    ).toBeNull();
   });
 });

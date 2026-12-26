@@ -364,7 +364,12 @@ export function providerStatusTone(entry: ProviderStatus): ConnectionStatusTone 
     entry.personalProvider?.requires_reconnect ||
       snapshot?.origin_requires_reconnect
   );
-  if (requiresReconnect && entry.credentialed) return "warn";
+  if (
+    requiresReconnect &&
+    (entry.credentialed || isLocalProvider(entry.supported.name))
+  ) {
+    return "warn";
+  }
   const denial = authorizationFailure(snapshot);
   if (denial === "rejected_credentials" || denial === "forbidden_scope") {
     return "error";
@@ -434,7 +439,7 @@ export function providerStatusLabel(entry: ProviderStatus, t: import("./useLocal
   }
   if (
     (entry.personalProvider?.requires_reconnect || snapshot?.origin_requires_reconnect) &&
-    entry.credentialed
+    (entry.credentialed || isLocalProvider(entry.supported.name))
   ) {
     return t("settings.statusReconnectRequired");
   }
@@ -643,7 +648,7 @@ interface OAuthReconciliation {
   kind: "start" | "refresh" | "disconnect";
   receipt: ChatGptOAuthStatus | null;
   candidate: DeferredPlanPreference | null;
-  loadModelCapabilities: (provider: string, model: string) => Promise<void>;
+  loadModelCapabilities: (provider: string, model: string) => Promise<unknown>;
 }
 
 export function useProviders(): ProvidersStore {
@@ -661,9 +666,18 @@ export function useProviders(): ProvidersStore {
     committedSelection.current = { provider: selectedProvider, model: selectedModel };
   }, [selectedProvider, selectedModel]);
   const [selectedEffort, setSelectedEffort] = useState<string | null>(null);
+  const committedEffort = useRef<string | null>(selectedEffort);
+  useLayoutEffect(() => {
+    committedEffort.current = selectedEffort;
+  }, [selectedEffort]);
   const [capabilities, setCapabilities] = useState<
     ConnectionModelCapabilities[]
   >([]);
+  const latestCapabilities = useRef(capabilities);
+  useLayoutEffect(() => {
+    latestCapabilities.current = capabilities;
+  }, [capabilities]);
+  const capabilityRequests = useRef(new Map<string, number>());
   const [discovery, setDiscovery] = useState<Record<string, ConnectionDiscoverySnapshot>>({});
   const latestDiscovery = useRef(discovery);
   useLayoutEffect(() => { latestDiscovery.current = discovery; }, [discovery]);
@@ -1150,10 +1164,27 @@ export function useProviders(): ProvidersStore {
             return [...byKey.values()];
           });
         } else {
-          setCapabilities((current) => [
-            ...nextCaps.filter((c) => !changed.has(c.connection_id)),
-            ...current.filter((c) => changed.has(c.connection_id)),
-          ]);
+          setCapabilities((current) => {
+            const base = [
+              ...nextCaps.filter((c) => !changed.has(c.connection_id)),
+              ...current.filter((c) => changed.has(c.connection_id)),
+            ];
+            if (!ownsSavedSelection) {
+              // Preserve capability rows fetched for a newer mid-reload selection
+              // so its Effort row and Context Ring revision are not dropped.
+              const present = new Set(
+                base.map((c) => capabilityKey(c.connection_id, c.model_id))
+              );
+              for (const c of current) {
+                const key = capabilityKey(c.connection_id, c.model_id);
+                if (!present.has(key)) {
+                  base.push(c);
+                  present.add(key);
+                }
+              }
+            }
+            return base;
+          });
         }
         // Only a coherent publication satisfies startup hydration. Retry
         // after a failed or superseded read without clearing an action error.
@@ -1259,55 +1290,29 @@ export function useProviders(): ProvidersStore {
     [chatgptOAuth]
   );
 
-  const selectProvider = useCallback(
-    async (name: string): Promise<void> => {
-      providerSelectionSequence.current += 1;
-      setError(null);
-      try {
-        // Keep the persisted model valid: clear it when the newly selected
-        // provider does not support the previously selected model — except a
-        // valid custom model ID on non-plan providers. For ChatGPT
-        // subscription, only the visible account catalog is authoritative.
-        const def = supported.find((provider) => provider.name === name);
-        const allowedModels =
-          name === CHATGPT_PLAN_PROVIDER
-            ? planCatalogSlugs
-            : (def?.models ?? []);
-        const nextModel =
-          def &&
-          selectedModel &&
-          (allowedModels.includes(selectedModel) ||
-            (name !== CHATGPT_PLAN_PROVIDER && isCustomModelId(selectedModel)))
-            ? selectedModel
-            : null;
-        if (nextModel !== selectedModel) {
-          await persistSelectedModel(nextModel);
-          setSelectedModel(nextModel);
-        }
-        await setSetting(SELECTED_PROVIDER_KEY, name);
-        setSelectedProvider(name);
-      } catch (e) {
-        setError(toCommandError(e));
-      }
-    },
-    [supported, selectedModel, planCatalogSlugs, persistSelectedModel]
-  );
-
   const loadModelCapabilitiesIfMissing = useCallback(
-    async (connectionId: string, model: string): Promise<void> => {
-      if (
-        !connectionId ||
-        capabilities.some(
-          (c) => c.connection_id === connectionId && c.model_id === model
-        )
-      ) {
-        return;
-      }
+    async (
+      connectionId: string,
+      model: string
+    ): Promise<ConnectionModelCapabilities | null> => {
+      if (!connectionId) return null;
+      const existing = latestCapabilities.current.find(
+        (c) => c.connection_id === connectionId && c.model_id === model
+      );
+      if (existing) return existing;
+      const key = capabilityKey(connectionId, model);
+      const reqId = (capabilityRequests.current.get(key) ?? 0) + 1;
+      capabilityRequests.current.set(key, reqId);
       const revision = revisions.current.get(connectionId);
       const single = await getModelCapabilities(connectionId, model).catch(
         () => null
       );
-      if (single?.connection_id === connectionId && single.model_id === model && revision === revisions.current.get(connectionId)) {
+      if (
+        single?.connection_id === connectionId &&
+        single.model_id === model &&
+        revision === revisions.current.get(connectionId) &&
+        reqId === capabilityRequests.current.get(key)
+      ) {
         setCapabilities((prev) => {
           const filtered = prev.filter(
             (c) =>
@@ -1316,38 +1321,164 @@ export function useProviders(): ProvidersStore {
           );
           return [...filtered, single];
         });
+        return single;
+      }
+      return null;
+    },
+    []
+  );
+
+  const reconcileEffortForCapabilities = useCallback(
+    async (
+      resolvedCap: ConnectionModelCapabilities | null,
+      selectionRequest: number,
+      effortRequest: number
+    ): Promise<void> => {
+      const currentEffort = committedEffort.current;
+      if (
+        !currentEffort ||
+        !resolvedCap ||
+        selectionRequest !== providerSelectionSequence.current ||
+        effortRequest !== effortSelectionSequence.current
+      ) {
+        return;
+      }
+      if (resolvedCap.supported_efforts.includes(currentEffort)) {
+        return;
+      }
+      const nextEffortSeq = ++effortSelectionSequence.current;
+      try {
+        await setSetting(SELECTED_EFFORT_KEY, null);
+        if (
+          nextEffortSeq === effortSelectionSequence.current &&
+          selectionRequest === providerSelectionSequence.current
+        ) {
+          effortSelectionSequence.current += 1;
+          setSelectedEffort(null);
+        }
+      } catch {
+        // Keep UI effectiveEffort safely defaulting to null even if persistence fails.
       }
     },
-    [capabilities]
+    []
+  );
+
+  const selectProvider = useCallback(
+    async (name: string): Promise<void> => {
+      const selectionRequest = ++providerSelectionSequence.current;
+      const effortRequest = effortSelectionSequence.current;
+      setError(null);
+      try {
+        // Keep the persisted model valid: clear it when the newly selected
+        // provider does not support the previously selected model — except a
+        // valid custom model ID on non-plan providers. For ChatGPT
+        // subscription, only the visible account catalog is authoritative.
+        const currentModel = committedSelection.current.model;
+        const def = supported.find((provider) => provider.name === name);
+        const allowedModels =
+          name === CHATGPT_PLAN_PROVIDER
+            ? planCatalogSlugs
+            : (def?.models ?? []);
+        const nextModel =
+          def &&
+          currentModel &&
+          (allowedModels.includes(currentModel) ||
+            (name !== CHATGPT_PLAN_PROVIDER && isCustomModelId(currentModel)))
+            ? currentModel
+            : null;
+        if (nextModel !== currentModel) {
+          const persisted = await persistSelectedModel(
+            nextModel,
+            selectionRequest
+          );
+          if (
+            !persisted ||
+            selectionRequest !== providerSelectionSequence.current
+          ) {
+            return;
+          }
+        }
+        await setSetting(SELECTED_PROVIDER_KEY, name);
+        if (selectionRequest !== providerSelectionSequence.current) {
+          return;
+        }
+        setSelectedProvider(name);
+        if (nextModel !== currentModel) {
+          setSelectedModel(nextModel);
+        }
+        if (nextModel !== null) {
+          const resolvedCap = await loadModelCapabilitiesIfMissing(
+            name,
+            nextModel
+          );
+          await reconcileEffortForCapabilities(
+            resolvedCap,
+            selectionRequest,
+            effortRequest
+          );
+        }
+      } catch (e) {
+        if (selectionRequest === providerSelectionSequence.current) {
+          setError(toCommandError(e));
+        }
+      }
+    },
+    [
+      supported,
+      planCatalogSlugs,
+      persistSelectedModel,
+      loadModelCapabilitiesIfMissing,
+      reconcileEffortForCapabilities,
+    ]
   );
 
   const selectModel = useCallback(
     async (model: string, providerId?: string): Promise<void> => {
-      providerSelectionSequence.current += 1;
+      const selectionRequest = ++providerSelectionSequence.current;
+      const effortRequest = effortSelectionSequence.current;
       setError(null);
       try {
-        const targetProvider = providerId ?? selectedProvider;
+        const targetProvider = providerId ?? committedSelection.current.provider;
         if (
           targetProvider === CHATGPT_PLAN_PROVIDER &&
           !planCatalogSlugs.includes(model)
         ) {
           return;
         }
-        await persistSelectedModel(model);
+        const persisted = await persistSelectedModel(model, selectionRequest);
+        if (!persisted || selectionRequest !== providerSelectionSequence.current) {
+          return;
+        }
         setSelectedModel(model);
         if (targetProvider) {
-          await loadModelCapabilitiesIfMissing(targetProvider, model);
+          const resolvedCap = await loadModelCapabilitiesIfMissing(
+            targetProvider,
+            model
+          );
+          await reconcileEffortForCapabilities(
+            resolvedCap,
+            selectionRequest,
+            effortRequest
+          );
         }
       } catch (e) {
-        setError(toCommandError(e));
+        if (selectionRequest === providerSelectionSequence.current) {
+          setError(toCommandError(e));
+        }
       }
     },
-    [selectedProvider, planCatalogSlugs, loadModelCapabilitiesIfMissing, persistSelectedModel]
+    [
+      planCatalogSlugs,
+      loadModelCapabilitiesIfMissing,
+      persistSelectedModel,
+      reconcileEffortForCapabilities,
+    ]
   );
 
   const selectProviderAndModel = useCallback(
     async (providerId: string, model: string): Promise<void> => {
-      providerSelectionSequence.current += 1;
+      const selectionRequest = ++providerSelectionSequence.current;
+      const effortRequest = effortSelectionSequence.current;
       setError(null);
       try {
         if (
@@ -1356,18 +1487,41 @@ export function useProviders(): ProvidersStore {
         ) {
           return;
         }
-        if (providerId !== selectedProvider) {
+        if (providerId !== committedSelection.current.provider) {
           await setSetting(SELECTED_PROVIDER_KEY, providerId);
-          setSelectedProvider(providerId);
+          if (selectionRequest !== providerSelectionSequence.current) {
+            return;
+          }
         }
-        await persistSelectedModel(model);
+        const persisted = await persistSelectedModel(model, selectionRequest);
+        if (!persisted || selectionRequest !== providerSelectionSequence.current) {
+          return;
+        }
+        // Commit provider and model atomically in one React batch so downstream
+        // surfaces (ModelPicker, ContextRing, ContextTab) never observe a split pair.
+        setSelectedProvider(providerId);
         setSelectedModel(model);
-        await loadModelCapabilitiesIfMissing(providerId, model);
+        const resolvedCap = await loadModelCapabilitiesIfMissing(
+          providerId,
+          model
+        );
+        await reconcileEffortForCapabilities(
+          resolvedCap,
+          selectionRequest,
+          effortRequest
+        );
       } catch (e) {
-        setError(toCommandError(e));
+        if (selectionRequest === providerSelectionSequence.current) {
+          setError(toCommandError(e));
+        }
       }
     },
-    [selectedProvider, planCatalogSlugs, loadModelCapabilitiesIfMissing, persistSelectedModel]
+    [
+      planCatalogSlugs,
+      loadModelCapabilitiesIfMissing,
+      persistSelectedModel,
+      reconcileEffortForCapabilities,
+    ]
   );
 
   const selectEffort = useCallback(

@@ -236,6 +236,10 @@ export interface ConversationViewProps {
   capabilitiesByKey?: ReadonlyMap<string, ConnectionModelCapabilities>;
   selectedEffort?: string | null;
   onSelectEffort?: (effort: string | null) => void;
+  /** Active persisted connection ID even if currently blocked (for ModelPicker recovery UI). */
+  persistedProvider?: string | null;
+  /** Optional concise reason why the persisted connection is currently unavailable. */
+  selectionUnavailableReason?: string | null;
   /** Last model-selection failure, surfaced in the composer's strip. */
   modelError: string | null;
   /** Agent-autonomy default store lifted in App (single source, NEX-FE-003):
@@ -293,6 +297,8 @@ export default function ConversationView({
   capabilitiesByKey,
   selectedEffort = null,
   onSelectEffort,
+  persistedProvider = null,
+  selectionUnavailableReason = null,
   modelError,
   autonomy,
   onOpenSettings,
@@ -800,14 +806,18 @@ export default function ConversationView({
   );
 
   const effectiveEffort = useMemo(() => {
-    if (!selectedEffort) return null;
-    if (selectedCapabilities) {
-      return selectedCapabilities.supported_efforts.includes(selectedEffort)
-        ? selectedEffort
-        : null;
+    if (!selectedEffort || !selectedProvider || !selectedModel) return null;
+    if (
+      !selectedCapabilities ||
+      selectedCapabilities.connection_id !== selectedProvider ||
+      selectedCapabilities.model_id !== selectedModel
+    ) {
+      return null;
     }
-    return selectedEffort;
-  }, [selectedEffort, selectedCapabilities]);
+    return selectedCapabilities.supported_efforts.includes(selectedEffort)
+      ? selectedEffort
+      : null;
+  }, [selectedEffort, selectedProvider, selectedModel, selectedCapabilities]);
 
   const handleAgentContinue = useCallback(
     async (runId: number) => {
@@ -1787,6 +1797,8 @@ export default function ConversationView({
         onSelectModel={onSelectModel}
         connectionGroups={connectionGroups}
         selectedConnectionId={selectedProvider}
+        persistedConnectionId={persistedProvider}
+        selectionUnavailableReason={selectionUnavailableReason}
         onSelectConnectionModel={onSelectConnectionModel}
         selectedCapabilities={selectedCapabilities}
         capabilitiesByKey={capabilitiesByKey}

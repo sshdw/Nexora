@@ -33,10 +33,12 @@ import {
   isCustomModelId,
   isLocalProvider,
   mergeConnectionModels,
+  providerStatusLabel,
   providerStatusTone,
   useProviders,
   validateCompatBaseUrl,
 } from "./useProviders";
+import { tr } from "./strings";
 
 const { mockInvoke, failNext, state } = vi.hoisted(() => {
   const failNext = { command: "" };
@@ -2690,5 +2692,255 @@ describe("Stage 16 PR 06 — personal providers, endpoint preview & status tones
     expect(
       result.current.providers.some((p) => p.supported.name === "lab-a")
     ).toBe(false);
+  });
+
+  it("switches between identical model IDs across two connections, resets unsupported saved effort, and discards stale out-of-order switches", async () => {
+    state.supported = [
+      { name: "gateway-a", display_name: "Gateway A", models: ["example-chat"] },
+      { name: "gateway-b", display_name: "Gateway B", models: ["example-chat"] },
+    ];
+    state.configured = [
+      { id: 1, name: "gateway-a", display_name: "Gateway A" },
+      { id: 2, name: "gateway-b", display_name: "Gateway B" },
+    ];
+    state.credentialed = new Set(["gateway-a", "gateway-b"]);
+    state.settings.set("provider.selected", "gateway-a");
+    state.settings.set("provider.model", "example-chat");
+    state.settings.set("provider.effort", "max");
+    state.capabilities = [
+      {
+        connection_id: "gateway-a",
+        model_id: "example-chat",
+        context_window: 128_000,
+        max_output_tokens: 16_000,
+        supported_efforts: ["low", "high", "max"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+      {
+        connection_id: "gateway-b",
+        model_id: "example-chat",
+        context_window: null,
+        max_output_tokens: null,
+        supported_efforts: ["low", "medium"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+    ];
+
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.selectedProvider).toBe("gateway-a");
+    expect(result.current.selectedModel).toBe("example-chat");
+    expect(result.current.selectedEffort).toBe("max");
+    expect(result.current.selectedCapabilities?.context_window).toBe(128_000);
+
+    // Switching to gateway-b::example-chat updates connection + capabilities atomically
+    // and cleanly resets unsupported saved effort ("max") to Default (null).
+    await act(async () => {
+      await result.current.selectProviderAndModel("gateway-b", "example-chat");
+    });
+    expect(result.current.selectedProvider).toBe("gateway-b");
+    expect(result.current.selectedModel).toBe("example-chat");
+    expect(result.current.selectedCapabilities?.connection_id).toBe("gateway-b");
+    expect(result.current.selectedCapabilities?.context_window).toBeNull();
+    expect(result.current.selectedEffort).toBeNull();
+    expect(state.settings.get("provider.effort")).toBeUndefined();
+
+    // Out-of-order slow switch back to gateway-a superseded by immediate gateway-b pick:
+    // the late gateway-a write must NOT overwrite gateway-b.
+    let releaseSlowSwitch!: () => void;
+    state.nextSelectedProviderWrite = new Promise<void>((resolve) => {
+      releaseSlowSwitch = resolve;
+    });
+    let slowSwitch!: Promise<void>;
+    act(() => {
+      slowSwitch = result.current.selectProviderAndModel("gateway-a", "example-chat");
+    });
+    await waitFor(() => expect(state.nextSelectedProviderWrite).toBeNull());
+
+    await act(async () => {
+      await result.current.selectProviderAndModel("gateway-b", "example-chat");
+    });
+    await act(async () => {
+      releaseSlowSwitch();
+      await slowSwitch;
+    });
+
+    expect(result.current.selectedProvider).toBe("gateway-b");
+    expect(result.current.selectedModel).toBe("example-chat");
+    expect(result.current.selectedCapabilities?.connection_id).toBe("gateway-b");
+  });
+
+  it("reports Reconnect required for local providers with origin_requires_reconnect even when credentialed is false", () => {
+    const entry = {
+      supported: { name: "ollama", display_name: "Ollama", models: [] },
+      configured: true,
+      credentialed: false,
+      available: false,
+      discovery: {
+        connection_id: "ollama",
+        auth_kind: "local_server" as const,
+        identity: {
+          connection_id: "ollama",
+          normalized_destination: "http://127.0.0.1:11434/api/tags",
+          credential_generation: 1,
+          protocol: "ollama",
+          account_scope: "default",
+        },
+        status: "saved" as const,
+        completeness: "none" as const,
+        discovered_count: 0,
+        is_stale: false,
+        origin_requires_reconnect: true,
+      },
+    };
+    const t = ((key: Parameters<typeof tr>[1]) =>
+      tr("en", key)) as import("./useLocale").Strings["t"];
+    expect(providerStatusTone(entry)).toBe("warn");
+    expect(providerStatusLabel(entry, t)).toBe("Reconnect required");
+  });
+
+  it("preserves a mid-reload selection's capabilities when a non-startup reload finishes", async () => {
+    state.supported = [
+      { name: "gateway-a", display_name: "Gateway A", models: ["example-chat"] },
+      { name: "gateway-b", display_name: "Gateway B", models: ["example-chat"] },
+    ];
+    state.configured = [
+      { id: 1, name: "gateway-a", display_name: "Gateway A" },
+      { id: 2, name: "gateway-b", display_name: "Gateway B" },
+    ];
+    state.credentialed = new Set(["gateway-a", "gateway-b"]);
+    state.settings.set("provider.selected", "gateway-a");
+    state.settings.set("provider.model", "example-chat");
+    state.capabilities = [
+      {
+        connection_id: "gateway-a",
+        model_id: "example-chat",
+        context_window: 128_000,
+        max_output_tokens: 16_000,
+        supported_efforts: ["low"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+    ];
+
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    // Start a manual reload that pauses on supported_providers, while the user
+    // picks gateway-b::example-chat (whose capabilities come from getModelCapabilities).
+    let finishReload!: () => void;
+    state.nextSupportedRead = new Promise<void>((resolve) => {
+      finishReload = resolve;
+    });
+    let reloadPromise!: Promise<void>;
+    act(() => {
+      reloadPromise = result.current.reload();
+    });
+    await waitFor(() => expect(state.nextSupportedRead).toBeNull());
+
+    await act(async () => {
+      await result.current.selectProviderAndModel("gateway-b", "example-chat");
+    });
+    expect(result.current.selectedProvider).toBe("gateway-b");
+    expect(result.current.selectedCapabilities?.connection_id).toBe("gateway-b");
+
+    await act(async () => {
+      finishReload();
+      await reloadPromise;
+    });
+
+    // Reload must NOT wipe out gateway-b::example-chat capabilities.
+    expect(result.current.selectedProvider).toBe("gateway-b");
+    expect(result.current.selectedModel).toBe("example-chat");
+    expect(result.current.selectedCapabilities?.connection_id).toBe("gateway-b");
+    expect(result.current.selectedCapabilities?.model_id).toBe("example-chat");
+  });
+
+  it("loads capabilities, resets unsupported effort, and guards stale writes in selectProvider when a model is retained", async () => {
+    state.supported = [
+      { name: "gateway-a", display_name: "Gateway A", models: ["example-chat"] },
+      { name: "gateway-b", display_name: "Gateway B", models: ["example-chat"] },
+    ];
+    state.configured = [
+      { id: 1, name: "gateway-a", display_name: "Gateway A" },
+      { id: 2, name: "gateway-b", display_name: "Gateway B" },
+    ];
+    state.credentialed = new Set(["gateway-a", "gateway-b"]);
+    state.settings.set("provider.selected", "gateway-a");
+    state.settings.set("provider.model", "example-chat");
+    state.settings.set("provider.effort", "max");
+    state.capabilities = [
+      {
+        connection_id: "gateway-a",
+        model_id: "example-chat",
+        context_window: 128_000,
+        max_output_tokens: 16_000,
+        supported_efforts: ["low", "high", "max"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+      {
+        connection_id: "gateway-b",
+        model_id: "example-chat",
+        context_window: 32_000,
+        max_output_tokens: 8_000,
+        supported_efforts: ["low"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+    ];
+
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.selectedEffort).toBe("max");
+
+    // Switching via selectProvider retains "example-chat", switches capabilities
+    // to gateway-b, and resets unsupported saved effort ("max") to Default (null).
+    await act(async () => {
+      await result.current.selectProvider("gateway-b");
+    });
+    expect(result.current.selectedProvider).toBe("gateway-b");
+    expect(result.current.selectedModel).toBe("example-chat");
+    expect(result.current.selectedCapabilities?.connection_id).toBe("gateway-b");
+    expect(result.current.selectedCapabilities?.context_window).toBe(32_000);
+    expect(result.current.selectedEffort).toBeNull();
+    expect(state.settings.get("provider.effort")).toBeUndefined();
+
+    // Superseded selectProvider write must not clobber a newer pick.
+    let releaseSlow!: () => void;
+    state.nextSelectedProviderWrite = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    let slowPick!: Promise<void>;
+    act(() => {
+      slowPick = result.current.selectProvider("gateway-a");
+    });
+    await waitFor(() => expect(state.nextSelectedProviderWrite).toBeNull());
+
+    await act(async () => {
+      await result.current.selectProvider("gateway-b");
+    });
+    await act(async () => {
+      releaseSlow();
+      await slowPick;
+    });
+    expect(result.current.selectedProvider).toBe("gateway-b");
   });
 });

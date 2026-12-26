@@ -340,12 +340,27 @@ export const en = {
   "conv.modelNoMatch": "No models match your search",
   "conv.modelSwitchFailed": "Could not save the model choice",
   "conv.modelOpenSettings": "Provider settings",
+  "conv.modelUnavailableBanner":
+    "Saved model “{model}” is unavailable on this connection.",
+  "conv.modelUnavailableConnection":
+    "Saved model “{model}” is unavailable: {reason}",
+  "conv.modelSwitchAvailable": "Switch to {model}",
+  "conv.modelGroupStale": "Stale",
   "conv.effortLabel": "Effort",
+  "conv.effortLevel.default": "Default",
   "conv.effortLevel.low": "Low",
   "conv.effortLevel.medium": "Medium",
   "conv.effortLevel.high": "High",
-  "conv.effortLevel.xhigh": "Max",
+  "conv.effortLevel.xhigh": "Extra high",
+  "conv.effortLevel.max": "Max",
+  "conv.effortDefaultHint": "Provider default (omits effort override)",
+  "conv.effortSource": "Source: {source}",
+  "conv.effortSourceStale": "Source: {source} (stale)",
   "conv.effortUnsupported": "Effort levels not supported for this model",
+  "conv.effortUnsupportedFallback":
+    "Saved effort “{level}” isn’t supported on this model — using Default.",
+  "conv.effortPerRequestNote":
+    "Per-request level only. Edit capability overrides in Provider settings.",
   "conv.effortOverrideHint": "Manual override",
   "conv.streamingThinking": "Thinking",
   "conv.thinkingTitle": "Thinking",

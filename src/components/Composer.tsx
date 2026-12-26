@@ -169,6 +169,10 @@ export interface ComposerProps {
   /** Optional connection-grouped models across configured connections. */
   connectionGroups?: readonly ModelConnectionGroup[];
   selectedConnectionId?: string | null;
+  /** Active persisted connection ID even if currently blocked (for ModelPicker recovery). */
+  persistedConnectionId?: string | null;
+  /** Concise reason why the persisted connection is unavailable. */
+  selectionUnavailableReason?: string | null;
   onSelectConnectionModel?: (connectionId: string, model: string) => void;
   selectedCapabilities?: ConnectionModelCapabilities | null;
   capabilitiesByKey?: ReadonlyMap<string, ConnectionModelCapabilities>;
@@ -318,6 +322,8 @@ export default function Composer({
   onSelectModel,
   connectionGroups,
   selectedConnectionId = null,
+  persistedConnectionId = null,
+  selectionUnavailableReason = null,
   onSelectConnectionModel,
   selectedCapabilities = null,
   capabilitiesByKey,
@@ -1959,7 +1965,7 @@ export default function Composer({
               {conversationId !== null && (
                 <ContextRing
                   conversationId={conversationId}
-                  revision={`${contextRevision}:${selectedCapabilities?.context_window}:${selectedCapabilities?.max_output_tokens}:${selectedCapabilities?.context_window_semantics}`}
+                  revision={`${contextRevision}:${selectedCapabilities?.connection_id}:${selectedCapabilities?.model_id}:${selectedCapabilities?.context_window}:${selectedCapabilities?.max_output_tokens}:${selectedCapabilities?.context_window_semantics}:${selectedCapabilities?.provenance}:${selectedCapabilities?.fetched_at}`}
                   selectedConnectionId={selectedConnectionId}
                   selectedModel={selectedModel}
                   onToggleContext={onToggleContext}
@@ -1967,14 +1973,16 @@ export default function Composer({
                 />
               )}
 
-              {/* Model picker (R6-02 / Stage 13 #31): clean provider-grouped
-                model list only, anchored to a non-scaling PopoverAnchor. */}
+              {/* Model picker (Stage 16 PR 07): connection-grouped model list +
+                pinned Effort row outside the scrolling list, anchored to a
+                non-scaling PopoverAnchor. */}
               <ModelPicker
                 selectedModel={selectedModel}
                 models={models}
                 onSelectModel={onSelectModel}
                 connectionGroups={connectionGroups}
-                selectedConnectionId={selectedConnectionId}
+                selectedConnectionId={selectedConnectionId ?? persistedConnectionId}
+                selectionUnavailableReason={selectionUnavailableReason}
                 onSelectConnectionModel={onSelectConnectionModel}
                 capabilities={selectedCapabilities}
                 capabilitiesByKey={capabilitiesByKey}

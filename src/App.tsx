@@ -85,6 +85,7 @@ import {
   formatLocalGroupName,
   isLocalProvider,
   mergeConnectionModels,
+  providerStatusLabel,
   useProviders,
   type ProviderStatus,
 } from "./lib/useProviders";
@@ -101,7 +102,12 @@ export function buildConnectionGroups(
 ): ModelConnectionGroup[] {
   return providers
     .filter((entry) => {
-      if (connectionBlocked(entry.discovery)) return false;
+      if (
+        entry.personalProvider?.requires_reconnect ||
+        connectionBlocked(entry.discovery)
+      ) {
+        return false;
+      }
       if (entry.available || entry.supported.name === selectedProvider) {
         return true;
       }
@@ -125,6 +131,7 @@ export function buildConnectionGroups(
         entry.discovery
       ),
       ...(entry.modelLabels ? { modelLabels: entry.modelLabels } : {}),
+      ...(entry.discovery?.is_stale ? { isStale: true } : {}),
     }))
     .filter(
       (group) =>
@@ -383,16 +390,26 @@ function AppShell() {
   // (#220). Both come out of the ONE provider store above — the
   // composer lists what it is given and dispatches a choice back,
   // so there is no second copy of the selection anywhere.
-  const selectedBlocked = connectionBlocked(providers.providers.find(
+  const selectedProviderEntry = providers.providers.find(
     (entry) => entry.supported.name === providers.selectedProvider
-  )?.discovery);
+  );
+  const selectedBlocked = Boolean(
+    selectedProviderEntry?.personalProvider?.requires_reconnect ||
+      connectionBlocked(selectedProviderEntry?.discovery)
+  );
   // Keep the persisted selection for recovery, but withhold it from run/send actions.
   const usableProvider = selectedBlocked ? null : providers.selectedProvider;
+  const selectionUnavailableReason =
+    selectedBlocked && selectedProviderEntry
+      ? providerStatusLabel(selectedProviderEntry, t)
+      : null;
   const providerModels = useMemo<string[]>(() => {
     const match = providers.providers.find(
       (entry) => entry.supported.name === providers.selectedProvider
     );
-    return match && !connectionBlocked(match.discovery)
+    return match &&
+      !match.personalProvider?.requires_reconnect &&
+      !connectionBlocked(match.discovery)
       ? mergeConnectionModels(
           match.supported.models,
           match.supported.name,
@@ -1277,6 +1294,8 @@ function AppShell() {
   // placement flags.
   const paneSlot: PaneSlot = {
     selectedProvider: usableProvider,
+    persistedProvider: providers.selectedProvider,
+    selectionUnavailableReason,
     selectedModel: providers.selectedModel,
     models: providerModels,
     onSelectModel: selectModel,
@@ -1308,10 +1327,14 @@ function AppShell() {
     activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
       ? activeRunsSnapshot.runs
       : [];
-  const activeContextRevision =
+  const capabilityRevision = providers.selectedCapabilities
+    ? `${providers.selectedCapabilities.connection_id}:${providers.selectedCapabilities.model_id}:${providers.selectedCapabilities.context_window}:${providers.selectedCapabilities.max_output_tokens}:${providers.selectedCapabilities.context_window_semantics}:${providers.selectedCapabilities.provenance}:${providers.selectedCapabilities.fetched_at}`
+    : "none";
+  const baseContextRevision =
     activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
       ? activeRunsSnapshot.contextRevision
       : "";
+  const activeContextRevision = `${baseContextRevision}:${capabilityRevision}`;
   const activeSnapshotKill =
     activeRunsSnapshot && activeRunsSnapshot.conversationId === tabs.activeId
       ? activeRunsSnapshot.killSubagent
@@ -1417,7 +1440,9 @@ function AppShell() {
                 models={providerModels}
                 onSelectModel={selectModel}
                 connectionGroups={connectionGroups}
-                selectedConnectionId={providers.selectedProvider}
+                selectedConnectionId={usableProvider}
+                persistedConnectionId={providers.selectedProvider}
+                selectionUnavailableReason={selectionUnavailableReason}
                 onSelectConnectionModel={selectConnectionModel}
                 selectedCapabilities={providers.selectedCapabilities}
                 capabilitiesByKey={capabilitiesByKey}
