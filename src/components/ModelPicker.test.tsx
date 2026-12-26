@@ -811,4 +811,85 @@ describe("ModelPicker — connection grouping and effort capabilities", () => {
       "Сохранённый уровень «Средний» не поддерживается этой моделью — используется «По умолчанию»."
     );
   });
+
+  it("never silently substitutes a connection or marks multiple rows selected when selectedConnectionId is null in groupedMode", () => {
+    renderPicker({
+      selectedConnectionId: null,
+      selectedModel: "example-chat",
+      models: ["example-chat"],
+      connectionGroups: [
+        {
+          connectionId: "gateway-a",
+          connectionName: "Gateway A",
+          models: ["example-chat"],
+          modelLabels: { "example-chat": "Lab Chat" },
+        },
+        {
+          connectionId: "gateway-b",
+          connectionName: "Gateway B",
+          models: ["example-chat"],
+          modelLabels: { "example-chat": "Staging Chat" },
+        },
+      ],
+      capabilities: {
+        connection_id: "gateway-a",
+        model_id: "example-chat",
+        context_window: 128_000,
+        max_output_tokens: 16_000,
+        supported_efforts: ["low", "high"],
+        supports_thinking: true,
+        supports_attachments: false,
+        supports_tools: true,
+        provenance: "api_metadata",
+        has_manual_override: false,
+      },
+      selectedEffort: "high",
+      onSelectEffort: vi.fn(),
+    });
+
+    // Trigger must NOT substitute Gateway A's display label or connection badge.
+    expect(trigger()).toHaveTextContent("example-chat");
+    expect(trigger()).not.toHaveTextContent("Lab Chat");
+    expect(trigger().querySelector(".nex-composer-model-conn")).toBeNull();
+    expect(trigger()).toHaveAttribute("data-selection-status", "unavailable");
+
+    openPicker();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saved model “example-chat” is unavailable on this connection."
+    );
+    // Neither gateway's row may be marked selected or carry a checkmark.
+    const options = within(list()).getAllByRole("option");
+    expect(options).toHaveLength(2);
+    for (const opt of options) {
+      expect(opt).toHaveAttribute("aria-selected", "false");
+      expect(opt.querySelector(".nex-composer-model-option-check")).toBeNull();
+    }
+    // Effort row stays hidden because active connection is unknown/unavailable.
+    expect(screen.queryByRole("radiogroup", { name: "Effort" })).toBeNull();
+  });
+
+  it("omits the Switch-to recovery button when selectionUnavailableReason reports a blocked connection", () => {
+    renderPicker({
+      selectedConnectionId: "personal-lab",
+      selectedModel: "example-chat",
+      models: [],
+      connectionGroups: [
+        {
+          connectionId: "personal-lab",
+          connectionName: "Lab gateway",
+          models: ["example-chat"],
+        },
+      ],
+      selectionUnavailableReason: "Reconnect required",
+      onSelectConnectionModel: vi.fn(),
+    });
+
+    openPicker();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saved model “example-chat” is unavailable: Reconnect required"
+    );
+    expect(
+      screen.queryByRole("button", { name: /Switch to/ })
+    ).toBeNull();
+  });
 });

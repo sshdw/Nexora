@@ -275,8 +275,8 @@ export default function ModelPicker({
         (entry) =>
           entry.model === selectedModel &&
           (!groupedMode ||
-            !selectedConnectionId ||
-            entry.connectionId === selectedConnectionId)
+            (selectedConnectionId !== null &&
+              entry.connectionId === selectedConnectionId))
       ) ?? null
     );
   }, [entries, groupedMode, selectedConnectionId, selectedModel]);
@@ -292,12 +292,18 @@ export default function ModelPicker({
     (Boolean(selectionUnavailableReason) || selectedEntry === null);
 
   const fallbackEntry = useMemo(() => {
-    if (!selectionUnavailable || !selectedConnectionId) return null;
+    if (
+      !selectionUnavailable ||
+      Boolean(selectionUnavailableReason) ||
+      !selectedConnectionId
+    ) {
+      return null;
+    }
     return (
       entries.find((entry) => entry.connectionId === selectedConnectionId) ??
       null
     );
-  }, [entries, selectedConnectionId, selectionUnavailable]);
+  }, [entries, selectedConnectionId, selectionUnavailable, selectionUnavailableReason]);
 
   // Resolve capabilities strictly for the active `(connectionId, modelId)` pair
   // so stale capabilities from a previously selected connection/model never leak.
@@ -306,8 +312,11 @@ export default function ModelPicker({
     if (
       capabilities &&
       capabilities.model_id === selectedModel &&
-      (!selectedConnectionId ||
-        capabilities.connection_id === selectedConnectionId)
+      (groupedMode
+        ? selectedConnectionId !== null &&
+          capabilities.connection_id === selectedConnectionId
+        : !selectedConnectionId ||
+          capabilities.connection_id === selectedConnectionId)
     ) {
       return capabilities;
     }
@@ -321,6 +330,7 @@ export default function ModelPicker({
   }, [
     capabilities,
     capabilitiesByKey,
+    groupedMode,
     selectedConnectionId,
     selectedModel,
     selectionUnavailable,
@@ -395,8 +405,8 @@ export default function ModelPicker({
       (entry) =>
         entry.model === selectedModel &&
         (!groupedMode ||
-          !selectedConnectionId ||
-          entry.connectionId === selectedConnectionId)
+          (selectedConnectionId !== null &&
+            entry.connectionId === selectedConnectionId))
     );
     setActive(selected >= 0 ? selected : 0);
   }, [open, filtered, selectedModel, groupedMode, selectedConnectionId]);
@@ -640,8 +650,8 @@ export default function ModelPicker({
               const selected =
                 entry.model === selectedModel &&
                 (!groupedMode ||
-                  !selectedConnectionId ||
-                  entry.connectionId === selectedConnectionId);
+                  (selectedConnectionId !== null &&
+                    entry.connectionId === selectedConnectionId));
               const isActive = index === active;
               const isDuplicate = duplicateModelIds.has(entry.model);
               const entryCap =

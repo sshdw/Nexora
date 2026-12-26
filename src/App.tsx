@@ -407,7 +407,9 @@ function AppShell() {
     const match = providers.providers.find(
       (entry) => entry.supported.name === providers.selectedProvider
     );
-    return match && !connectionBlocked(match.discovery)
+    return match &&
+      !match.personalProvider?.requires_reconnect &&
+      !connectionBlocked(match.discovery)
       ? mergeConnectionModels(
           match.supported.models,
           match.supported.name,

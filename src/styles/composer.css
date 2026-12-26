@@ -1478,7 +1478,7 @@
 .nex-composer-model-footer {
   display: flex;
   justify-content: flex-end;
-  padding-top: 4px;
+  padding: var(--space-xs) var(--space-xxs) var(--space-xxs);
   border-top: 1px solid var(--border);
 }
 
