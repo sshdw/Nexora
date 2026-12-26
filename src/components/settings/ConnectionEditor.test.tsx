@@ -600,7 +600,7 @@ describe("Unified ConnectionEditor (#70, #72, #73)", () => {
 
     // Opening the editor brings it into view.
     expect(scrollSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ block: "nearest" })
+      expect.objectContaining({ block: "start" })
     );
 
     // Display name auto-slugifies to the existing `corp-gateway` ID.

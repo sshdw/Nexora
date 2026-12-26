@@ -241,7 +241,7 @@ function scrollEditorIntoView(element: HTMLElement | null) {
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   element.scrollIntoView({
-    block: "nearest",
+    block: "start",
     behavior: prefersReduced ? "auto" : "smooth",
   });
 }
