@@ -1163,4 +1163,101 @@ mod tests {
         ));
         assert!(personal::is_reserved_or_builtin_id("openai_compat"));
     }
+
+    #[test]
+    fn case_p5_resolve_executor_for_fails_closed_when_binding_invalidated_or_mismatched() {
+        let _lock = TEST_CACHE_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let store = ScopedPersonalStore::new("resolve-executor-binding-guard");
+        let db = in_memory_database();
+        let creds = Arc::new(MapCredentials::new());
+
+        upsert_personal_provider_with_ops(
+            &db,
+            PersonalProviderInput {
+                id: "split-gw".to_string(),
+                name: "Split Call Gateway".to_string(),
+                protocol: PersonalProviderProtocol::OpenAiChat,
+                endpoint_mode: EndpointMode::BaseUrl,
+                base_url: "http://127.0.0.1:41001/v1".to_string(),
+                models: vec![PersonalModelSpec {
+                    id: "example-chat".to_string(),
+                    name: None,
+                }],
+                supports_tools: true,
+                organization: None,
+            },
+            None,
+            creds.as_ref(),
+            |id| {
+                creds.remove(id);
+            },
+        )
+        .expect("create split-gw");
+        creds.set("split-gw", "sk-old-origin-key");
+        record_credential_binding(&db, "split-gw");
+
+        let sources = ExecutionSources::with_test_sources(
+            Arc::new(NexoraProviderExecutors::new()),
+            creds.clone(),
+        );
+        let exec = RequestExecutionService::with_sources(&db, sources);
+
+        // Step 1: caller (e.g. commands/agent.rs, commands/tasks.rs, commands/context.rs)
+        // resolves credential while pointing at origin A.
+        let cred = exec
+            .resolve_credential("split-gw")
+            .expect("initial credential resolves for origin A");
+        assert_eq!(cred, "sk-old-origin-key");
+        assert!(
+            exec.resolve_executor_for("split-gw").is_ok(),
+            "matching binding builds executor"
+        );
+
+        // Step 2a: concurrent upsert changes destination to origin B (clearing binding).
+        upsert_personal_provider_with_ops(
+            &db,
+            PersonalProviderInput {
+                id: "split-gw".to_string(),
+                name: "Split Call Gateway".to_string(),
+                protocol: PersonalProviderProtocol::OpenAiChat,
+                endpoint_mode: EndpointMode::BaseUrl,
+                base_url: "http://127.0.0.1:41002/v1".to_string(),
+                models: vec![PersonalModelSpec {
+                    id: "example-chat".to_string(),
+                    name: None,
+                }],
+                supports_tools: true,
+                organization: None,
+            },
+            None,
+            creds.as_ref(),
+            |id| {
+                creds.remove(id);
+            },
+        )
+        .expect("change destination to origin B");
+        let err = exec
+            .resolve_executor_for("split-gw")
+            .err()
+            .expect("resolve_executor_for must fail closed after destination change");
+        assert!(matches!(err, RequestError::InvalidCompatEndpoint { .. }));
+
+        // Step 2b: external reload changes destination to origin C while binding still
+        // holds origin B's fingerprint (mismatched binding).
+        creds.set("split-gw", "sk-origin-b-key");
+        record_credential_binding(&db, "split-gw");
+        assert!(exec.resolve_executor_for("split-gw").is_ok());
+
+        let edited = r#"{"version":1,"providers":[{"id":"split-gw","name":"Split Call Gateway","baseUrl":"http://127.0.0.1:41003/v1"}]}"#;
+        std::fs::write(store.providers_path(), edited).expect("write origin C");
+        reset_global_store_for_test(PersonalProviderStore::open(store.providers_path()));
+
+        let err = exec
+            .resolve_executor_for("split-gw")
+            .err()
+            .expect("resolve_executor_for must fail closed on stale binding mismatch");
+        assert!(matches!(err, RequestError::InvalidCompatEndpoint { .. }));
+    }
 }

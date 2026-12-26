@@ -43,10 +43,14 @@ use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
 use crate::application::agent::injection::contains_secret;
+use crate::application::github::GITHUB_KEYRING_ENTRY;
 use crate::application::mcp::url_safety::{
     is_explicit_localhost, is_public_routable_ip, verify_resolved_host,
 };
 use crate::application::routing::is_valid_custom_model_id;
+use crate::application::web::search::{
+    WEB_SEARCH_KEYRING_BRAVE, WEB_SEARCH_KEYRING_EXA, WEB_SEARCH_KEYRING_TAVILY,
+};
 
 /// File name inside the personal app-data directory (`<app_data>/providers.json`).
 pub(crate) const PERSONAL_PROVIDERS_FILE_NAME: &str = "providers.json";
@@ -730,12 +734,22 @@ pub(crate) fn validate_provider_id(
     Ok(())
 }
 
+/// Reserved non-provider keyring prefix sharing the `"nexora"` keyring service.
+const RESERVED_WEB_SEARCH_KEYRING_PREFIX: &str = "web_search_";
+
 /// True when `id` collides with any built-in provider, retired/deprecated
-/// provider, or prototype/reserved identifier (case-insensitive).
+/// provider, non-provider `"nexora"` keyring entry (`github`, `web_search_*`),
+/// or prototype/reserved identifier (case-insensitive).
 #[must_use]
 pub(crate) fn is_reserved_or_builtin_id(id: &str) -> bool {
     let lower = id.trim().to_ascii_lowercase();
-    if FORBIDDEN_PROVIDER_IDS.contains(&lower.as_str()) {
+    if FORBIDDEN_PROVIDER_IDS.contains(&lower.as_str())
+        || lower == GITHUB_KEYRING_ENTRY
+        || lower == WEB_SEARCH_KEYRING_TAVILY
+        || lower == WEB_SEARCH_KEYRING_BRAVE
+        || lower == WEB_SEARCH_KEYRING_EXA
+        || lower.starts_with(RESERVED_WEB_SEARCH_KEYRING_PREFIX)
+    {
         return true;
     }
     super::supported_providers()
@@ -1994,5 +2008,31 @@ mod tests {
         assert_eq!(restarted.providers()[0].name, "External Edit");
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rejects_shared_keyring_namespace_entries() {
+        for reserved in [
+            "github",
+            "web_search_tavily",
+            "web_search_brave",
+            "web_search_exa",
+            "web_search_custom",
+        ] {
+            assert!(
+                is_reserved_or_builtin_id(reserved),
+                "shared keyring entry '{reserved}' must be reserved"
+            );
+            let err = validate_provider_id(reserved, Some("providers[0].id".to_string()))
+                .expect_err("shared keyring id must be rejected");
+            assert_eq!(err.code, "reserved_id");
+
+            let raw = format!(
+                r#"{{"version":1,"providers":[{{"id":"{reserved}","name":"Collision","baseUrl":"https://gw.example.com/v1"}}]}}"#
+            );
+            let import_err =
+                parse_and_validate_json(&raw).expect_err("import must reject shared keyring id");
+            assert_eq!(import_err.code, "reserved_id");
+        }
     }
 }

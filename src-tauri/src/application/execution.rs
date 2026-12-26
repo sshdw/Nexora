@@ -427,6 +427,17 @@ impl<'a> RequestExecutionService<'a> {
         if let Some(personal_spec) =
             crate::infrastructure::providers::personal::find_active_provider(provider)
         {
+            // Verify destination credential binding on the exact spec snapshot
+            // used to construct this executor so separate resolve_credential() +
+            // resolve_executor_for() callers (agent runs, tasks, context) fail
+            // closed if the destination changed concurrently between calls.
+            if !super::personal_providers::is_credential_binding_valid(self.db, &personal_spec) {
+                super::discovery::on_connection_invalidated(provider);
+                return Err(RequestError::InvalidCompatEndpoint {
+                    reason: "provider destination changed; reconnect API key before sending"
+                        .to_string(),
+                });
+            }
             let chat_url = personal_spec.effective_chat_url();
             let (_, pinned_host) =
                 crate::infrastructure::providers::personal::validate_and_pin_personal_endpoint(
