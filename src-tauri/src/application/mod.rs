@@ -31,6 +31,7 @@ pub mod conversations;
 pub mod data_management;
 pub mod debt;
 pub mod dep_inventory;
+pub mod discovery;
 pub mod execution;
 pub mod export;
 pub mod flags;

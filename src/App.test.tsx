@@ -56,6 +56,7 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
     capabilities: [] as ConnectionModelCapabilities[],
     promptSkills: [] as PromptSkill[],
     pendingTurn: null as Promise<void> | null,
+    denied: false,
     pendingCompatStatus: null as Promise<CompatStatus> | null,
     workspaceConfigured: false,
     pendingRevert: null as Promise<void> | null,
@@ -147,6 +148,14 @@ const { mockInvoke, mockListen, state } = vi.hoisted(() => {
           else state.settings.set(key, value);
           return null;
         }
+        case "list_connection_discovery_states":
+          return state.denied ? [{
+            connection_id: "openai", auth_kind: "remote_api_key", status: "offline",
+            authorization_failure: "rejected_credentials", completeness: "none",
+            discovered_count: 0, is_stale: false, origin_requires_reconnect: false,
+            identity: { connection_id: "openai", protocol: "openai", credential_generation: 1,
+              account_scope: "default", normalized_destination: "https://api.openai.com/v1/models" },
+          }] : [];
         case "list_model_capabilities":
           return JSON.parse(JSON.stringify(state.capabilities));
         case "get_model_capabilities": {
@@ -360,6 +369,7 @@ beforeEach(() => {
   mockInvoke.mockClear();
   mockListen.mockClear();
   state.pendingTurn = null;
+  state.denied = false;
   state.pendingCompatStatus = null;
   state.workspaceConfigured = false;
   state.pendingRevert = null;
@@ -615,6 +625,28 @@ describe("App — ModelPicker connectionGroups & selectConnectionModel integrati
 
   afterAll(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("blocks Enter in the selected denied conversation and draft while preserving the selection", async () => {
+    state.denied = true;
+    render(<App />);
+    const field = await screen.findByRole("textbox", { name: "Message" });
+    const picker = await screen.findByRole("button", { name: "Agent mode and model" });
+    fireEvent.click(picker);
+    expect(await screen.findByRole("option", { name: "claude-sonnet-4" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "gpt-5.2" })).toBeNull();
+    fireEvent.keyDown(picker, { key: "Escape" });
+    fireEvent.change(field, { target: { value: "draft" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Close Test conversation" }));
+    const draft = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.change(draft, { target: { value: "another draft" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    await act(async () => {});
+    expect(mockInvoke.mock.calls.filter(([cmd]) =>
+      ["create_conversation", "start_agent_run", "send_message"].includes(cmd))).toHaveLength(0);
+    expect(state.settings.get("provider.selected")).toBe("openai");
+    expect(state.settings.get("provider.model")).toBe("gpt-5.2");
   });
 
   it("surfaces openai_compat and discovered models in ModelPicker and resolves capabilities with the new connectionId", async () => {

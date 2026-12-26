@@ -9,7 +9,7 @@ use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOu
 
 use super::{
     is_valid_local_model_id, DiscoveredLocalModel, LocalDiscoveryError, ValidatedLocalEndpoint,
-    LOCAL_DISCOVERY_CONNECT_TIMEOUT, LOCAL_DISCOVERY_TIMEOUT,
+    LOCAL_DISCOVERY_CONNECT_TIMEOUT,
 };
 
 /// Derive `/v1/models` (or preserve an explicit `/v1` or `/models` path) from
@@ -31,24 +31,26 @@ pub(crate) fn generic_models_url(base_url: &str) -> String {
 pub(crate) fn discover_generic_local_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
+    token: &CancellationToken,
+    deadline: std::time::Instant,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let models_url = generic_models_url(&endpoint.base_url);
     let client = HttpClient::with_local_policy(
         LOCAL_DISCOVERY_CONNECT_TIMEOUT,
         endpoint.pinned_host.clone(),
     );
-    let token = CancellationToken::new();
+
     let cred = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);
 
     let outcome = client
         .get_json_probe_with_timeouts(
-            &token,
+            token,
             &models_url,
             cred,
             &[],
             &[],
             LOCAL_DISCOVERY_CONNECT_TIMEOUT,
-            LOCAL_DISCOVERY_TIMEOUT,
+            super::remaining(deadline)?,
         )
         .map_err(LocalDiscoveryError::Transport)?;
 
@@ -56,9 +58,11 @@ pub(crate) fn discover_generic_local_models(
         PostOutcome::Success(bytes) => {
             let items = parse_openai_models_metadata(&bytes)
                 .map_err(|_| LocalDiscoveryError::UnexpectedResponse)?;
+            if items.iter().any(|m| !is_valid_local_model_id(&m.model_id)) {
+                return Err(LocalDiscoveryError::UnexpectedResponse);
+            }
             Ok(items
                 .into_iter()
-                .filter(|m| is_valid_local_model_id(&m.model_id))
                 .map(|metadata| DiscoveredLocalModel {
                     model_id: metadata.model_id.clone(),
                     display_name: None,
@@ -68,7 +72,7 @@ pub(crate) fn discover_generic_local_models(
                 .collect())
         }
         PostOutcome::Failure(snapshot) => Err(match snapshot.status {
-            401 | 403 => LocalDiscoveryError::AuthFailed,
+            401 => LocalDiscoveryError::AuthFailed,
             status => LocalDiscoveryError::HttpStatus(status),
         }),
     }

@@ -7,16 +7,23 @@
 //! All HTTP errors are mapped to secret-free categories; credentials and raw
 //! URLs/error bodies never leave this module.
 
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::collections::{BTreeMap, HashSet};
+use std::time::{Duration, Instant};
 
 use nexora_core::provider::{CancellationToken, ExecutorError};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use super::catalog::openai::find_preset;
 use super::transport::{Credential, HttpClient, PostOutcome, TransportProbeError};
 
 pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
+/// Hard upper bound on `/models` pagination requests per discovery pass.
+pub(crate) const MAX_DISCOVERY_PAGES: usize = 10;
+/// Maximum `Retry-After` delay (seconds) we will sleep in-band for a single
+/// bounded retry on HTTP 429; longer waits surface `RateLimited` immediately.
+const MAX_INBAND_429_RETRY_SECS: u64 = 2;
+const CANCEL_SLEEP_SLICE: Duration = Duration::from_millis(20);
 
 /// Documented token-window accounting semantics for a model's context limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -97,10 +104,45 @@ impl ApiModelMetadata {
     }
 }
 
-/// Secret-free outcome error for connection diagnostic probes.
+/// Check all free-form values before publication. Effort evidence is already
+/// ASCII-normalized, so compare normalized values for both IDs and evidence.
+pub(crate) fn reflects_sensitive_value(
+    row: &ApiModelMetadata,
+    credential: Option<&str>,
+    headers: &[(String, String)],
+) -> bool {
+    credential
+        .into_iter()
+        .chain(headers.iter().map(|(_, value)| value.as_str()))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .any(|value| {
+            let normalized = value.to_ascii_lowercase();
+            std::iter::once(&row.model_id)
+                .chain(row.supported_efforts.iter().flatten())
+                .chain(row.reported_effort_evidence.iter().flatten())
+                .any(|field| field.to_ascii_lowercase().contains(&normalized))
+        })
+}
+
+#[must_use]
+pub(crate) fn is_public_listing(id: &str, url: &str) -> bool {
+    is_public_discovery_endpoint(id) || is_public_discovery_url(url)
+}
+
+/// Secret-free outcome error for connection diagnostic probes and discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MetadataProbeError {
+    /// HTTP 401 or missing required credential.
     AuthFailed,
+    /// HTTP 403 (forbidden scope, organization restriction, or entitlement block).
+    Forbidden,
+    /// HTTP 404 / 405 / 501 (provider does not support or disabled `/models` listing).
+    UnsupportedDiscovery,
+    /// HTTP 429 (rate limited, with optional `Retry-After` hint in seconds).
+    RateLimited {
+        retry_after_secs: Option<u64>,
+    },
     Timeout,
     DnsOrProxy,
     TlsError,
@@ -108,6 +150,8 @@ pub(crate) enum MetadataProbeError {
     HttpStatus(u16),
     UnexpectedResponse,
     InvalidConfig,
+    CredentialUnavailable,
+    Cancelled,
 }
 
 impl From<TransportProbeError> for MetadataProbeError {
@@ -116,9 +160,81 @@ impl From<TransportProbeError> for MetadataProbeError {
             TransportProbeError::Timeout => Self::Timeout,
             TransportProbeError::TlsError => Self::TlsError,
             TransportProbeError::NotRunning => Self::NotRunning,
-            TransportProbeError::DnsOrProxy | TransportProbeError::Cancelled => Self::DnsOrProxy,
+            TransportProbeError::DnsOrProxy => Self::DnsOrProxy,
+            TransportProbeError::Cancelled => Self::Cancelled,
         }
     }
+}
+
+/// Whether a `/models` discovery pass retrieved an authoritative complete list
+/// or stopped early with only a partial subset of pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DiscoveryCompleteness {
+    /// All pages completed cleanly (including an authoritative empty list `[]`).
+    Complete,
+    /// Pagination stopped early due to a later-page failure, missing cursor, or page cap.
+    Partial,
+}
+
+/// Structured result of one bounded, cancellable zero-token `/models` discovery pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiscoveryFetchOutcome {
+    pub items: Vec<ApiModelMetadata>,
+    pub completeness: DiscoveryCompleteness,
+    pub pages_fetched: usize,
+    pub truncated_error: Option<MetadataProbeError>,
+    /// True when the contacted `/models` endpoint is a known public catalog
+    /// whose HTTP 200 does NOT validate account credentials.
+    pub is_public_catalog: bool,
+}
+
+/// Built-in providers whose `/models` endpoints serve public unauthenticated
+/// catalogs: an HTTP 200 proves catalog reachability only, never key validity.
+#[must_use]
+pub(crate) fn is_public_discovery_endpoint(connection_id: &str) -> bool {
+    matches!(connection_id, "nvidia" | "openrouter" | "opencode_zen")
+}
+
+/// True when `raw_url` targets a known public unauthenticated catalog host.
+#[must_use]
+pub(crate) fn is_public_discovery_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "integrate.api.nvidia.com" | "openrouter.ai" | "opencode.ai"
+    )
+}
+
+/// Normalize a validated endpoint URL into a canonical, secret-free destination
+/// identifier (`scheme://host[:non_default_port]/path` with no userinfo, query,
+/// fragment, or trailing slash). Returns `None` for invalid or userinfo-bearing URLs.
+#[must_use]
+pub(crate) fn normalize_discovery_destination(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let port_part = match parsed.port() {
+        Some(port) => format!(":{port}"),
+        None => String::new(),
+    };
+    let path = parsed.path().trim_end_matches('/');
+    Some(format!("{scheme}://{host}{port_part}{path}"))
 }
 
 /// Derive an OpenAI-style `/models` URL from a `/chat/completions` or base URL.
@@ -134,141 +250,195 @@ pub(crate) fn openai_models_url(chat_or_base_url: &str) -> String {
     }
 }
 
-/// Fetch zero-token model metadata from the provider's `/models` endpoint.
-///
-/// `compat_chat_url` is required when `connection_id == "openai_compat"`.
-pub(crate) fn fetch_connection_metadata(
+/// Resolve the canonical zero-token discovery URL for a remote provider
+/// (without performing any HTTP). Returns `None` for unconfigured or unknown
+/// providers (including `openai_compat` without a valid `compat_chat_url`).
+#[must_use]
+pub(crate) fn resolve_remote_discovery_url(
     connection_id: &str,
-    credential: &str,
     compat_chat_url: Option<&str>,
-    compat_headers: &[(String, String)],
-) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
-    let client = HttpClient::new();
-    let token = CancellationToken::new();
+) -> Option<String> {
     match connection_id {
-        "anthropic" => {
-            let outcome = client.get_json(
-                &token,
-                "https://api.anthropic.com/v1/models",
-                Some(Credential::Header {
-                    name: "x-api-key",
-                    value: credential,
-                }),
-                &[("anthropic-version", "2023-06-01")],
-                &[],
-                Some(METADATA_TIMEOUT),
-            )?;
-            handle_get_outcome(outcome, parse_anthropic_models_metadata)
-        }
-        "gemini" => {
-            let outcome = client.get_json(
-                &token,
-                "https://generativelanguage.googleapis.com/v1beta/models",
-                Some(Credential::Header {
-                    name: "x-goog-api-key",
-                    value: credential,
-                }),
-                &[],
-                &[],
-                Some(METADATA_TIMEOUT),
-            )?;
-            handle_get_outcome(outcome, parse_gemini_models_metadata)
-        }
-        _ => {
-            let (endpoint, preset_headers): (String, &[(&str, &str)]) = match connection_id {
-                "openai" => ("https://api.openai.com/v1/models".to_string(), &[]),
-                "openai_compat" => match compat_chat_url {
-                    Some(url) if !url.trim().is_empty() => (openai_models_url(url), &[]),
-                    _ => return Err(ExecutorError::InvalidRequest),
-                },
-                other => match find_preset(other) {
-                    Some(preset) => (openai_models_url(preset.endpoint), preset.extra_headers),
-                    None => return Err(ExecutorError::InvalidRequest),
-                },
-            };
-            let outcome = client.get_json(
-                &token,
-                &endpoint,
-                Some(Credential::Bearer(credential)),
-                preset_headers,
-                compat_headers,
-                Some(METADATA_TIMEOUT),
-            )?;
-            handle_get_outcome(outcome, parse_openai_models_metadata)
+        "anthropic" => Some("https://api.anthropic.com/v1/models".to_string()),
+        "gemini" => Some("https://generativelanguage.googleapis.com/v1beta/models".to_string()),
+        "openai" => Some("https://api.openai.com/v1/models".to_string()),
+        "openai_compat" => compat_chat_url
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(openai_models_url),
+        other => find_preset(other).map(|preset| openai_models_url(preset.endpoint)),
+    }
+}
+
+/// Parsed single page from a provider `/models` response.
+struct ParsedMetadataPage {
+    items: Vec<ApiModelMetadata>,
+    next_cursor: Option<String>,
+    /// True when the response advertised more pages (`has_more: true`) without
+    /// providing a usable cursor, forcing `DiscoveryCompleteness::Partial`.
+    incomplete_without_cursor: bool,
+}
+
+type MetadataRequest<'a> = (
+    String,
+    Option<Credential<'a>>,
+    &'static [(&'static str, &'static str)],
+    &'a [(String, String)],
+    PaginationParam,
+    PageParser,
+);
+
+type PageParser = fn(&[u8]) -> Result<ParsedMetadataPage, ExecutorError>;
+
+#[derive(Clone, Copy)]
+enum PaginationParam {
+    OpenAiAfter,
+    AnthropicAfterId,
+    GeminiPageToken,
+}
+
+impl PaginationParam {
+    const fn query_key(self) -> &'static str {
+        match self {
+            Self::OpenAiAfter => "after",
+            Self::AnthropicAfterId => "after_id",
+            Self::GeminiPageToken => "pageToken",
         }
     }
 }
 
-fn handle_get_outcome(
-    outcome: PostOutcome,
-    parser: fn(&[u8]) -> Result<Vec<ApiModelMetadata>, ExecutorError>,
-) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
-    match outcome {
-        PostOutcome::Success(bytes) => parser(&bytes),
-        PostOutcome::Failure(snapshot) => Err(super::transport::map_http_error(
-            snapshot.status,
-            snapshot.retry_after_secs,
-            snapshot.is_context_length_exceeded,
-        )),
-    }
+fn append_cursor_same_origin(
+    base_url: &str,
+    param: PaginationParam,
+    cursor: &str,
+) -> Result<String, MetadataProbeError> {
+    let mut parsed = Url::parse(base_url).map_err(|_| MetadataProbeError::InvalidConfig)?;
+    parsed
+        .query_pairs_mut()
+        .append_pair(param.query_key(), cursor);
+    Ok(parsed.into())
 }
 
-fn handle_probe_outcome(
-    outcome: PostOutcome,
-    parser: fn(&[u8]) -> Result<Vec<ApiModelMetadata>, ExecutorError>,
-) -> Result<Vec<ApiModelMetadata>, MetadataProbeError> {
-    match outcome {
-        PostOutcome::Success(bytes) => {
-            parser(&bytes).map_err(|_| MetadataProbeError::UnexpectedResponse)
+fn sleep_cancellable_slice(token: &CancellationToken, duration: Duration) -> bool {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        if token.is_cancelled() {
+            return false;
         }
-        PostOutcome::Failure(snapshot) => match snapshot.status {
-            401 | 403 => Err(MetadataProbeError::AuthFailed),
-            status => Err(MetadataProbeError::HttpStatus(status)),
-        },
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(CANCEL_SLEEP_SLICE));
+    }
+    !token.is_cancelled()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_single_page_bounded(
+    client: &HttpClient,
+    token: &CancellationToken,
+    url: &str,
+    credential: Option<Credential<'_>>,
+    extra_headers: &[(&'static str, &'static str)],
+    extra_headers_owned: &[(String, String)],
+    deadline: Instant,
+    parser: PageParser,
+) -> Result<ParsedMetadataPage, MetadataProbeError> {
+    let mut attempts = 0u32;
+    loop {
+        if token.is_cancelled() {
+            return Err(MetadataProbeError::Cancelled);
+        }
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        if timeout.is_zero() {
+            return Err(MetadataProbeError::Timeout);
+        }
+        let outcome = client.get_json_probe(
+            token,
+            url,
+            credential,
+            extra_headers,
+            extra_headers_owned,
+            timeout,
+        )?;
+        match outcome {
+            PostOutcome::Success(bytes) => {
+                return parser(&bytes).map_err(|_| MetadataProbeError::UnexpectedResponse);
+            }
+            PostOutcome::Failure(snapshot) => match snapshot.status {
+                401 => return Err(MetadataProbeError::AuthFailed),
+                403 => return Err(MetadataProbeError::Forbidden),
+                404 | 405 | 501 => return Err(MetadataProbeError::UnsupportedDiscovery),
+                429 => {
+                    let retry_after = snapshot.retry_after_secs;
+                    if attempts == 0
+                        && retry_after.is_some_and(|secs| {
+                            secs <= MAX_INBAND_429_RETRY_SECS
+                                && Instant::now() + Duration::from_secs(secs) < deadline
+                        })
+                    {
+                        attempts += 1;
+                        let wait = Duration::from_secs(retry_after.unwrap_or(1));
+                        if !sleep_cancellable_slice(token, wait) {
+                            return Err(MetadataProbeError::Cancelled);
+                        }
+                        continue;
+                    }
+                    return Err(MetadataProbeError::RateLimited {
+                        retry_after_secs: retry_after,
+                    });
+                }
+                status => return Err(MetadataProbeError::HttpStatus(status)),
+            },
+        }
     }
 }
 
-/// Probe a provider's zero-token `/models` endpoint with a 10s connect and
-/// request timeout, classifying every transport/HTTP failure into a secret-free
-/// [`MetadataProbeError`].
-pub(crate) fn probe_connection_metadata(
+/// Bounded, cancellable, redirect-free zero-token `/models` discovery with
+/// same-origin pagination, partial-page detection, and public-catalog tagging.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn discover_connection_metadata_cancellable(
+    token: &CancellationToken,
     connection_id: &str,
     credential: Option<&str>,
     compat_chat_url: Option<&str>,
     compat_headers: &[(String, String)],
-) -> Result<Vec<ApiModelMetadata>, MetadataProbeError> {
-    let client = HttpClient::new();
-    let token = CancellationToken::new();
-    match connection_id {
+    timeout: Duration,
+) -> Result<DiscoveryFetchOutcome, MetadataProbeError> {
+    if token.is_cancelled() {
+        return Err(MetadataProbeError::Cancelled);
+    }
+
+    let (base_endpoint, cred_placement, preset_headers, owned_headers, pagination, parser): MetadataRequest<'_> = match connection_id {
         "anthropic" => {
-            let cred = credential.ok_or(MetadataProbeError::AuthFailed)?;
-            let outcome = client.get_json_probe(
-                &token,
-                "https://api.anthropic.com/v1/models",
+            let cred = credential
+                .filter(|c| !c.is_empty())
+                .ok_or(MetadataProbeError::AuthFailed)?;
+            (
+                "https://api.anthropic.com/v1/models".to_string(),
                 Some(Credential::Header {
                     name: "x-api-key",
                     value: cred,
                 }),
                 &[("anthropic-version", "2023-06-01")],
                 &[],
-                METADATA_TIMEOUT,
-            )?;
-            handle_probe_outcome(outcome, parse_anthropic_models_metadata)
+                PaginationParam::AnthropicAfterId,
+                parse_anthropic_models_page,
+            )
         }
         "gemini" => {
-            let cred = credential.ok_or(MetadataProbeError::AuthFailed)?;
-            let outcome = client.get_json_probe(
-                &token,
-                "https://generativelanguage.googleapis.com/v1beta/models",
+            let cred = credential
+                .filter(|c| !c.is_empty())
+                .ok_or(MetadataProbeError::AuthFailed)?;
+            (
+                "https://generativelanguage.googleapis.com/v1beta/models".to_string(),
                 Some(Credential::Header {
                     name: "x-goog-api-key",
                     value: cred,
                 }),
                 &[],
                 &[],
-                METADATA_TIMEOUT,
-            )?;
-            handle_probe_outcome(outcome, parse_gemini_models_metadata)
+                PaginationParam::GeminiPageToken,
+                parse_gemini_models_page,
+            )
         }
         _ => {
             let (endpoint, preset_headers): (String, &[(&str, &str)]) = match connection_id {
@@ -282,27 +452,142 @@ pub(crate) fn probe_connection_metadata(
                     None => return Err(MetadataProbeError::InvalidConfig),
                 },
             };
-            let bearer = credential.map(Credential::Bearer);
+            let bearer = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);
             if connection_id != "openai_compat" && bearer.is_none() {
                 return Err(MetadataProbeError::AuthFailed);
             }
-            let outcome = client.get_json_probe(
-                &token,
-                &endpoint,
+            (
+                endpoint,
                 bearer,
                 preset_headers,
                 compat_headers,
-                METADATA_TIMEOUT,
-            )?;
-            handle_probe_outcome(outcome, parse_openai_models_metadata)
+                PaginationParam::OpenAiAfter,
+                parse_openai_models_page,
+            )
         }
+    };
+
+    // Validate destination URL before dispatching any HTTP request.
+    if normalize_discovery_destination(&base_endpoint).is_none() {
+        return Err(MetadataProbeError::InvalidConfig);
+    }
+
+    let is_public_catalog = is_public_listing(connection_id, &base_endpoint);
+
+    // Public listings require no bearer token. An arbitrary compatible server
+    // may ignore the Authorization header, so its list alone cannot verify a key.
+    let cred_placement = if is_public_catalog {
+        None
+    } else {
+        cred_placement
+    };
+    let is_public_catalog = is_public_catalog || connection_id == "openai_compat";
+    let client = HttpClient::new();
+    let mut collected: Vec<ApiModelMetadata> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_cursors: HashSet<String> = HashSet::new();
+    let mut current_url = base_endpoint.clone();
+    let mut pages_fetched = 0usize;
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        let page = match fetch_single_page_bounded(
+            &client,
+            token,
+            &current_url,
+            cred_placement,
+            preset_headers,
+            owned_headers,
+            deadline,
+            parser,
+        ) {
+            Ok(page) => page,
+            Err(err) => {
+                // Page 1 errors, cancellations, and auth rejections abort the whole pass.
+                if pages_fetched == 0
+                    || matches!(
+                        err,
+                        MetadataProbeError::Cancelled
+                            | MetadataProbeError::AuthFailed
+                            | MetadataProbeError::Forbidden
+                    )
+                {
+                    return Err(err);
+                }
+                // Page 2+ transient/format failures preserve already-fetched models as Partial.
+                return Ok(DiscoveryFetchOutcome {
+                    items: collected,
+                    completeness: DiscoveryCompleteness::Partial,
+                    pages_fetched,
+                    truncated_error: Some(err),
+                    is_public_catalog,
+                });
+            }
+        };
+
+        pages_fetched += 1;
+        for item in page.items {
+            if !nexora_core::config::is_valid_custom_model_id(&item.model_id)
+                || item.model_id == "__custom__"
+                || reflects_sensitive_value(&item, credential, compat_headers)
+                || seen_ids.len() >= 4096
+            {
+                return Ok(DiscoveryFetchOutcome {
+                    items: collected,
+                    completeness: DiscoveryCompleteness::Partial,
+                    pages_fetched,
+                    truncated_error: Some(MetadataProbeError::UnexpectedResponse),
+                    is_public_catalog,
+                });
+            }
+            if seen_ids.insert(item.model_id.clone()) {
+                collected.push(item);
+            }
+        }
+
+        if page.incomplete_without_cursor {
+            return Ok(DiscoveryFetchOutcome {
+                items: collected,
+                completeness: DiscoveryCompleteness::Partial,
+                pages_fetched,
+                truncated_error: None,
+                is_public_catalog,
+            });
+        }
+
+        let Some(cursor) = page.next_cursor else {
+            return Ok(DiscoveryFetchOutcome {
+                items: collected,
+                completeness: DiscoveryCompleteness::Complete,
+                pages_fetched,
+                truncated_error: None,
+                is_public_catalog,
+            });
+        };
+
+        if pages_fetched >= MAX_DISCOVERY_PAGES || !seen_cursors.insert(cursor.clone()) {
+            return Ok(DiscoveryFetchOutcome {
+                items: collected,
+                completeness: DiscoveryCompleteness::Partial,
+                pages_fetched,
+                truncated_error: None,
+                is_public_catalog,
+            });
+        }
+
+        current_url = append_cursor_same_origin(&base_endpoint, pagination, &cursor)?;
     }
 }
 
 #[derive(Deserialize)]
 struct OpenAiModelsRoot {
-    #[serde(default)]
     data: Vec<OpenAiModelEntry>,
+    #[serde(default)]
+    has_more: Option<bool>,
+    #[serde(default)]
+    last_id: Option<String>,
+    #[serde(default)]
+    next_page: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -686,18 +971,49 @@ fn map_openai_entry(entry: OpenAiModelEntry) -> ApiModelMetadata {
     }
 }
 
-/// Parse `OpenAI` / `OpenRouter` / `Mistral` / `OpenCode Zen` / vLLM / compat `/v1/models` JSON payloads.
-pub(crate) fn parse_openai_models_metadata(
-    bytes: &[u8],
-) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
+fn parse_openai_models_page(bytes: &[u8]) -> Result<ParsedMetadataPage, ExecutorError> {
     let parsed: OpenAiModelsRoot =
         serde_json::from_slice(bytes).map_err(|_| ExecutorError::UnexpectedResponse)?;
-    Ok(parsed
+    if parsed.data.iter().any(|entry| entry.id.trim().is_empty()) {
+        return Err(ExecutorError::UnexpectedResponse);
+    }
+    let items: Vec<ApiModelMetadata> = parsed
         .data
         .into_iter()
         .filter(|e| !e.id.trim().is_empty())
         .map(map_openai_entry)
-        .collect())
+        .collect();
+    let explicit_cursor = parsed
+        .last_id
+        .as_deref()
+        .or(parsed.next_page.as_deref())
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(ToOwned::to_owned);
+    let has_more = parsed.has_more == Some(true) || parsed.next_page.is_some();
+    let next_cursor = if has_more {
+        explicit_cursor.or_else(|| items.last().map(|i| i.model_id.clone()))
+    } else {
+        None
+    };
+    let incomplete_without_cursor = has_more && next_cursor.is_none();
+    Ok(ParsedMetadataPage {
+        items,
+        next_cursor,
+        incomplete_without_cursor,
+    })
+}
+
+/// Parse `OpenAI` / `OpenRouter` / `Mistral` / `OpenCode Zen` / vLLM / compat `/v1/models` JSON payloads.
+pub(crate) fn parse_openai_models_metadata(
+    bytes: &[u8],
+) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
+    let page = parse_openai_models_page(bytes)?;
+    if page.incomplete_without_cursor || page.next_cursor.is_some() {
+        // Single-page local adapters cannot treat an incomplete page as a replacement.
+        return Err(ExecutorError::UnexpectedResponse);
+    }
+    Ok(page.items)
 }
 
 #[derive(Deserialize)]
@@ -817,15 +1133,16 @@ struct AnthropicCapabilities {
     effort: Option<AnthropicEffortCapabilities>,
 }
 
-/// Parse Anthropic `/v1/models` JSON payloads.
+/// Parse Anthropic `/v1/models` JSON payloads (single page with pagination cursor).
 #[allow(clippy::too_many_lines)]
-pub(crate) fn parse_anthropic_models_metadata(
-    bytes: &[u8],
-) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
+fn parse_anthropic_models_page(bytes: &[u8]) -> Result<ParsedMetadataPage, ExecutorError> {
     #[derive(Deserialize)]
     struct Root {
-        #[serde(default)]
         data: Vec<Entry>,
+        #[serde(default)]
+        has_more: Option<bool>,
+        #[serde(default)]
+        last_id: Option<String>,
     }
     #[derive(Deserialize)]
     struct Entry {
@@ -852,7 +1169,10 @@ pub(crate) fn parse_anthropic_models_metadata(
 
     let parsed: Root =
         serde_json::from_slice(bytes).map_err(|_| ExecutorError::UnexpectedResponse)?;
-    Ok(parsed
+    if parsed.data.iter().any(|entry| entry.id.trim().is_empty()) {
+        return Err(ExecutorError::UnexpectedResponse);
+    }
+    let items: Vec<ApiModelMetadata> = parsed
         .data
         .into_iter()
         .filter(|e| !e.id.trim().is_empty())
@@ -939,17 +1259,42 @@ pub(crate) fn parse_anthropic_models_metadata(
                 supports_tools,
             }
         })
-        .collect())
+        .collect();
+    let has_more = parsed.has_more == Some(true);
+    let next_cursor = if has_more {
+        parsed
+            .last_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| items.last().map(|i| i.model_id.clone()))
+    } else {
+        None
+    };
+    let incomplete_without_cursor = has_more && next_cursor.is_none();
+    Ok(ParsedMetadataPage {
+        items,
+        next_cursor,
+        incomplete_without_cursor,
+    })
 }
 
-/// Parse Gemini `/v1beta/models` JSON payloads.
-pub(crate) fn parse_gemini_models_metadata(
+/// Parse Anthropic `/v1/models` JSON payloads.
+#[cfg(test)]
+pub(crate) fn parse_anthropic_models_metadata(
     bytes: &[u8],
 ) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
+    parse_anthropic_models_page(bytes).map(|page| page.items)
+}
+
+/// Parse Gemini `/v1beta/models` JSON payloads (single page with `nextPageToken`).
+fn parse_gemini_models_page(bytes: &[u8]) -> Result<ParsedMetadataPage, ExecutorError> {
     #[derive(Deserialize)]
     struct Root {
-        #[serde(default)]
         models: Vec<Entry>,
+        #[serde(rename = "nextPageToken", default)]
+        next_page_token: Option<String>,
     }
     #[derive(Deserialize)]
     struct Entry {
@@ -966,7 +1311,14 @@ pub(crate) fn parse_gemini_models_metadata(
 
     let parsed: Root =
         serde_json::from_slice(bytes).map_err(|_| ExecutorError::UnexpectedResponse)?;
-    Ok(parsed
+    if parsed
+        .models
+        .iter()
+        .any(|entry| entry.name.trim_start_matches("models/").trim().is_empty())
+    {
+        return Err(ExecutorError::UnexpectedResponse);
+    }
+    let items = parsed
         .models
         .into_iter()
         .filter_map(|entry| {
@@ -1011,12 +1363,52 @@ pub(crate) fn parse_gemini_models_metadata(
                 supports_tools: non_generative_denial,
             })
         })
-        .collect())
+        .collect();
+    let next_cursor = parsed
+        .next_page_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(ToOwned::to_owned);
+    Ok(ParsedMetadataPage {
+        items,
+        next_cursor,
+        incomplete_without_cursor: false,
+    })
+}
+
+/// Parse Gemini `/v1beta/models` JSON payloads.
+#[cfg(test)]
+pub(crate) fn parse_gemini_models_metadata(
+    bytes: &[u8],
+) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
+    parse_gemini_models_page(bytes).map(|page| page.items)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_never_treats_invalid_payloads_or_incomplete_pages_as_empty_inventories() {
+        for raw in [
+            b"{}".as_slice(),
+            br#"{"error":"no list"}"#,
+            br#"{"data":[{"id":" "}]} "#,
+        ] {
+            assert!(parse_openai_models_page(raw).is_err());
+        }
+        assert!(parse_anthropic_models_page(b"{}").is_err());
+        assert!(parse_gemini_models_page(b"{}").is_err());
+        assert!(parse_openai_models_metadata(br#"{"data":[],"has_more":true}"#).is_err());
+        assert!(parse_openai_models_metadata(br#"{"data":[]}"#)
+            .unwrap()
+            .is_empty());
+        let partial = parse_openai_models_page(br#"{"data":[],"has_more":true}"#).unwrap();
+        assert!(partial.incomplete_without_cursor);
+        assert!(normalize_discovery_destination("https://example.org/v1?token=ignored").is_none());
+        assert!(normalize_discovery_destination("https://userinfo@example.org/v1").is_none());
+    }
 
     #[test]
     fn parses_openai_openrouter_models_metadata_zero_token() {

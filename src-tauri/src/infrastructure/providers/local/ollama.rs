@@ -14,13 +14,11 @@ use crate::infrastructure::providers::transport::{Credential, HttpClient, PostOu
 
 use super::{
     is_valid_local_model_id, root_base_url, DiscoveredLocalModel, LocalDiscoveryError,
-    ValidatedLocalEndpoint, LOCAL_DISCOVERY_CONNECT_TIMEOUT, LOCAL_DISCOVERY_TIMEOUT,
-    LOCAL_SHOW_TIMEOUT,
+    ValidatedLocalEndpoint, LOCAL_DISCOVERY_CONNECT_TIMEOUT, LOCAL_SHOW_TIMEOUT,
 };
 
 #[derive(Debug, Deserialize)]
 struct OllamaTagsRoot {
-    #[serde(default)]
     models: Vec<OllamaTagEntry>,
 }
 
@@ -172,9 +170,12 @@ pub(crate) fn parse_ollama_show(
 
 /// Discover Ollama models via `GET /api/tags` and enrich each model via
 /// digest-keyed `POST /api/show` cache.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn discover_ollama_models(
     endpoint: &ValidatedLocalEndpoint,
     credential: Option<&str>,
+    token: &CancellationToken,
+    deadline: std::time::Instant,
     show_cache: &mut HashMap<String, ApiModelMetadata>,
 ) -> Result<Vec<DiscoveredLocalModel>, LocalDiscoveryError> {
     let root = root_base_url(&endpoint.base_url);
@@ -184,18 +185,18 @@ pub(crate) fn discover_ollama_models(
         LOCAL_DISCOVERY_CONNECT_TIMEOUT,
         endpoint.pinned_host.clone(),
     );
-    let token = CancellationToken::new();
+
     let cred = credential.filter(|c| !c.is_empty()).map(Credential::Bearer);
 
     let outcome = client
         .get_json_probe_with_timeouts(
-            &token,
+            token,
             &tags_url,
             cred,
             &[],
             &[],
             LOCAL_DISCOVERY_CONNECT_TIMEOUT,
-            LOCAL_DISCOVERY_TIMEOUT,
+            super::remaining(deadline)?,
         )
         .map_err(LocalDiscoveryError::Transport)?;
 
@@ -203,7 +204,7 @@ pub(crate) fn discover_ollama_models(
         PostOutcome::Success(bytes) => bytes,
         PostOutcome::Failure(snapshot) => {
             return Err(match snapshot.status {
-                401 | 403 => LocalDiscoveryError::AuthFailed,
+                401 => LocalDiscoveryError::AuthFailed,
                 status => LocalDiscoveryError::HttpStatus(status),
             });
         }
@@ -213,15 +214,36 @@ pub(crate) fn discover_ollama_models(
     let mut discovered = Vec::with_capacity(entries.len());
 
     for entry in entries {
+        if token.is_cancelled() {
+            return Err(LocalDiscoveryError::Transport(
+                super::super::transport::TransportProbeError::Cancelled,
+            ));
+        }
+        super::remaining(deadline)?;
         let model_id = if entry.name.trim().is_empty() {
             entry.model.trim().to_string()
         } else {
             entry.name.trim().to_string()
         };
         if !is_valid_local_model_id(&model_id) {
-            continue;
+            return Err(LocalDiscoveryError::UnexpectedResponse);
         }
         let digest = entry.digest.trim().to_string();
+        if crate::infrastructure::providers::metadata::reflects_sensitive_value(
+            &ApiModelMetadata {
+                model_id: model_id.clone(),
+                ..ApiModelMetadata::default()
+            },
+            credential,
+            &[],
+        ) || credential.is_some_and(|key| {
+            !key.is_empty()
+                && digest
+                    .to_ascii_lowercase()
+                    .contains(&key.to_ascii_lowercase())
+        }) {
+            return Err(LocalDiscoveryError::UnexpectedResponse);
+        }
         let digest_opt = (!digest.is_empty()).then_some(digest.clone());
 
         let metadata = if let Some(cached) = digest_opt
@@ -238,14 +260,14 @@ pub(crate) fn discover_ollama_models(
                 serde_json::to_vec(&OllamaShowRequest { model: &model_id }).unwrap_or_default();
             let enriched = client
                 .post_json_probe_with_timeouts(
-                    &token,
+                    token,
                     &show_url,
                     cred,
                     &[],
                     &[],
                     &body,
                     LOCAL_DISCOVERY_CONNECT_TIMEOUT,
-                    LOCAL_SHOW_TIMEOUT,
+                    LOCAL_SHOW_TIMEOUT.min(super::remaining(deadline)?),
                 )
                 .ok()
                 .and_then(|res| match res {

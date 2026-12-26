@@ -235,6 +235,66 @@ export interface ConnectionModelCapabilities {
   field_provenance?: CapabilityFieldProvenance;
   heuristic_hints?: HeuristicCapabilityHints | null;
   has_manual_override: boolean;
+  /** Unix seconds when API metadata contributing to this model was fetched. */
+  fetched_at?: number | null;
+  /** True when cached API metadata survived a transient failure or exceeded TTL. */
+  is_stale?: boolean;
+}
+
+/** Authentication mechanism category for a connection (kept distinct per PR 04). */
+export type ConnectionAuthKind = "remote_api_key" | "oauth" | "local_server";
+
+/** Complete ten-state connection & credential discovery status taxonomy. */
+export type ConnectionDiscoveryStatus =
+  | "no_credentials"
+  | "saved"
+  | "checking"
+  | "catalog_reachable"
+  | "verified"
+  | "rejected_credentials"
+  | "forbidden_scope"
+  | "rate_limited"
+  | "offline"
+  | "unsupported_discovery";
+
+/** Completeness of the latest discovery attempt for a connection identity. */
+export type DiscoveryCompletenessState =
+  | "none"
+  | "complete"
+  | "partial"
+  | "unsupported";
+
+/** Strictly non-secret connection identity binding for discovery & cache entries. */
+export interface ConnectionIdentity {
+  connection_id: string;
+  normalized_destination: string;
+  credential_generation: number;
+  protocol: string;
+  account_scope: string;
+}
+
+/** Secret-free snapshot of a connection's discovery, freshness, and auth state. */
+export interface ConnectionDiscoverySnapshot {
+  connection_id: string;
+  auth_kind: ConnectionAuthKind;
+  identity: ConnectionIdentity;
+  status: ConnectionDiscoveryStatus;
+  authorization_failure?: "rejected_credentials" | "forbidden_scope" | null;
+  completeness: DiscoveryCompletenessState;
+  authoritative_models?: string[] | null;
+  discovered_count: number;
+  fetched_at?: number | null;
+  is_stale: boolean;
+  retry_after_secs?: number | null;
+  origin_requires_reconnect: boolean;
+  hint?: string | null;
+}
+
+/** Full result returned by `discover_provider_models` for atomic UI reconciliation. */
+export interface ConnectionDiscoveryOutcome {
+  snapshot: ConnectionDiscoverySnapshot;
+  capabilities: ConnectionModelCapabilities[];
+  discarded_stale: boolean;
 }
 
 export interface ModelCapabilityOverride {
@@ -306,6 +366,24 @@ export function refreshProviderModelMetadata(
   );
 }
 
+/** Return local-only (zero HTTP) connection discovery & credential status snapshots. */
+export function listConnectionDiscoveryStates(): Promise<
+  ConnectionDiscoverySnapshot[]
+> {
+  return invoke<ConnectionDiscoverySnapshot[]>(
+    "list_connection_discovery_states"
+  );
+}
+
+/** Run one bounded, cancellable, coalesced zero-token discovery for `connectionId`. */
+export function discoverProviderModels(
+  connectionId: string
+): Promise<ConnectionDiscoveryOutcome> {
+  return invoke<ConnectionDiscoveryOutcome>("discover_provider_models", {
+    connectionId,
+  });
+}
+
 /** Secret-free diagnostic category returned by `test_provider_connection`. */
 export type ConnectionTestCategory =
   | "ok"
@@ -323,6 +401,9 @@ export interface ConnectionTestResult {
   discovered_count: number;
   category: ConnectionTestCategory;
   hint: string;
+  auth_status?: ConnectionDiscoveryStatus;
+  completeness?: DiscoveryCompletenessState;
+  is_stale?: boolean;
 }
 
 /** Probe a provider connection with a 10s timeout and return secret-free diagnostics. */

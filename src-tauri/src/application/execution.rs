@@ -210,6 +210,10 @@ impl<'a> RequestExecutionService<'a> {
         }
     }
 
+    pub(crate) fn credential_source(&self) -> Arc<dyn CredentialSource> {
+        self.sources.credentials.clone()
+    }
+
     /// Resolve the credential for `provider` (Task 5.1 factoring): the
     /// provider-metadata lookup plus the FR-014 credential checks that
     /// [`Self::execute`] performs, exposed so the agent-run bridge can
@@ -249,9 +253,10 @@ impl<'a> RequestExecutionService<'a> {
             Err(err) => return Err(RequestError::Credential(err)),
             Ok(false) if keyless_local => return Ok(String::new()),
             Ok(false) => {
+                super::discovery::check_execution_credential(self.db, &provider.name, None);
                 return Err(RequestError::MissingCredentials {
                     name: provider.name,
-                })
+                });
             }
             Ok(true) => {}
         }
@@ -260,7 +265,14 @@ impl<'a> RequestExecutionService<'a> {
         //    only through the injected CredentialSource (FR-014). The value is
         //    never persisted, logged, or placed in any returned metadata.
         match self.sources.credentials.read(&provider.name) {
-            Ok(Some(secret)) => Ok(secret),
+            Ok(Some(secret)) => {
+                super::discovery::check_execution_credential(
+                    self.db,
+                    &provider.name,
+                    Some(&secret),
+                );
+                Ok(secret)
+            }
             Ok(None) | Err(CredentialError::StorageUnavailable) if keyless_local => {
                 Ok(String::new())
             }

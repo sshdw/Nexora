@@ -234,6 +234,7 @@ pub(crate) fn set_setting(
             "full access requires explicit user risk acknowledgment",
         ));
     }
+    let _guard = guard_endpoint_edit(db.inner(), &key, value.as_deref())?;
     SettingsService::new(db.inner())
         .write(&key, value.as_deref())
         .map_err(Into::into)
@@ -249,10 +250,25 @@ fn refuse_context_internal_setting(key: &str) -> Result<(), CommandError> {
     Ok(())
 }
 
+fn guard_endpoint_edit(
+    db: &Database,
+    key: &str,
+    value: Option<&str>,
+) -> Result<Option<std::sync::MutexGuard<'static, ()>>, CommandError> {
+    crate::application::discovery::guard_endpoint_edit(
+        db,
+        key,
+        value,
+        &crate::infrastructure::providers::credentials::CredentialStore,
+    )
+    .map_err(|message| CommandError::new(ErrorKind::InvalidInput, message))
+}
+
 /// Delete one setting by `key` (a no-op when it does not exist).
 #[tauri::command]
 pub(crate) fn delete_setting(key: String, db: State<'_, Database>) -> Result<(), CommandError> {
     refuse_context_internal_setting(&key)?;
+    let _guard = guard_endpoint_edit(db.inner(), &key, None)?;
     SettingsService::new(db.inner())
         .delete(&key)
         .map_err(Into::into)
@@ -293,6 +309,7 @@ pub(crate) fn save_scoped_setting(
             "setting scope must be 'personal' or 'project'",
         )
     })?;
+    let _guard = guard_endpoint_edit(db.inner(), key.trim(), value.as_deref())?;
     app_save_scoped_setting(
         db.inner(),
         None,

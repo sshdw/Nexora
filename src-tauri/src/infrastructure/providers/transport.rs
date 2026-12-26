@@ -477,80 +477,6 @@ impl HttpClient {
         }
     }
 
-    /// Perform a cancellable GET request for zero-token metadata endpoints.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ExecutorError::Network`] on transport failures or
-    /// [`ExecutorError::Cancelled`] when `token` fires.
-    pub(crate) fn get_json(
-        &self,
-        token: &CancellationToken,
-        url: &str,
-        credential: Option<Credential<'_>>,
-        extra_headers: &[(&'static str, &'static str)],
-        extra_headers_owned: &[(String, String)],
-        timeout: Option<Duration>,
-    ) -> Result<PostOutcome, ExecutorError> {
-        if token.is_cancelled() {
-            return Err(ExecutorError::Cancelled);
-        }
-        let client = self.inner.clone();
-        let url_owned = url.to_string();
-        let owned_cred = credential.map(OwnedCredential::from);
-        let extra = extra_headers.to_vec();
-        let extra_owned = extra_headers_owned.to_vec();
-        let (tx, rx) = mpsc::channel();
-        let handle = tauri::async_runtime::spawn(async move {
-            let outcome = get_once(
-                &client,
-                &url_owned,
-                owned_cred,
-                &extra,
-                &extra_owned,
-                timeout,
-            )
-            .await;
-            let _ = tx.send(outcome);
-        });
-        loop {
-            match rx.recv_timeout(FLIGHT_POLL_INTERVAL) {
-                Ok(outcome) => {
-                    if token.is_cancelled() {
-                        return Err(ExecutorError::Cancelled);
-                    }
-                    return match outcome {
-                        AttemptResult::Cancelled => Err(ExecutorError::Cancelled),
-                        AttemptResult::Network { .. } => Err(ExecutorError::Network),
-                        AttemptResult::Success(body) => Ok(PostOutcome::Success(body)),
-                        AttemptResult::FailureStatus {
-                            status,
-                            header_retry_after,
-                            body,
-                        } => Ok(PostOutcome::Failure(ErrorSnapshot {
-                            status,
-                            retry_after_secs: header_retry_after
-                                .or_else(|| extract_retry_after(&body)),
-                            is_context_length_exceeded: body_signals_context_length(status, &body),
-                        })),
-                    };
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    if token.is_cancelled() {
-                        handle.abort();
-                        return Err(ExecutorError::Cancelled);
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    if token.is_cancelled() {
-                        return Err(ExecutorError::Cancelled);
-                    }
-                    return Err(ExecutorError::Network);
-                }
-            }
-        }
-    }
-
     /// Send a single bounded `GET` diagnostic probe with both connect and
     /// request timeout, classifying transport errors into a secret-free
     /// [`TransportProbeError`] without ever surfacing URLs or raw bodies.
@@ -996,48 +922,6 @@ fn parse_retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<u64>
         .map(|secs| secs.min(MAX_RETRY_DELAY_SECS))
 }
 
-async fn get_once(
-    client: &reqwest::Client,
-    url: &str,
-    credential: Option<OwnedCredential>,
-    extra_headers: &[(&'static str, &'static str)],
-    extra_headers_owned: &[(String, String)],
-    timeout: Option<Duration>,
-) -> AttemptResult {
-    let builder = apply_request_auth_headers(
-        client.get(url).header("accept", "application/json"),
-        credential.as_ref(),
-        extra_headers,
-        extra_headers_owned,
-        timeout,
-    );
-    let response = match builder.send().await {
-        Ok(response) => response,
-        Err(err) => {
-            return AttemptResult::Network {
-                retryable: is_retryable_network_error(&err),
-            };
-        }
-    };
-    let status = response.status().as_u16();
-    if response.status().is_success() {
-        return match response.bytes().await {
-            Ok(bytes) => AttemptResult::Success(bytes.to_vec()),
-            Err(_) => AttemptResult::Network { retryable: true },
-        };
-    }
-    let header_retry_after = parse_retry_after_header(response.headers());
-    let body = match response.bytes().await {
-        Ok(bytes) => bounded_body(bytes.as_ref()),
-        Err(_) => Vec::new(),
-    };
-    AttemptResult::FailureStatus {
-        status,
-        header_retry_after,
-        body,
-    }
-}
-
 async fn get_once_probe(
     client: &reqwest::Client,
     url: &str,
@@ -1053,22 +937,37 @@ async fn get_once_probe(
         extra_headers_owned,
         Some(timeout),
     );
-    let response = match builder.send().await {
+    read_probe_response(builder).await
+}
+
+/// Apply the same streaming byte limits to inventory GETs and enrichment POSTs.
+async fn read_probe_response(
+    builder: reqwest::RequestBuilder,
+) -> Result<PostOutcome, TransportProbeError> {
+    let mut response = match builder.send().await {
         Ok(response) => response,
         Err(err) => return Err(classify_reqwest_probe_error(&err)),
     };
     let status = response.status().as_u16();
-    if response.status().is_success() {
-        return match response.bytes().await {
-            Ok(bytes) => Ok(PostOutcome::Success(bytes.to_vec())),
-            Err(err) => Err(classify_reqwest_probe_error(&err)),
-        };
+    let success = response.status().is_success();
+    let header_retry_after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    let limit = if success { 8 * 1024 * 1024 } else { 64 * 1024 };
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if body.len() + chunk.len() <= limit => body.extend_from_slice(&chunk),
+            Ok(Some(_)) if success => return Err(TransportProbeError::DnsOrProxy),
+            Err(err) if success => return Err(classify_reqwest_probe_error(&err)),
+            _ => break,
+        }
     }
-    let header_retry_after = parse_retry_after_header(response.headers());
-    let body = match response.bytes().await {
-        Ok(bytes) => bounded_body(bytes.as_ref()),
-        Err(_) => Vec::new(),
-    };
+    if success {
+        return Ok(PostOutcome::Success(body));
+    }
     Ok(PostOutcome::Failure(ErrorSnapshot {
         status,
         retry_after_secs: header_retry_after.or_else(|| extract_retry_after(&body)),
@@ -1096,27 +995,7 @@ async fn post_once_probe(
         extra_headers_owned,
         Some(timeout),
     );
-    let response = match builder.send().await {
-        Ok(response) => response,
-        Err(err) => return Err(classify_reqwest_probe_error(&err)),
-    };
-    let status = response.status().as_u16();
-    if response.status().is_success() {
-        return match response.bytes().await {
-            Ok(bytes) => Ok(PostOutcome::Success(bytes.to_vec())),
-            Err(err) => Err(classify_reqwest_probe_error(&err)),
-        };
-    }
-    let header_retry_after = parse_retry_after_header(response.headers());
-    let body = match response.bytes().await {
-        Ok(bytes) => bounded_body(bytes.as_ref()),
-        Err(_) => Vec::new(),
-    };
-    Ok(PostOutcome::Failure(ErrorSnapshot {
-        status,
-        retry_after_secs: header_retry_after.or_else(|| extract_retry_after(&body)),
-        is_context_length_exceeded: body_signals_context_length(status, &body),
-    }))
+    read_probe_response(builder).await
 }
 
 fn classify_reqwest_probe_error(err: &reqwest::Error) -> TransportProbeError {

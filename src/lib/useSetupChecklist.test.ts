@@ -44,6 +44,25 @@ function deferred<T>() {
 }
 
 describe("useSetupChecklist", () => {
+  it.each(["rejected_credentials", "forbidden_scope"] as const)(
+    "keeps Compatible incomplete after %s even if presence is ready",
+    (denial) => {
+      const name = "openai_compat";
+      const denied = provider(name, { discovery: {
+        connection_id: name, auth_kind: "remote_api_key", status: "offline",
+        authorization_failure: denial, completeness: "none", discovered_count: 0,
+        is_stale: false, origin_requires_reconnect: false,
+        identity: { connection_id: name, account_scope: "default", protocol: "openai",
+          normalized_destination: "https://example.org/v1/models", credential_generation: 1 },
+      } });
+      const options = { providers: [denied], compatReady: true, workspaceConfigured: false, workspaceRoot: null };
+      const { result, rerender } = renderHook(useSetupChecklist, { initialProps: options });
+      expect(result.current.providerDone).toBe(false);
+      rerender({ ...options, providers: [provider(name)] });
+      expect(result.current.providerDone).toBe(true);
+    }
+  );
+
   beforeEach(() => {
     window.localStorage.clear();
     gitInfoMock.mockReset();

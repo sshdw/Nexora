@@ -19,6 +19,8 @@ import {
   CHATGPT_PLAN_PROVIDER,
   LOCAL_PROVIDER_DEFAULT_URLS,
   isLocalProvider,
+  providerStatusLabel,
+  useLocalCredentialPresence,
   validateCompatBaseUrl,
   type CompatConfigLoadProblem,
   type LocalProviderId,
@@ -88,6 +90,10 @@ export default function ProviderSection({
   onScopeBlockedError,
 }: ProviderSectionProps) {
   const { t } = useStrings();
+  const selectedEntry = store.providers.find((p) => p.supported.name === selectedDefinition?.name);
+  const listed = selectedEntry?.discovery?.authoritative_models;
+  const savedModel = resolvedEntries?.["provider.model"]?.value ?? store.selectedModel;
+  const unavailable = !!savedModel && listed != null && !listed.includes(savedModel);
   const activeModelId = customActive
     ? customValue.trim()
     : (effectiveModel ?? "");
@@ -98,8 +104,7 @@ export default function ProviderSection({
             c.connection_id === selectedDefinition.name &&
             c.model_id === activeModelId
         ) ??
-        store.selectedCapabilities ??
-        null)
+        (store.selectedCapabilities?.connection_id === selectedDefinition.name && store.selectedCapabilities.model_id === activeModelId ? store.selectedCapabilities : null))
       : null;
 
   const [ctxDraft, setCtxDraft] = useState("");
@@ -111,6 +116,7 @@ export default function ProviderSection({
   const isCompat = selectedDefinition?.name === "openai_compat";
   const isPlan = selectedDefinition?.name === CHATGPT_PLAN_PROVIDER;
   const isLocalSelected = isLocalProvider(selectedDefinition?.name);
+  const retainedLocalKeys = useLocalCredentialPresence(store.providers, store.working);
   const localProviders = store.providers.filter(
     (entry): entry is typeof entry & { supported: SupportedProvider & { name: LocalProviderId } } =>
       isLocalProvider(entry.supported.name)
@@ -221,7 +227,7 @@ export default function ProviderSection({
     setLocalTestingId(id);
     try {
       if (localUrlDrafts[id] !== undefined && store.saveLocalEndpoint) {
-        await handleSaveLocalEndpoint(id);
+        if (!await handleSaveLocalEndpoint(id)) return;
       }
       const result = store.testLocalConnection
         ? await store.testLocalConnection(id, raw || null)
@@ -252,6 +258,7 @@ export default function ProviderSection({
         const saved = await handleSaveLocalEndpoint(id);
         if (!saved) return;
       }
+      setLocalTestResults((prev) => ({ ...prev, [id]: undefined }));
       await store.refreshModelMetadata(id);
     } finally {
       setLocalRefreshingId((current) => (current === id ? null : current));
@@ -316,13 +323,9 @@ export default function ProviderSection({
                   label: t("settings.selectProvider"),
                   disabled: true,
                 },
-                ...store.providers.map(({ supported, available }) => ({
-                  value: supported.name,
-                  label: `${supported.display_name}${
-                    available
-                      ? t("settings.readySuffix")
-                      : t("settings.notConnectedSuffix")
-                  }`,
+                ...store.providers.map((entry) => ({
+                  value: entry.supported.name,
+                  label: entry.supported.display_name + " · " + providerStatusLabel(entry, t),
                 })),
               ]}
               onChange={onProviderChange}
@@ -363,7 +366,7 @@ export default function ProviderSection({
                   ? "__custom__"
                   : (effectiveModel ?? selectedModels[0] ?? "")
               }
-              disabled={selectedModels.length === 0}
+              disabled={selectedModels.length === 0 && (!selectedDefinition || isPlan)}
               options={[
                 ...(selectedModels.length === 0
                   ? [
@@ -386,7 +389,7 @@ export default function ProviderSection({
                       )?.display_name) ||
                     model,
                 })),
-                ...(!isPlan && selectedModels.length > 0
+                ...(!isPlan && selectedDefinition
                   ? [{ value: "__custom__", label: t("settings.customOpt") }]
                   : []),
               ]}
@@ -395,7 +398,24 @@ export default function ProviderSection({
           </div>
         </div>
 
-        {!isPlan && customActive && selectedModels.length > 0 && (
+        {!isPlan && unavailable && selectedDefinition && (
+          <div className="nex-settings-row">
+            <p className="nex-settings-row-desc" role="status">
+              {t("settings.savedModelUnavailable", { model: savedModel })}
+            </p>
+            <div className="nex-capabilities-actions">
+              {listed[0] && <Button variant="secondary" size="sm" onClick={() => onModelSelect(listed[0])}>
+                {t("settings.switchToAvailableModel", { model: listed[0] })}
+              </Button>}
+              <Button variant="quiet" size="sm" disabled={selectedEntry?.checking}
+                onClick={() => void store.refreshModelMetadata(selectedDefinition.name)}>
+                {t("settings.retryDiscovery")}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {!isPlan && customActive && selectedDefinition && (
           <div className="nex-settings-row">
             <div className="nex-settings-row-info">
               <label className="nex-settings-row-title" htmlFor="model-custom">
@@ -454,6 +474,9 @@ export default function ProviderSection({
                   source: provenanceLabel(activeCapabilities.provenance),
                 })}
               </span>
+              {activeCapabilities.is_stale && (
+                <span className="nex-provider-meta-sub is-warn">{t("settings.capabilitiesStaleBadge")}</span>
+              )}
               <SettingSourceBadge
                 entry={resolvedEntries?.["provider.capability_overrides"]}
               />
@@ -563,7 +586,8 @@ export default function ProviderSection({
           <p className="nex-settings-hint">{t("settings.localRuntimesHint")}</p>
 
           <ul className="nex-local-runtime-list">
-            {localProviders.map(({ supported }) => {
+            {localProviders.map((entry) => {
+              const { supported } = entry;
               const id = supported.name;
               const draftUrl = getLocalEndpointValue(id);
               const trimmedUrl = draftUrl.trim();
@@ -574,15 +598,13 @@ export default function ProviderSection({
               const isDirty =
                 localUrlDrafts[id] !== undefined &&
                 trimmedUrl !== storedUrl.trim();
-              const testRes = localTestResults[id] ?? null;
+              const testRes = isDirty ? null : localTestResults[id] ?? null;
               const discoveredCount = (store.capabilities ?? []).filter(
                 (cap) => cap.connection_id === id
               ).length;
               const isTesting = localTestingId === id;
               const isRefreshing = localRefreshingId === id;
-              const isConnected = Boolean(
-                testRes?.ok || (!testRes && discoveredCount > 0)
-              );
+              const isConnected = !isDirty && !entry.discovery?.is_stale && entry.discovery?.status === "verified";
 
               return (
                 <li
@@ -602,7 +624,10 @@ export default function ProviderSection({
                         />
                       )}
                     </div>
-                    {discoveredCount > 0 && (
+                    {entry.discovery && !isDirty && (
+                      <span className="nex-provider-meta-sub">{providerStatusLabel(entry, t)}</span>
+                    )}
+                    {discoveredCount > 0 && !isDirty && (
                       <span className="nex-local-runtime-count">
                         {t("settings.localDiscoveredSummary", {
                           count: discoveredCount,
@@ -632,6 +657,16 @@ export default function ProviderSection({
                   />
 
                   <div className="nex-local-runtime-actions">
+                    {retainedLocalKeys.has(id) && (
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={store.working || isTesting || isRefreshing}
+                        onClick={() => void store.disconnect(id)}
+                      >
+                        {t("settings.statusSaved")} · {t("settings.disconnect")}
+                      </Button>
+                    )}
                     {isDirty && store.saveLocalEndpoint && (
                       <Button
                         variant="secondary"

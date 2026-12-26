@@ -718,7 +718,8 @@ export default function SettingsView({
         store.capabilities ?? [],
         selectedDefinition.name === "openai_compat"
           ? (compatFormConfig?.model ?? null)
-          : null
+          : null,
+        selected?.discovery
       )
     : [];
 

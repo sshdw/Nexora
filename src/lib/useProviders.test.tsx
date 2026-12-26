@@ -14,9 +14,10 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatGptOAuthStatus, CompatStatus } from "./tauri";
+import type { ChatGptOAuthStatus, CompatStatus, ConnectionDiscoveryOutcome, ConnectionDiscoveryStatus, ConnectionModelCapabilities } from "./tauri";
 
 import {
+  connectionBlocked,
   formatLocalGroupName,
   isCustomModelId,
   isLocalProvider,
@@ -87,6 +88,9 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
     nextSelectedProviderWrite: null as Promise<void> | null,
     nextSelectedModelWrite: null as Promise<void> | null,
     localConnectionFails: false,
+    snapshots: [] as ConnectionDiscoveryOutcome["snapshot"][],
+    nextSnapshotRead: null as Promise<void> | null,
+    discoveries: [] as Promise<ConnectionDiscoveryOutcome>[],
     refreshedByConnection: new Map<
       string,
       {
@@ -240,11 +244,20 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
             }
           );
         }
-        case "refresh_provider_model_metadata": {
+        case "list_connection_discovery_states": {
+          const pending = state.nextSnapshotRead;
+          if (pending) {
+            state.nextSnapshotRead = null;
+            await pending;
+          }
+          if (state.snapshots.length) return state.snapshots;
+          return state.supported.map(({ name }) =>
+            discoveryOutcome(name, [], state.credentialed.has(name) ? "saved" : "no_credentials").snapshot);
+        }
+        case "discover_provider_models": {
           const { connectionId } = args as { connectionId: string };
-          return JSON.parse(
-            JSON.stringify(state.refreshedByConnection.get(connectionId) ?? [])
-          );
+          return state.discoveries.shift() ?? discoveryOutcome(connectionId,
+            (state.refreshedByConnection.get(connectionId) ?? []) as ConnectionModelCapabilities[]);
         }
         case "test_provider_connection": {
           if (state.localConnectionFails) {
@@ -351,6 +364,31 @@ const { mockInvoke, failNext, state } = vi.hoisted(() => {
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
 
+function discoveryOutcome(id: string, rows: ConnectionModelCapabilities[],
+  status: ConnectionDiscoveryStatus = "verified", generation = 0): ConnectionDiscoveryOutcome {
+  const success = status === "verified" || status === "catalog_reachable";
+  return {
+    snapshot: {
+      connection_id: id, auth_kind: "remote_api_key",
+      identity: { connection_id: id, protocol: "openai", account_scope: "default",
+        credential_generation: generation, normalized_destination: "https://models.example/v1/models" },
+      status, completeness: success ? "complete" : "none",
+      authoritative_models: success ? rows.map((row) => row.model_id) : null,
+      discovered_count: rows.length, is_stale: false, origin_requires_reconnect: false,
+    },
+    capabilities: rows, discarded_stale: false,
+  };
+}
+
+function apiRow(id: string, model: string, window = 4096): ConnectionModelCapabilities {
+  return {
+    connection_id: id, model_id: model, context_window: window, max_output_tokens: null,
+    supports_tools: true, supports_thinking: false, supports_attachments: false,
+    supported_efforts: [], has_manual_override: false, provenance: "api_metadata",
+    fetched_at: Math.floor(Date.now() / 1000),
+  };
+}
+
 beforeEach(() => {
   mockInvoke.mockClear();
   failNext.command = "";
@@ -383,6 +421,9 @@ beforeEach(() => {
     models: [],
   };
   state.refreshedByConnection = new Map();
+  state.discoveries = [];
+  state.snapshots = [];
+  state.nextSnapshotRead = null;
   state.nextOAuthStart = null;
   state.nextOAuthStatus = null;
   state.nextOAuthStatusRead = null;
@@ -858,7 +899,7 @@ describe("useProviders — select", () => {
       await result.current.refreshModelMetadata("openai_compat");
     });
 
-    expect(mockInvoke).toHaveBeenCalledWith("refresh_provider_model_metadata", {
+    expect(mockInvoke).toHaveBeenCalledWith("discover_provider_models", {
       connectionId: "openai_compat",
     });
     expect(
@@ -2112,4 +2153,237 @@ describe("useProviders — dedicated local runtimes (Stage 12)", () => {
     });
     expect(result.current.readyLocalProviders).toEqual([]);
   });
+});
+
+describe("connection-scoped discovery", () => {
+  it.each(["discarded", "readiness"])("revokes populated account rows during %s reconciliation", async (mode) => {
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const first = discoveryOutcome("openai", [apiRow("openai", "old-account")], "verified", 1);
+    state.discoveries.push(Promise.resolve(first));
+    await act(async () => result.current.refreshModelMetadata("openai"));
+    expect(result.current.providers[0].supported.models).toEqual(["old-account"]);
+    state.snapshots = [discoveryOutcome("openai", [], "saved", 2).snapshot];
+    if (mode === "discarded") {
+      state.discoveries.push(Promise.resolve({ ...first, discarded_stale: true }));
+      await act(async () => result.current.refreshModelMetadata("openai"));
+    } else {
+      await act(async () => { await result.current.disconnect("anthropic"); });
+    }
+    expect(result.current.providers[0].discovery?.status).toBe("saved");
+    expect(result.current.capabilities.some((row) => row.model_id === "old-account")).toBe(false);
+    expect(result.current.selectedModel).toBe("gpt-5.2");
+  });
+
+  it.each([
+    ["rejected_credentials", "offline"],
+    ["forbidden_scope", "rate_limited"],
+  ] as const)("retains %s after %s until success or replacement", async (denial, retry) => {
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const failed = discoveryOutcome("openai", [], retry);
+    failed.snapshot.authorization_failure = denial;
+    state.discoveries.push(Promise.resolve(discoveryOutcome("openai", [], denial)),
+      Promise.resolve(failed), Promise.resolve(discoveryOutcome("openai", [])),
+      Promise.resolve(failed), Promise.resolve(discoveryOutcome("openai", [], "offline", 1)));
+    const refresh = () => act(async () => result.current.refreshModelMetadata("openai"));
+    await refresh();
+    expect(result.current.providers[0].available).toBe(false);
+    await refresh();
+    expect(result.current.providers[0].available).toBe(false);
+    expect(result.current.selectedModel).toBe("gpt-5.2");
+    await refresh();
+    expect(result.current.providers[0].available).toBe(true);
+    await refresh();
+    expect(result.current.providers[0].available).toBe(false);
+    await act(async () => { await result.current.connect("openai", "OpenAI", "fixture-new"); });
+    expect(result.current.providers[0].available).toBe(true);
+  });
+
+  it("does no network discovery on clean install or with retained keyring data", async () => {
+    state.credentialed.clear();
+    state.configured = [];
+    const clean = renderHook(() => useProviders());
+    await waitFor(() => expect(clean.result.current.loading).toBe(false));
+    expect(clean.result.current.providers[0].discovery?.status).toBe("no_credentials");
+    clean.unmount();
+    state.credentialed.add("openai");
+    const upgrade = renderHook(() => useProviders());
+    await waitFor(() => expect(upgrade.result.current.loading).toBe(false));
+    expect(upgrade.result.current.providers[0]).toMatchObject({
+      credentialed: true, available: false, discovery: { status: "saved" },
+    });
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "discover_provider_models")).toHaveLength(0);
+  });
+
+  it("does not block Connect, ignores late key and disconnect responses, and never sends keys to discovery", async () => {
+    let complete!: (value: ConnectionDiscoveryOutcome) => void;
+    state.discoveries.push(new Promise((resolve) => { complete = resolve; }));
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => { expect(await result.current.connect("openai", "OpenAI", "fixture-A")).toBe(true); });
+    expect(result.current.providers[0].checking).toBe(true);
+    const row = apiRow("openai", "gpt-5.2", 16000);
+    state.discoveries.push(Promise.resolve(discoveryOutcome("openai", [row], "verified", 2)));
+    await act(async () => { await result.current.connect("openai", "OpenAI", "fixture-B"); });
+    await act(async () => complete(discoveryOutcome("openai", [apiRow("openai", "retired")], "verified", 1)));
+    expect(result.current.selectedCapabilities?.context_window).toBe(16000);
+    expect(result.current.providers[0].supported.models).toEqual(["gpt-5.2"]);
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "discover_provider_models"))
+      .toEqual(Array(2).fill(["discover_provider_models", { connectionId: "openai" }]));
+    state.discoveries.push(new Promise((resolve) => { complete = resolve; }));
+    await act(async () => { await result.current.connect("openai", "OpenAI", "fixture-C"); });
+    await act(async () => { await result.current.disconnect("openai"); });
+    await act(async () => complete(discoveryOutcome("openai", [row], "verified", 3)));
+    expect(result.current.providers[0].discovery?.status).toBe("no_credentials");
+    expect(result.current.capabilities.some((c) => c.model_id === row.model_id)).toBe(false);
+  });
+
+  it("keeps stale rows, rejects foreign rows, honors complete empty listings and preserves the saved selection", async () => {
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const row = apiRow("openai", "gpt-5.2");
+    const stale = discoveryOutcome("openai", [{ ...row, is_stale: true }], "offline");
+    stale.snapshot.is_stale = true;
+    stale.snapshot.authoritative_models = [row.model_id];
+    state.discoveries.push(Promise.resolve(stale),
+      Promise.resolve(discoveryOutcome("openai", [apiRow("anthropic", "gpt-5.2", 1)])),
+      Promise.resolve(discoveryOutcome("openai", [])));
+    await act(async () => result.current.refreshModelMetadata("openai"));
+    expect(result.current.selectedCapabilities?.is_stale).toBe(true);
+    await act(async () => result.current.refreshModelMetadata("openai"));
+    expect(result.current.selectedCapabilities?.context_window).toBe(4096);
+    await act(async () => result.current.refreshModelMetadata("openai"));
+    expect(result.current.providers[0].supported.models).toEqual([]);
+    expect(result.current.selectedModel).toBe("gpt-5.2");
+    expect(state.settings.get("provider.model")).toBe("gpt-5.2");
+  });
+
+  it("never revives removed static IDs on partial-after-complete responses, retaining manual models", () => {
+    const snapshot = discoveryOutcome("openai", [apiRow("openai", "current")]).snapshot;
+    snapshot.completeness = "partial";
+    const rows = [apiRow("openai", "retired"), { ...apiRow("openai", "manual"), has_manual_override: true },
+      apiRow("anthropic", "foreign")];
+    expect(mergeConnectionModels(["retired"], "openai", rows, "custom", snapshot)).toEqual(["current", "custom", "manual"]);
+  });
+
+  it("keeps a denied selected openai_compat connection blocked across delayed reconciliation after a model-only save", async () => {
+    state.supported = [
+      ...state.supported,
+      { name: "openai_compat", display_name: "OpenAI-Compatible", models: [] },
+    ];
+    state.configured = [{ id: 9, name: "openai_compat", display_name: "OpenAI-Compatible" }];
+    state.credentialed = new Set<string>(["openai_compat"]);
+    state.settings = new Map<string, string | null>([
+      ["provider.selected", "openai_compat"],
+      ["provider.model", "old-model"],
+      ["openai_compat.base_url", "https://compat.example/v1"],
+      ["openai_compat.model", "old-model"],
+      ["openai_compat.supports_tools", "true"],
+    ]);
+    const discoveredRow = apiRow("openai_compat", "discovered-model", 32768);
+    const denied = discoveryOutcome("openai_compat", [discoveredRow], "catalog_reachable", 1).snapshot;
+    denied.authorization_failure = "rejected_credentials";
+    state.capabilities = [discoveredRow];
+    state.snapshots = [denied];
+
+    const { result } = renderHook(() => useProviders());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const compat = () => result.current.providers.find((p) => p.supported.name === "openai_compat")!;
+    expect(result.current.selectedProvider).toBe("openai_compat");
+    expect(compat().available).toBe(false);
+    expect(connectionBlocked(compat().discovery)).toBe(true);
+
+    let releaseSnapshots!: () => void;
+    state.nextSnapshotRead = new Promise<void>((resolve) => { releaseSnapshots = resolve; });
+    let savePromise!: Promise<boolean>;
+    act(() => {
+      savePromise = result.current.saveCompatConfig!({
+        base_url: "https://compat.example/v1",
+        model: "new-model",
+        organization: null,
+        headers: [],
+        supports_tools: false,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("set_compat_config", expect.anything());
+      expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "list_connection_discovery_states").length).toBeGreaterThanOrEqual(2);
+    });
+    // While reconciliation is delayed, the connection stays blocked and old API metadata is discarded.
+    expect(compat().available).toBe(false);
+    expect(connectionBlocked(compat().discovery)).toBe(true);
+    expect(compat().discovery?.authorization_failure).toBe("rejected_credentials");
+    expect(compat().discovery?.authoritative_models).toBeNull();
+    expect(result.current.capabilities.some((row) => row.model_id === "discovered-model")).toBe(false);
+
+    await act(async () => {
+      releaseSnapshots();
+      expect(await savePromise).toBe(true);
+    });
+    expect(compat().available).toBe(false);
+    expect(connectionBlocked(compat().discovery)).toBe(true);
+    expect(compat().discovery?.authorization_failure).toBe("rejected_credentials");
+
+    // Once a coherent replacement snapshot arrives for a rotated/changed identity, it unblocks.
+    state.snapshots = [discoveryOutcome("openai_compat", [], "saved", 2).snapshot];
+    await act(async () => {
+      expect(await result.current.saveCompatConfig!({
+        base_url: "https://compat.example/v1",
+        model: "new-model",
+        organization: "org-rotated",
+        headers: [],
+        supports_tools: false,
+      })).toBe(true);
+    });
+    expect(compat().available).toBe(true);
+    expect(connectionBlocked(compat().discovery)).toBe(false);
+  });
+
+  it.each(["rejected_credentials", "forbidden_scope"] as const)(
+    "preserves %s on a selected openai_compat connection when reconciliation rejects after a model-only save",
+    async (denial) => {
+      state.supported = [
+        ...state.supported,
+        { name: "openai_compat", display_name: "OpenAI-Compatible", models: [] },
+      ];
+      state.configured = [{ id: 9, name: "openai_compat", display_name: "OpenAI-Compatible" }];
+      state.credentialed = new Set<string>(["openai_compat"]);
+      state.settings = new Map<string, string | null>([
+        ["provider.selected", "openai_compat"],
+        ["provider.model", "old-model"],
+        ["openai_compat.base_url", "https://compat.example/v1"],
+        ["openai_compat.model", "old-model"],
+        ["openai_compat.supports_tools", "true"],
+      ]);
+      const denied = discoveryOutcome("openai_compat", [], denial, 1).snapshot;
+      denied.authorization_failure = denial;
+      state.snapshots = [denied];
+
+      const { result } = renderHook(() => useProviders());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      const compat = () => result.current.providers.find((p) => p.supported.name === "openai_compat")!;
+      expect(compat().available).toBe(false);
+      expect(connectionBlocked(compat().discovery)).toBe(true);
+
+      failNext.command = "list_connection_discovery_states";
+      await act(async () => {
+        expect(await result.current.saveCompatConfig!({
+          base_url: "https://compat.example/v1",
+          model: "new-model",
+          organization: null,
+          headers: [],
+          supports_tools: false,
+        })).toBe(true);
+      });
+
+      expect(result.current.compatSaving).toBe(false);
+      expect(result.current.loading).toBe(false);
+      expect(result.current.selectedProvider).toBe("openai_compat");
+      expect(compat().available).toBe(false);
+      expect(connectionBlocked(compat().discovery)).toBe(true);
+      expect(compat().discovery?.authorization_failure).toBe(denial);
+    }
+  );
 });

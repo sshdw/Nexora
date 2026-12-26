@@ -11,11 +11,18 @@
 #![allow(clippy::doc_markdown)]
 
 use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use nexora_core::provider::{ExecutorError, LocalEndpoint};
+#[cfg(test)]
+use nexora_core::provider::ExecutorError;
+use nexora_core::provider::{CancellationToken, LocalEndpoint};
 
+#[cfg(test)]
+use super::capabilities::cache_api_metadata;
+use super::providers::ProviderService;
+use super::settings::SettingsService;
 use crate::infrastructure::database::Database;
 use crate::infrastructure::providers::catalog::local::{
     find_local_provider, is_local_provider, LLAMACPP_NAME, LMSTUDIO_NAME, LOCAL_OPENAI_COMPAT_NAME,
@@ -24,15 +31,10 @@ use crate::infrastructure::providers::catalog::local::{
 use crate::infrastructure::providers::local::setup_evidence;
 use crate::infrastructure::providers::local::{
     clamp_local_inference_timeout, generic, is_validated_loopback_endpoint, llamacpp, lmstudio,
-    ollama, validate_local_endpoint, DiscoveredLocalModel, LocalDiscoveryError, LocalEndpointError,
+    ollama, validate_local_endpoint, LocalDiscoveryError, LocalEndpointError,
     ValidatedLocalEndpoint,
 };
 use crate::infrastructure::providers::metadata::ApiModelMetadata;
-use crate::infrastructure::providers::transport::TransportProbeError;
-
-use super::capabilities::{cache_api_metadata, ConnectionTestCategory, ConnectionTestResult};
-use super::providers::ProviderService;
-use super::settings::SettingsService;
 
 /// Return the `app_settings` key storing an optional custom base URL for a
 /// local provider identity (e.g. `local.ollama.base_url`).
@@ -61,7 +63,10 @@ pub(crate) fn effective_local_endpoint(
     validate_local_endpoint(&effective_local_base_url(db, provider)?)
 }
 
-fn effective_local_base_url(db: &Database, provider: &str) -> Result<String, LocalEndpointError> {
+pub(crate) fn effective_local_base_url(
+    db: &Database,
+    provider: &str,
+) -> Result<String, LocalEndpointError> {
     let descriptor = find_local_provider(provider).ok_or(LocalEndpointError::InvalidSyntax)?;
     let configured = SettingsService::new(db)
         .read(&local_base_url_key(provider))
@@ -117,26 +122,6 @@ pub(crate) fn resolve_local_endpoint_config(
     })
 }
 
-#[derive(Debug, Clone)]
-struct CachedLocalInventory {
-    models: Vec<DiscoveredLocalModel>,
-    #[allow(dead_code)]
-    refreshed_at: Instant,
-}
-
-#[derive(Default)]
-struct LocalInventoryState {
-    /// Last-good discovered models per `connection_id`.
-    inventories: HashMap<String, CachedLocalInventory>,
-    /// Digest-keyed cache for Ollama `/api/show` enrichment responses.
-    ollama_show_cache: HashMap<String, ApiModelMetadata>,
-}
-
-fn inventory_state() -> &'static Mutex<LocalInventoryState> {
-    static STATE: OnceLock<Mutex<LocalInventoryState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(LocalInventoryState::default()))
-}
-
 /// Invalidate setup proof only when probing the actual saved endpoint.
 pub(crate) fn begin_setup_probe(
     db: &Database,
@@ -183,66 +168,33 @@ pub(crate) fn ready_local_providers(db: &Database) -> Vec<String> {
         .collect()
 }
 
-/// Return the last-good in-memory discovered models for `connection_id`.
-#[must_use]
-pub(crate) fn cached_local_models(connection_id: &str) -> Vec<DiscoveredLocalModel> {
-    let guard = inventory_state()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard
-        .inventories
-        .get(connection_id)
-        .map(|inv| inv.models.clone())
-        .unwrap_or_default()
-}
-
-#[cfg(test)]
-pub(crate) fn clear_local_inventory_cache() {
-    let mut guard = inventory_state()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.inventories.clear();
-    guard.ollama_show_cache.clear();
-}
-
-/// Discover models from a local runtime endpoint, updating the in-memory
-/// inventory and capability metadata cache on success while preserving the
-/// last-good inventory on failure.
-pub(crate) fn discover_and_cache_local_models(
+/// Keep both the model rows and digest-based enrichment private to the flight.
+/// Discovery publishes them together only after rechecking the binding.
+pub(crate) fn discover_local_models(
     connection_id: &str,
     raw_base_url: &str,
     credential: Option<&str>,
+    token: &CancellationToken,
+    deadline: std::time::Instant,
+    show_cache: &mut HashMap<String, ApiModelMetadata>,
 ) -> Result<Vec<ApiModelMetadata>, LocalDiscoveryError> {
     let validated =
         validate_local_endpoint(raw_base_url).map_err(LocalDiscoveryError::InvalidEndpoint)?;
-
-    let effective_cred = credential.filter(|c| !c.is_empty());
-    if !validated.is_loopback && effective_cred.is_none() {
+    if !validated.is_loopback && credential.is_none() {
         return Err(LocalDiscoveryError::AuthFailed);
     }
-
     let discovered = match connection_id {
         OLLAMA_NAME => {
-            let mut show_cache = {
-                let guard = inventory_state()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.ollama_show_cache.clone()
-            };
-            let result =
-                ollama::discover_ollama_models(&validated, effective_cred, &mut show_cache);
-            if result.is_ok() {
-                let mut guard = inventory_state()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.ollama_show_cache = show_cache;
-            }
-            result?
+            ollama::discover_ollama_models(&validated, credential, token, deadline, show_cache)?
         }
-        LMSTUDIO_NAME => lmstudio::discover_lmstudio_models(&validated, effective_cred)?,
-        LLAMACPP_NAME => llamacpp::discover_llamacpp_models(&validated, effective_cred)?,
+        LMSTUDIO_NAME => {
+            lmstudio::discover_lmstudio_models(&validated, credential, token, deadline)?
+        }
+        LLAMACPP_NAME => {
+            llamacpp::discover_llamacpp_models(&validated, credential, token, deadline)?
+        }
         LOCAL_OPENAI_COMPAT_NAME => {
-            generic::discover_generic_local_models(&validated, effective_cred)?
+            generic::discover_generic_local_models(&validated, credential, token, deadline)?
         }
         _ => {
             return Err(LocalDiscoveryError::InvalidEndpoint(
@@ -250,168 +202,48 @@ pub(crate) fn discover_and_cache_local_models(
             ))
         }
     };
-
-    let metadata: Vec<ApiModelMetadata> = discovered.iter().map(|m| m.metadata.clone()).collect();
-    {
-        let mut guard = inventory_state()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.inventories.insert(
-            connection_id.to_string(),
-            CachedLocalInventory {
-                models: discovered,
-                refreshed_at: Instant::now(),
-            },
-        );
-    }
-    cache_api_metadata(connection_id, &metadata);
-    Ok(metadata)
+    crate::infrastructure::providers::local::remaining(deadline)?;
+    Ok(discovered.into_iter().map(|row| row.metadata).collect())
 }
 
-/// Refresh a local provider connection using its configured (or default)
-/// endpoint and optional credential.
-pub(crate) fn refresh_local_connection(
-    db: &Database,
-    connection_id: &str,
+#[cfg(test)]
+static SHOW_CACHE: OnceLock<Mutex<HashMap<String, ApiModelMetadata>>> = OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn clear_local_inventory_cache() {
+    SHOW_CACHE
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap()
+        .clear();
+}
+
+#[cfg(test)]
+fn discover_and_cache_local_models(
+    id: &str,
+    url: &str,
     credential: Option<&str>,
-    setup_probe: Option<setup_evidence::Probe>,
-) -> Result<Vec<ApiModelMetadata>, ExecutorError> {
-    let endpoint =
-        effective_local_endpoint(db, connection_id).map_err(|_| ExecutorError::InvalidRequest)?;
-    let models = discover_and_cache_local_models(connection_id, &endpoint.base_url, credential)
-        .map_err(map_discovery_error_to_executor)?;
-    if let Some(probe) = setup_probe {
-        setup_evidence::record_success(&probe, &endpoint.base_url, &endpoint.base_url);
-    }
-    Ok(models)
+) -> Result<Vec<ApiModelMetadata>, LocalDiscoveryError> {
+    let mut cache = SHOW_CACHE.get_or_init(Mutex::default).lock().unwrap();
+    let items = discover_local_models(
+        id,
+        url,
+        credential,
+        &CancellationToken::new(),
+        std::time::Instant::now()
+            + crate::infrastructure::providers::local::LOCAL_DISCOVERY_TIMEOUT,
+        &mut cache,
+    )?;
+    cache_api_metadata(id, &items);
+    Ok(items)
 }
 
-fn map_discovery_error_to_executor(err: LocalDiscoveryError) -> ExecutorError {
-    match err {
-        LocalDiscoveryError::InvalidEndpoint(_) => ExecutorError::InvalidRequest,
-        LocalDiscoveryError::AuthFailed | LocalDiscoveryError::HttpStatus(401 | 403) => {
-            ExecutorError::Authentication
-        }
-        LocalDiscoveryError::Transport(TransportProbeError::Cancelled) => ExecutorError::Cancelled,
-        LocalDiscoveryError::Transport(_) => ExecutorError::Network,
-        LocalDiscoveryError::HttpStatus(429) => ExecutorError::RateLimited {
-            retry_after_secs: None,
-        },
-        LocalDiscoveryError::HttpStatus(500..=599) => ExecutorError::ProviderUnavailable,
-        LocalDiscoveryError::HttpStatus(_) => ExecutorError::Failure,
-        LocalDiscoveryError::UnexpectedResponse => ExecutorError::UnexpectedResponse,
-    }
-}
-
-fn local_not_running_hint(connection_id: &str) -> &'static str {
+pub(crate) fn local_not_running_hint(connection_id: &str) -> &'static str {
     match connection_id {
         OLLAMA_NAME => "Local server not reachable — start `ollama serve` and retry.",
         LMSTUDIO_NAME => "Local server not reachable — start the LM Studio local server and retry.",
         LLAMACPP_NAME => "Local server not reachable — start `llama-server` and retry.",
         _ => "Local server not reachable — verify the local runtime is running and listening.",
-    }
-}
-
-fn classify_local_discovery_error(
-    connection_id: &str,
-    err: LocalDiscoveryError,
-) -> (ConnectionTestCategory, &'static str) {
-    match err {
-        LocalDiscoveryError::InvalidEndpoint(_) => (
-            ConnectionTestCategory::HttpError,
-            "Local endpoint URL is invalid. Use loopback http:// or verified https:// with no userinfo or fragment.",
-        ),
-        LocalDiscoveryError::AuthFailed | LocalDiscoveryError::HttpStatus(401 | 403) => (
-            ConnectionTestCategory::AuthFailed,
-            "Authentication required for non-loopback endpoint or rejected by server (HTTP 401/403).",
-        ),
-        LocalDiscoveryError::Transport(TransportProbeError::NotRunning) => (
-            ConnectionTestCategory::NotRunning,
-            local_not_running_hint(connection_id),
-        ),
-        LocalDiscoveryError::Transport(TransportProbeError::Timeout) => (
-            ConnectionTestCategory::Timeout,
-            "Local runtime probe timed out. Check that the server is responsive.",
-        ),
-        LocalDiscoveryError::Transport(TransportProbeError::TlsError) => (
-            ConnectionTestCategory::TlsError,
-            "TLS handshake failed for local/remote endpoint.",
-        ),
-        LocalDiscoveryError::Transport(
-            TransportProbeError::DnsOrProxy | TransportProbeError::Cancelled,
-        ) => (
-            ConnectionTestCategory::DnsOrProxy,
-            "Could not reach endpoint through network or DNS.",
-        ),
-        LocalDiscoveryError::HttpStatus(_) => (
-            ConnectionTestCategory::HttpError,
-            "Local runtime returned an unexpected HTTP error status.",
-        ),
-        LocalDiscoveryError::UnexpectedResponse => (
-            ConnectionTestCategory::HttpError,
-            "Local runtime responded, but the model listing payload was invalid JSON.",
-        ),
-    }
-}
-
-/// Probe a local runtime connection and return a secret-free
-/// [`ConnectionTestResult`] with actionable diagnostics.
-pub(crate) fn test_local_connection(
-    db: &Database,
-    connection_id: &str,
-    url_override: Option<&str>,
-    credential: Option<&str>,
-    setup_probe: Option<setup_evidence::Probe>,
-) -> ConnectionTestResult {
-    let started = Instant::now();
-    let elapsed_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-    let raw_url = match url_override.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(override_url) => override_url.to_string(),
-        None => match effective_local_endpoint(db, connection_id) {
-            Ok(ep) => ep.base_url,
-            Err(err) => {
-                let (category, hint) = classify_local_discovery_error(
-                    connection_id,
-                    LocalDiscoveryError::InvalidEndpoint(err),
-                );
-                return ConnectionTestResult {
-                    ok: false,
-                    latency_ms: elapsed_ms(),
-                    discovered_count: 0,
-                    category,
-                    hint: hint.to_string(),
-                };
-            }
-        },
-    };
-
-    match discover_and_cache_local_models(connection_id, &raw_url, credential) {
-        Ok(models) => {
-            if let (Some(probe), Ok(saved)) =
-                (setup_probe, effective_local_base_url(db, connection_id))
-            {
-                setup_evidence::record_success(&probe, &raw_url, &saved);
-            }
-            let count = models.len();
-            ConnectionTestResult {
-                ok: true,
-                latency_ms: elapsed_ms(),
-                discovered_count: count,
-                category: ConnectionTestCategory::Ok,
-                hint: format!("Connected ({count} local models discovered)."),
-            }
-        }
-        Err(err) => {
-            let (category, hint) = classify_local_discovery_error(connection_id, err);
-            ConnectionTestResult {
-                ok: false,
-                latency_ms: elapsed_ms(),
-                discovered_count: 0,
-                category,
-                hint: hint.to_string(),
-            }
-        }
     }
 }
 
@@ -566,8 +398,7 @@ mod tests {
                 };
                 let body = format!(
                     r#"{{"models":[
-                        {{"name":"gemma4:latest","model":"gemma4:latest","digest":"{digest}"}},
-                        {{"name":"../evil/model","model":"../evil/model","digest":"sha256:bad"}}
+                        {{"name":"gemma4:latest","model":"gemma4:latest","digest":"{digest}"}}
                     ]}}"#
                 );
                 (200, "application/json", body)
@@ -588,7 +419,7 @@ mod tests {
             }
         });
 
-        // Round 1: populates cache, filters malicious model ID.
+        // Round 1: populates cache. Malformed inventories are tested through unified discovery.
         let r1 = discover_and_cache_local_models(OLLAMA_NAME, &base_url, None).expect("round 1");
         assert_eq!(r1.len(), 1);
         assert_eq!(r1[0].model_id, "gemma4:latest");
@@ -740,15 +571,25 @@ mod tests {
             .expect("generic local discovery");
         assert_eq!(ok.len(), 1);
         assert_eq!(ok[0].model_id, "vllm-local-7b");
-        assert_eq!(cached_local_models(LOCAL_OPENAI_COMPAT_NAME).len(), 1);
+        assert_eq!(
+            super::super::discovery::list_valid_cached_models_for_connection(
+                None,
+                LOCAL_OPENAI_COMPAT_NAME
+            )
+            .len(),
+            1
+        );
 
         // Second request fails against an unreachable port -> last-good inventory is preserved.
         let err =
             discover_and_cache_local_models(LOCAL_OPENAI_COMPAT_NAME, "http://127.0.0.1:1", None);
         assert!(err.is_err());
-        let kept = cached_local_models(LOCAL_OPENAI_COMPAT_NAME);
+        let kept = super::super::discovery::list_valid_cached_models_for_connection(
+            None,
+            LOCAL_OPENAI_COMPAT_NAME,
+        );
         assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].model_id, "vllm-local-7b");
+        assert_eq!(kept[0], "vllm-local-7b");
         drop(handle);
     }
 

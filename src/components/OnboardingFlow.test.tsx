@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 
 import { LocaleProvider } from "../lib/useLocale";
@@ -84,6 +84,46 @@ function makeWorkspace(): WorkspaceStore {
 }
 
 describe("OnboardingFlow", () => {
+  it("drops drafts after automatic changes, failed saves and manual switches", async () => {
+    const providers = makeProviders({ connect: vi.fn(async () => false) });
+    providers.providers.push({
+      supported: { name: "ollama", display_name: "Ollama", models: [] },
+      available: false, configured: false, credentialed: false,
+    });
+    const view = (selectedProvider: string) => (
+      <LocaleProvider>
+        <OnboardingFlow providers={{ ...providers, selectedProvider }} workspace={makeWorkspace()}
+          onClose={vi.fn()} onOpenSettings={vi.fn()} />
+      </LocaleProvider>
+    );
+    const { rerender } = render(view("openai"));
+    const key = () => document.querySelector<HTMLInputElement>("#nex-onboarding-key")!;
+    const connect = () => screen.getByRole("button", { name: "Connect" });
+    const choose = (name: string) => {
+      fireEvent.click(screen.getByLabelText("Provider"));
+      fireEvent.click(screen.getByRole("option", { name }));
+    };
+    fireEvent.change(key(), { target: { value: "fixture-a" } });
+    rerender(view("anthropic"));
+    expect(key()).toHaveValue("");
+    expect(connect()).toBeDisabled();
+    fireEvent.submit(key().form!);
+    expect(providers.connect).not.toHaveBeenCalled();
+    fireEvent.change(key(), { target: { value: "fixture-b" } });
+    fireEvent.click(connect());
+    await waitFor(() => expect(connect()).toBeEnabled());
+    expect(providers.connect).toHaveBeenCalledWith("anthropic", "Anthropic", "fixture-b");
+    choose("OpenAI");
+    expect(key()).toHaveValue("");
+    expect(connect()).toBeDisabled();
+    fireEvent.submit(key().form!);
+    expect(providers.connect).toHaveBeenCalledTimes(1);
+    expect(providers.refreshModelMetadata).not.toHaveBeenCalled();
+    choose("Ollama");
+    expect(key()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+  });
+
   it("uses the custom monochrome Select and never leaks ChatGPT OAuth errors onto the Welcome modal", () => {
     const clearChatGptOAuthError = vi.fn();
     const providers = makeProviders({

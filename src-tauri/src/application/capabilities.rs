@@ -4,10 +4,10 @@
 //! `User Manual Override (app_settings)` > `Provider API Metadata (zero-token /models)`
 //! > `Built-in Verified Catalog` > `Unknown`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+#[cfg(test)]
+use std::sync::Mutex;
 
 use nexora_core::config::{MODEL_CAPABILITY_OVERRIDES_KEY, SELECTED_EFFORT_KEY};
 use nexora_core::provider::{
@@ -18,20 +18,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::infrastructure::database::Database;
 use crate::infrastructure::providers::metadata::{
-    fetch_connection_metadata, probe_connection_metadata, sanitize_effort_evidence,
-    ApiModelMetadata, ContextWindowSemantics, EffortSupport, MetadataProbeError,
+    sanitize_effort_evidence, ContextWindowSemantics, EffortSupport, MetadataProbeError,
 };
-use crate::infrastructure::providers::openai::CompatConfig;
 use crate::infrastructure::providers::supported_providers;
 
 use super::agent::compaction;
 use super::compat::CompatEndpointService;
+use super::discovery::{
+    all_verified_rows, refresh_connection_via_discovery, test_connection_unified, verified_rows,
+    ConnectionDiscoveryStatus, DiscoveryCompletenessState, MetadataRows,
+};
 use super::execution::RequestExecutionService;
 use super::project_dir;
 use super::settings::{
     configured_workspace_root, resolve_effective_setting, save_scoped_setting, ScopedSaveError,
     SettingScope, SettingsService,
 };
+#[cfg(test)]
+use crate::infrastructure::providers::metadata::ApiModelMetadata;
 
 /// Origin of a capability layer applied for `(connection_id, model_id)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +170,13 @@ pub(crate) struct ConnectionModelCapabilities {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub heuristic_hints: Option<HeuristicCapabilityHints>,
     pub has_manual_override: bool,
+    /// Unix seconds when API metadata contributing to this model was fetched, if any.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub fetched_at: Option<u64>,
+    /// True when cached API metadata for this model survived a transient failure
+    /// or exceeded the freshness TTL.
+    #[serde(default)]
+    pub is_stale: bool,
 }
 
 impl ConnectionModelCapabilities {
@@ -361,6 +372,12 @@ pub(crate) struct ConnectionTestResult {
     pub discovered_count: usize,
     pub category: ConnectionTestCategory,
     pub hint: String,
+    #[serde(default)]
+    pub auth_status: ConnectionDiscoveryStatus,
+    #[serde(default)]
+    pub completeness: DiscoveryCompletenessState,
+    #[serde(default)]
+    pub is_stale: bool,
 }
 
 fn override_map_key(connection_id: &str, model_id: &str) -> String {
@@ -521,7 +538,12 @@ pub(crate) fn prepare_run_execution_policy(
 ) -> PreparedRunPolicy {
     let overrides = db.map_or_else(BTreeMap::new, read_effective_overrides);
     let compat_tools = read_compat_endpoint_tools(db, connection_id);
-    let capabilities = resolve_capabilities_with_overrides(connection_id, model_id, &overrides);
+    let capabilities = resolve_model_capabilities_with_overrides(
+        &verified_rows(db, connection_id),
+        connection_id,
+        model_id,
+        &overrides,
+    );
     let (model_policy, input_budget, effective_max_tokens) =
         build_prepared_model_policy(&capabilities, compat_tools, explicit_max_tokens);
 
@@ -555,7 +577,12 @@ pub(crate) fn prepare_db_less_model_policy(
     model_id: &str,
     compat_endpoint_tools: Option<bool>,
 ) -> PreparedModelPolicy {
-    let caps = resolve_capabilities_with_overrides(connection_id, model_id, &BTreeMap::new());
+    let caps = resolve_model_capabilities_with_overrides(
+        &verified_rows(None, connection_id),
+        connection_id,
+        model_id,
+        &BTreeMap::new(),
+    );
     build_prepared_model_policy(&caps, compat_endpoint_tools, None).0
 }
 
@@ -590,20 +617,9 @@ pub(crate) fn prepare_connection_policy(
             }
         }
     }
-    {
-        let guard = metadata_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (conn, model) in guard.keys() {
-            if conn == connection_id {
-                candidate_models.insert(model.clone());
-            }
-        }
-    }
-    if crate::infrastructure::providers::catalog::local::is_local_provider(connection_id) {
-        for model in super::local_models::cached_local_models(connection_id) {
-            candidate_models.insert(model.metadata.model_id);
-        }
+    let rows = verified_rows(Some(db), connection_id);
+    for model in rows.ids() {
+        candidate_models.insert(model);
     }
     let prefix = format!("{connection_id}::");
     for key in overrides.keys() {
@@ -616,7 +632,8 @@ pub(crate) fn prepare_connection_policy(
 
     let mut models = BTreeMap::new();
     for model_id in candidate_models {
-        let caps = resolve_capabilities_with_overrides(connection_id, &model_id, &overrides);
+        let caps =
+            resolve_model_capabilities_with_overrides(&rows, connection_id, &model_id, &overrides);
         let (policy, _, _) = build_prepared_model_policy(&caps, effective_compat_tools, None);
         models.insert(model_id, policy);
     }
@@ -665,34 +682,18 @@ fn collect_catalog_baseline_model_ids(connection_id: &str, out: &mut BTreeSet<St
     }
 }
 
-fn metadata_cache() -> &'static Mutex<HashMap<(String, String), ApiModelMetadata>> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, String), ApiModelMetadata>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 /// Replace fetched zero-token API metadata in the process cache for `connection_id`.
 ///
 /// Prunes any prior `(connection_id, _)` entries so models removed from a
 /// provider or local runtime disappear immediately after a successful refresh.
+#[cfg(test)]
 pub(crate) fn cache_api_metadata(connection_id: &str, items: &[ApiModelMetadata]) {
-    let mut guard = metadata_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.retain(|(conn, _), _| conn != connection_id);
-    for item in items {
-        guard.insert(
-            (connection_id.to_string(), item.model_id.clone()),
-            item.clone(),
-        );
-    }
+    super::discovery::cache_api_metadata_for_connection(connection_id, items);
 }
 
 #[cfg(test)]
 pub(crate) fn clear_api_metadata_cache() {
-    metadata_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    super::discovery::clear_discovery_registry();
 }
 
 /// Read all persisted manual capability overrides from `app_settings`.
@@ -838,6 +839,8 @@ fn from_baseline_spec(
         field_provenance: CapabilityFieldProvenance::all(CapabilityProvenance::BuiltInCatalog),
         heuristic_hints: None,
         has_manual_override: false,
+        fetched_at: None,
+        is_stale: false,
     }
 }
 
@@ -1022,6 +1025,8 @@ fn unknown_capabilities(connection_id: &str, model_id: &str) -> ConnectionModelC
         field_provenance: CapabilityFieldProvenance::all(CapabilityProvenance::Unknown),
         heuristic_hints: None,
         has_manual_override: false,
+        fetched_at: None,
+        is_stale: false,
     }
 }
 
@@ -1039,7 +1044,8 @@ fn reconcile_cross_layer_limits(resolved: &mut ConnectionModelCapabilities) {
 }
 
 #[allow(clippy::too_many_lines)]
-fn resolve_capabilities_with_overrides(
+pub(crate) fn resolve_model_capabilities_with_overrides(
+    rows: &MetadataRows,
     connection_id: &str,
     model_id: &str,
     overrides: &BTreeMap<String, ModelCapabilityOverride>,
@@ -1056,15 +1062,9 @@ fn resolve_capabilities_with_overrides(
     //    `Some(v)` overrides lower layers (including explicit `false` and explicit
     //    empty effort lists `Some(vec![])`), while `None` preserves the lower-layer
     //    value and provenance. Thin `{ id }` responses leave every field untouched.
-    let api_meta = {
-        let guard = metadata_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .get(&(connection_id.to_string(), model_id.to_string()))
-            .cloned()
-    };
-    if let Some(meta) = api_meta {
+    if let Some((meta, fetched_at, is_stale)) = rows.get(model_id) {
+        resolved.fetched_at = fetched_at;
+        resolved.is_stale = is_stale;
         if let Some(cw) = meta.context_window.filter(|&v| v > 0) {
             resolved.context_window = Some(cw);
             resolved.context_window_semantics = Some(
@@ -1194,7 +1194,12 @@ pub(crate) fn resolve_model_capabilities(
     model_id: &str,
 ) -> ConnectionModelCapabilities {
     let overrides = read_effective_overrides(db);
-    resolve_capabilities_with_overrides(connection_id, model_id, &overrides)
+    resolve_model_capabilities_with_overrides(
+        &verified_rows(Some(db), connection_id),
+        connection_id,
+        model_id,
+        &overrides,
+    )
 }
 
 /// Resolve effective capabilities for `(connection_id, model_id)` with an
@@ -1206,7 +1211,12 @@ pub(crate) fn resolve_model_capabilities_opt_db(
     model_id: &str,
 ) -> ConnectionModelCapabilities {
     let overrides = db.map_or_else(BTreeMap::new, read_effective_overrides);
-    resolve_capabilities_with_overrides(connection_id, model_id, &overrides)
+    resolve_model_capabilities_with_overrides(
+        &verified_rows(db, connection_id),
+        connection_id,
+        model_id,
+        &overrides,
+    )
 }
 
 /// List effective capabilities across all supported connections & known/discovered models.
@@ -1224,18 +1234,9 @@ pub(crate) fn list_all_model_capabilities(db: &Database) -> Vec<ConnectionModelC
             seen.insert(("openai_compat".to_string(), compat.model));
         }
     }
-    {
-        let guard = metadata_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (conn, model) in guard.keys() {
-            seen.insert((conn.clone(), model.clone()));
-        }
-    }
-    for local in crate::infrastructure::providers::catalog::local::LOCAL_PROVIDERS {
-        for model in super::local_models::cached_local_models(local.name) {
-            seen.insert((local.name.to_string(), model.metadata.model_id));
-        }
+    let cached = all_verified_rows(db);
+    for (conn, rows) in &cached {
+        seen.extend(rows.ids().map(|model| (conn.clone(), model)));
     }
     for key in overrides.keys() {
         if let Some((conn, model)) = key.split_once("::") {
@@ -1245,41 +1246,17 @@ pub(crate) fn list_all_model_capabilities(db: &Database) -> Vec<ConnectionModelC
         }
     }
 
+    let empty = MetadataRows::default();
     seen.into_iter()
-        .map(|(conn, model)| resolve_capabilities_with_overrides(&conn, &model, &overrides))
+        .map(|(conn, model)| {
+            resolve_model_capabilities_with_overrides(
+                cached.get(&conn).unwrap_or(&empty),
+                &conn,
+                &model,
+                &overrides,
+            )
+        })
         .collect()
-}
-
-#[derive(Default)]
-struct MetadataTarget {
-    compat_url: Option<String>,
-    compat_headers: Vec<(String, String)>,
-}
-
-fn compat_metadata_target(
-    db: &Database,
-    connection_id: &str,
-) -> Result<MetadataTarget, ExecutorError> {
-    if connection_id != "openai_compat" {
-        return Ok(MetadataTarget::default());
-    }
-    let cfg = CompatEndpointService::new(db)
-        .read_config()
-        .map_err(|_| ExecutorError::InvalidRequest)?;
-    cfg.validate().map_err(|_| ExecutorError::InvalidRequest)?;
-    let mut headers = cfg.headers.clone();
-    if let Some(organization) = cfg
-        .organization
-        .as_deref()
-        .map(str::trim)
-        .filter(|org| !org.is_empty())
-    {
-        headers.push(("OpenAI-Organization".to_string(), organization.to_string()));
-    }
-    Ok(MetadataTarget {
-        compat_url: Some(cfg.normalized_endpoint()),
-        compat_headers: headers,
-    })
 }
 
 /// Fetch zero-token `/models` metadata for `connection_id`, update the process cache,
@@ -1296,46 +1273,7 @@ fn refresh_connection_metadata_with_execution(
     execution: &RequestExecutionService<'_>,
     connection_id: &str,
 ) -> Result<Vec<ConnectionModelCapabilities>, ExecutorError> {
-    if connection_id == crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME {
-        return Err(ExecutorError::InvalidRequest);
-    }
-    if crate::infrastructure::providers::catalog::local::is_local_provider(connection_id) {
-        let setup_probe = super::local_models::begin_setup_probe(db, connection_id, None);
-        let credential = execution
-            .resolve_credential(connection_id)
-            .ok()
-            .filter(|c| !c.is_empty());
-        let discovered = super::local_models::refresh_local_connection(
-            db,
-            connection_id,
-            credential.as_deref(),
-            setup_probe,
-        )?;
-        let overrides = read_effective_overrides(db);
-        return Ok(discovered
-            .into_iter()
-            .map(|item| {
-                resolve_capabilities_with_overrides(connection_id, &item.model_id, &overrides)
-            })
-            .collect());
-    }
-    // Validate compat configuration before any credential lookup or HTTP call.
-    let target = compat_metadata_target(db, connection_id)?;
-    let credential = execution
-        .resolve_credential(connection_id)
-        .map_err(|_| ExecutorError::Authentication)?;
-    let discovered = fetch_connection_metadata(
-        connection_id,
-        &credential,
-        target.compat_url.as_deref(),
-        &target.compat_headers,
-    )?;
-    cache_api_metadata(connection_id, &discovered);
-    let overrides = read_effective_overrides(db);
-    Ok(discovered
-        .into_iter()
-        .map(|item| resolve_capabilities_with_overrides(connection_id, &item.model_id, &overrides))
-        .collect())
+    refresh_connection_via_discovery(db, execution, connection_id)
 }
 
 /// Map a secret-free [`MetadataProbeError`] into `(category, hint)`.
@@ -1345,13 +1283,29 @@ pub(crate) fn classify_probe_error(
     err: MetadataProbeError,
 ) -> (ConnectionTestCategory, &'static str) {
     match err {
+        MetadataProbeError::CredentialUnavailable => (
+            ConnectionTestCategory::HttpError,
+            "Credential storage is unavailable. Retry when the keyring is accessible.",
+        ),
         MetadataProbeError::AuthFailed => (
             ConnectionTestCategory::AuthFailed,
-            "Authentication failed (HTTP 401/403 or missing API key). Verify your credential in Settings.",
+            "Authentication failed (HTTP 401 or missing API key). Verify your credential in Settings.",
+        ),
+        MetadataProbeError::Forbidden => (
+            ConnectionTestCategory::AuthFailed,
+            "Access forbidden (HTTP 403). Your credential lacks permission or scope for this endpoint.",
+        ),
+        MetadataProbeError::UnsupportedDiscovery => (
+            ConnectionTestCategory::HttpError,
+            "Model listing endpoint is unavailable or unsupported (HTTP 404/405/501). Your saved credential is not marked invalid; you can enter a model ID manually.",
+        ),
+        MetadataProbeError::RateLimited { .. } | MetadataProbeError::HttpStatus(429) => (
+            ConnectionTestCategory::HttpError,
+            "Provider returned HTTP 429 (rate limited). Wait briefly and retry.",
         ),
         MetadataProbeError::Timeout => (
             ConnectionTestCategory::Timeout,
-            "Connection timed out after 10 seconds. Check network connectivity, proxy settings, or endpoint availability.",
+            "Connection timed out. Check network connectivity, proxy settings, or endpoint availability.",
         ),
         MetadataProbeError::DnsOrProxy => (
             ConnectionTestCategory::DnsOrProxy,
@@ -1364,10 +1318,6 @@ pub(crate) fn classify_probe_error(
         MetadataProbeError::NotRunning => (
             ConnectionTestCategory::NotRunning,
             "Connection refused. Ensure the local or remote provider server is running and listening.",
-        ),
-        MetadataProbeError::HttpStatus(429) => (
-            ConnectionTestCategory::HttpError,
-            "Provider returned HTTP 429 (rate limited). Wait briefly and retry.",
         ),
         MetadataProbeError::HttpStatus(404) => (
             ConnectionTestCategory::HttpError,
@@ -1389,55 +1339,11 @@ pub(crate) fn classify_probe_error(
             ConnectionTestCategory::HttpError,
             "Provider endpoint configuration is invalid. Use https:// (or loopback http://) with no embedded credentials.",
         ),
+        MetadataProbeError::Cancelled => (
+            ConnectionTestCategory::HttpError,
+            "Connection probe was cancelled because configuration changed.",
+        ),
     }
-}
-
-fn is_loopback_http_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("http://localhost")
-        || lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://[::1]")
-}
-
-fn resolve_test_compat_target(
-    db: &Database,
-    connection_id: &str,
-    compat_url_override: Option<&str>,
-) -> Result<MetadataTarget, MetadataProbeError> {
-    if connection_id != "openai_compat" {
-        return Ok(MetadataTarget::default());
-    }
-    if let Some(raw_url) = compat_url_override.map(str::trim).filter(|u| !u.is_empty()) {
-        let mut cfg = CompatEndpointService::new(db)
-            .read_config()
-            .unwrap_or_else(|_| CompatConfig {
-                base_url: String::new(),
-                model: "probe".to_string(),
-                organization: None,
-                headers: Vec::new(),
-                supports_tools: true,
-            });
-        cfg.base_url = raw_url.to_string();
-        if cfg.model.trim().is_empty() {
-            cfg.model = "probe".to_string();
-        }
-        cfg.validate()
-            .map_err(|_| MetadataProbeError::InvalidConfig)?;
-        let mut headers = cfg.headers.clone();
-        if let Some(organization) = cfg
-            .organization
-            .as_deref()
-            .map(str::trim)
-            .filter(|org| !org.is_empty())
-        {
-            headers.push(("OpenAI-Organization".to_string(), organization.to_string()));
-        }
-        return Ok(MetadataTarget {
-            compat_url: Some(cfg.normalized_endpoint()),
-            compat_headers: headers,
-        });
-    }
-    compat_metadata_target(db, connection_id).map_err(|_| MetadataProbeError::InvalidConfig)
 }
 
 /// Probe connectivity and `/models` discovery for `connection_id` with a 10s
@@ -1455,105 +1361,13 @@ pub(crate) fn test_connection(
     )
 }
 
-fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
 fn test_connection_with_execution(
     db: &Database,
     execution: &RequestExecutionService<'_>,
     connection_id: &str,
     compat_url: Option<&str>,
 ) -> ConnectionTestResult {
-    let started = Instant::now();
-    if connection_id == crate::infrastructure::providers::chatgpt_plan::PROVIDER_NAME {
-        return ConnectionTestResult {
-            ok: false,
-            latency_ms: elapsed_ms(started),
-            discovered_count: 0,
-            category: ConnectionTestCategory::HttpError,
-            hint: "Use ChatGPT OAuth status or refresh in Settings to verify this subscription connection.".to_string(),
-        };
-    }
-    if crate::infrastructure::providers::catalog::local::is_local_provider(connection_id) {
-        let setup_probe = super::local_models::begin_setup_probe(db, connection_id, compat_url);
-        let credential = execution
-            .resolve_credential(connection_id)
-            .ok()
-            .filter(|c| !c.is_empty());
-        return super::local_models::test_local_connection(
-            db,
-            connection_id,
-            compat_url,
-            credential.as_deref(),
-            setup_probe,
-        );
-    }
-
-    let target = match resolve_test_compat_target(db, connection_id, compat_url) {
-        Ok(target) => target,
-        Err(err) => {
-            let (category, hint) = classify_probe_error(err);
-            return ConnectionTestResult {
-                ok: false,
-                latency_ms: elapsed_ms(started),
-                discovered_count: 0,
-                category,
-                hint: hint.to_string(),
-            };
-        }
-    };
-
-    let credential = if let Ok(cred) = execution.resolve_credential(connection_id) {
-        Some(cred)
-    } else {
-        let allow_anonymous = connection_id == "openai_compat"
-            && target
-                .compat_url
-                .as_deref()
-                .is_some_and(is_loopback_http_url);
-        if allow_anonymous {
-            None
-        } else {
-            let (category, hint) = classify_probe_error(MetadataProbeError::AuthFailed);
-            return ConnectionTestResult {
-                ok: false,
-                latency_ms: elapsed_ms(started),
-                discovered_count: 0,
-                category,
-                hint: hint.to_string(),
-            };
-        }
-    };
-
-    match probe_connection_metadata(
-        connection_id,
-        credential.as_deref(),
-        target.compat_url.as_deref(),
-        &target.compat_headers,
-    ) {
-        Ok(discovered) => {
-            let count = discovered.len();
-            cache_api_metadata(connection_id, &discovered);
-            ConnectionTestResult {
-                ok: true,
-                latency_ms: elapsed_ms(started),
-                discovered_count: count,
-                category: ConnectionTestCategory::Ok,
-                hint: format!("Connected ({count} models discovered)."),
-            }
-        }
-        Err(err) => {
-            let (category, hint) = classify_probe_error(err);
-            ConnectionTestResult {
-                ok: false,
-                latency_ms: elapsed_ms(started),
-                discovered_count: 0,
-                category,
-                hint: hint.to_string(),
-            }
-        }
-    }
+    test_connection_unified(db, execution, connection_id, compat_url)
 }
 
 #[cfg(test)]
